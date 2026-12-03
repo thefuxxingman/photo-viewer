@@ -1,29 +1,48 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 struct ZoomableImage: UIViewRepresentable {
-    let image: UIImage?
-    let resetZoom: Bool
-    let onTap: () -> Void
+    var image: UIImage?
+    var animatedData: NSData? = nil
+    var playing = false
+    var resetZoom: Bool
+    var onTap: () -> Void
+    var onZoomChange: ((Bool) -> Void)? = nil
 
-    func makeUIView(context: Context) -> ZoomScrollView {
-        ZoomScrollView()
+    func makeUIView(context: Context) -> ZoomScrollView { ZoomScrollView() }
+
+    func updateUIView(_ v: ZoomScrollView, context: Context) {
+        v.onTap = onTap
+        v.onZoomChange = onZoomChange
+        if v.baseImage !== image {
+            v.baseImage = image
+            if !v.isAnimating { v.imageView.image = image }
+        }
+        if v.animData !== animatedData {
+            v.stopAnimation()
+            v.animData = animatedData
+        }
+        if playing { v.startAnimation() } else { v.stopAnimation() }
+        if resetZoom && v.zoomScale != 1 { v.setZoomScale(1, animated: false) }
     }
 
-    func updateUIView(_ view: ZoomScrollView, context: Context) {
-        view.onTap = onTap
-        if view.imageView.image !== image {
-            view.imageView.image = image
-        }
-        if resetZoom && view.zoomScale != 1 {
-            view.setZoomScale(1, animated: false)
-        }
+    static func dismantleUIView(_ v: ZoomScrollView, coordinator: ()) {
+        v.stopAnimation()
     }
 }
 
+private final class AnimToken { var cancelled = false }
+
 final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     let imageView = UIImageView()
+    var baseImage: UIImage?
+    var animData: NSData?
     var onTap: (() -> Void)?
+    var onZoomChange: ((Bool) -> Void)?
+    private var token: AnimToken?
+    private var lastZoomed = false
+    var isAnimating: Bool { token != nil }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -56,7 +75,32 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         }
     }
 
+    func startAnimation() {
+        guard token == nil, let data = animData else { return }
+        let t = AnimToken()
+        token = t
+        CGAnimateImageDataWithBlock(data as CFData, nil) { [weak self] _, cg, stop in
+            MainActor.assumeIsolated {
+                guard let self, !t.cancelled else { stop.pointee = true; return }
+                self.imageView.image = UIImage(cgImage: cg)
+            }
+        }
+    }
+
+    func stopAnimation() {
+        token?.cancelled = true
+        token = nil
+    }
+
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        let z = zoomScale > 1.01
+        if z != lastZoomed {
+            lastZoomed = z
+            onZoomChange?(z)
+        }
+    }
 
     @objc private func handleSingleTap() { onTap?() }
 

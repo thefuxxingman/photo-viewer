@@ -3,22 +3,28 @@ import Photos
 import AVKit
 
 struct AssetViewer: View {
-    @State private var assets: PHFetchResult<PHAsset>
-    private let start: Int
+    let assets: AssetList
+    let start: Int
+    let ns: Namespace.ID
+
+    @EnvironmentObject private var library: PhotoLibrary
+    @Environment(\.dismiss) private var dismiss
     @State private var position: Int?
     @State private var showChrome = true
+    @State private var zoomed = false
+    @State private var showInfo = false
     @State private var favoriteOverrides: [String: Bool] = [:]
-    @Environment(\.dismiss) private var dismiss
 
-    init(assets: PHFetchResult<PHAsset>, start: Int) {
-        _assets = State(initialValue: assets)
+    init(assets: AssetList, start: Int, ns: Namespace.ID) {
+        self.assets = assets
         self.start = start
+        self.ns = ns
         _position = State(initialValue: start)
     }
 
     private var current: PHAsset? {
-        guard let position, position < assets.count else { return nil }
-        return assets.object(at: position)
+        guard let position, position >= 0, position < assets.count else { return nil }
+        return assets[position]
     }
 
     var body: some View {
@@ -27,9 +33,11 @@ struct AssetViewer: View {
                 LazyHStack(spacing: 0) {
                     ForEach(0..<assets.count, id: \.self) { i in
                         AssetPage(
-                            asset: assets.object(at: i),
+                            asset: assets[i],
                             isCurrent: position == i,
-                            onTap: { withAnimation { showChrome.toggle() } }
+                            showChrome: showChrome,
+                            onTap: { withAnimation(.easeInOut(duration: 0.2)) { showChrome.toggle() } },
+                            onZoom: { z in if position == i { zoomed = z } }
                         )
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(i)
@@ -40,16 +48,19 @@ struct AssetViewer: View {
             .scrollTargetBehavior(.paging)
             .scrollPosition(id: $position)
             .scrollIndicators(.hidden)
+            .scrollDisabled(zoomed)
             .onAppear { proxy.scrollTo(start) }
         }
         .background(.black)
         .ignoresSafeArea()
         .statusBarHidden(!showChrome)
-        .overlay(alignment: .top) {
-            if showChrome { topBar }
-        }
-        .overlay(alignment: .bottom) {
-            if showChrome { bottomBar }
+        .overlay(alignment: .top) { if showChrome { topBar } }
+        .overlay(alignment: .bottom) { if showChrome { bottomBar } }
+        .onChange(of: position) { zoomed = false }
+        .navigationTransition(.zoom(sourceID: current?.localIdentifier ?? "", in: ns))
+        .interactiveDismissDisabled(zoomed)
+        .sheet(isPresented: $showInfo) {
+            if let current { InfoSheet(asset: current) }
         }
     }
 
@@ -73,16 +84,31 @@ struct AssetViewer: View {
     }
 
     private var bottomBar: some View {
-        HStack {
+        VStack(spacing: 12) {
+            if let asset = current, let caption = library.captions[asset.localIdentifier] {
+                Text(caption)
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .lineLimit(3)
+                    .shadow(radius: 3)
+                    .padding(.horizontal, 24)
+                    .onTapGesture { showInfo = true }
+            }
             if let asset = current {
                 let fav = favoriteOverrides[asset.localIdentifier] ?? asset.isFavorite
-                Button { toggleFavorite(asset, to: !fav) } label: {
-                    Image(systemName: fav ? "heart.fill" : "heart")
-                        .font(.title2)
-                        .foregroundStyle(fav ? .pink : .primary)
-                        .padding(12)
+                HStack(spacing: 20) {
+                    Button { toggleFavorite(asset, to: !fav) } label: {
+                        Image(systemName: fav ? "heart.fill" : "heart")
+                            .font(.title2)
+                            .foregroundStyle(fav ? .pink : .primary)
+                            .padding(12)
+                    }
+                    .buttonStyle(.glass)
+                    Button { showInfo = true } label: {
+                        Image(systemName: "info.circle").font(.title2).padding(12)
+                    }
+                    .buttonStyle(.glass)
                 }
-                .buttonStyle(.glass)
             }
         }
         .padding(.bottom, 24)
@@ -100,13 +126,15 @@ struct AssetViewer: View {
 struct AssetPage: View {
     let asset: PHAsset
     let isCurrent: Bool
+    let showChrome: Bool
     let onTap: () -> Void
+    let onZoom: (Bool) -> Void
 
     var body: some View {
         if asset.mediaType == .video {
-            VideoPage(asset: asset, isCurrent: isCurrent)
+            VideoPage(asset: asset, isCurrent: isCurrent, showChrome: showChrome, onTap: onTap)
         } else {
-            PhotoPage(asset: asset, isCurrent: isCurrent, onTap: onTap)
+            PhotoPage(asset: asset, isCurrent: isCurrent, onTap: onTap, onZoom: onZoom)
         }
     }
 }
@@ -115,11 +143,16 @@ struct PhotoPage: View {
     let asset: PHAsset
     let isCurrent: Bool
     let onTap: () -> Void
+    let onZoom: (Bool) -> Void
     @State private var image: UIImage?
+    @State private var animatedData: NSData?
     @State private var requestID: PHImageRequestID?
 
+    private var isAnimated: Bool { asset.playbackStyle == .imageAnimated }
+
     var body: some View {
-        ZoomableImage(image: image, resetZoom: !isCurrent, onTap: onTap)
+        ZoomableImage(image: image, animatedData: animatedData, playing: isCurrent,
+                      resetZoom: !isCurrent, onTap: onTap, onZoomChange: onZoom)
             .onAppear(perform: load)
             .onDisappear {
                 if let requestID { PHImageManager.default().cancelImageRequest(requestID) }
@@ -128,53 +161,83 @@ struct PhotoPage: View {
 
     private func load() {
         guard image == nil else { return }
-        let options = PHImageRequestOptions()
-        options.deliveryMode = .opportunistic
-        options.isNetworkAccessAllowed = true
-        let side = 3000.0
-        requestID = PHImageManager.default().requestImage(
-            for: asset,
-            targetSize: CGSize(width: side, height: side),
-            contentMode: .aspectFit,
-            options: options
-        ) { img, _ in
-            if let img { image = img }
+        if isAnimated {
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.version = .original
+            requestID = PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
+                guard let data else { return }
+                image = UIImage(data: data)
+                animatedData = data as NSData
+            }
+        } else {
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .opportunistic
+            options.isNetworkAccessAllowed = true
+            requestID = PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: 3000, height: 3000),
+                contentMode: .aspectFit,
+                options: options
+            ) { img, _ in
+                if let img { image = img }
+            }
         }
     }
 }
 
-struct VideoPage: View {
+struct InfoSheet: View {
     let asset: PHAsset
-    let isCurrent: Bool
-    @State private var player: AVPlayer?
+    @EnvironmentObject private var library: PhotoLibrary
+    @Environment(\.dismiss) private var dismiss
+    @State private var caption = ""
+    @State private var original = ""
+    @State private var filename = ""
+    @State private var saving = false
+    @State private var failed = false
 
     var body: some View {
-        ZStack {
-            if let player {
-                VideoPlayer(player: player)
-            } else {
-                ProgressView().tint(.white)
-            }
-        }
-        .task(id: asset.localIdentifier) {
-            guard player == nil else { return }
-            let options = PHVideoRequestOptions()
-            options.isNetworkAccessAllowed = true
-            options.deliveryMode = .automatic
-            let item: AVPlayerItem? = await withCheckedContinuation { cont in
-                PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
-                    cont.resume(returning: item)
+        NavigationStack {
+            Form {
+                Section("메모") {
+                    TextField("메모 추가", text: $caption, axis: .vertical)
+                        .lineLimit(3...12)
+                }
+                Section("정보") {
+                    if let d = asset.creationDate {
+                        LabeledContent("날짜", value: d.formatted(date: .long, time: .shortened))
+                    }
+                    if !filename.isEmpty { LabeledContent("파일", value: filename) }
+                    LabeledContent("크기", value: "\(asset.pixelWidth) × \(asset.pixelHeight)")
+                    if asset.mediaType == .video {
+                        LabeledContent("길이", value: Duration.seconds(asset.duration).formatted(.time(pattern: .minuteSecond)))
+                    }
                 }
             }
-            if let item {
-                let p = AVPlayer(playerItem: item)
-                player = p
-                if isCurrent { p.play() }
+            .navigationTitle("정보")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("저장") { save() }.disabled(saving || caption == original)
+                }
             }
+            .alert("메모를 저장하지 못했어요", isPresented: $failed) { Button("확인") {} }
         }
-        .onChange(of: isCurrent) { _, cur in
-            if cur { player?.play() } else { player?.pause() }
+        .presentationDetents([.medium, .large])
+        .task {
+            let m = asset.extendedMetadata
+            caption = m.caption ?? ""
+            original = caption
+            filename = m.originalFilename ?? ""
         }
-        .onDisappear { player?.pause() }
+    }
+
+    private func save() {
+        saving = true
+        Task {
+            if await library.setCaption(asset, caption) { dismiss() } else { failed = true }
+            saving = false
+        }
     }
 }

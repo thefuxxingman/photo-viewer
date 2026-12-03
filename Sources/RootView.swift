@@ -11,16 +11,22 @@ struct RootView: View {
             case .authorized, .limited:
                 TabView {
                     Tab("보관함", systemImage: "photo.on.rectangle") {
-                        GridScreen(title: "보관함", assets: library.all)
+                        NavigationStack { GridContent(title: "보관함", source: .all, searchable: true) }
                     }
                     Tab("즐겨찾기", systemImage: "heart.fill") {
-                        GridScreen(title: "즐겨찾기", assets: library.favorites)
+                        NavigationStack { GridContent(title: "즐겨찾기", source: .favorites) }
                     }
                     Tab("동영상", systemImage: "video") {
-                        GridScreen(title: "동영상", assets: library.videos)
+                        NavigationStack { GridContent(title: "동영상", source: .videos) }
+                    }
+                    Tab("움직이는 항목", systemImage: "square.stack.3d.forward.dottedline") {
+                        NavigationStack { GridContent(title: "움직이는 항목", source: .animated) }
+                    }
+                    Tab("앨범", systemImage: "rectangle.stack") {
+                        NavigationStack { AlbumsScreen() }
                     }
                 }
-                .onAppear { library.load() }
+                .onAppear { library.start() }
             case .notDetermined:
                 ProgressView()
             default:

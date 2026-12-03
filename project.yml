@@ -2,7 +2,7 @@ name: PhotoViewer
 options:
   bundleIdPrefix: com.besturz
   deploymentTarget:
-    iOS: "26.0"
+    iOS: "27.0"
 targets:
   PhotoViewer:
     type: application
