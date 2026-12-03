@@ -12,7 +12,7 @@ struct RootView: View {
             case .authorized, .limited:
                 TabView {
                     Tab("보관함", systemImage: "photo.on.rectangle") {
-                        NavigationStack { GridContent(title: "보관함", source: .all, searchable: true) }
+                        NavigationStack { GridContent(title: "보관함", source: .all) }
                     }
                     Tab("즐겨찾기", systemImage: "heart.fill") {
                         NavigationStack { GridContent(title: "즐겨찾기", source: .favorites) }
