@@ -12,3 +12,4 @@ jobs:
           img2webp -loop 0 -lossy -q 80 -d 33 $(ls f/*.png | awk 'NR%2') -o t30.webp >/dev/null
           webpmux -info t60.webp | head -8
           for f in t60.webp t30.webp; do echo "== $f"; swift .github/probe/anim.swift $f; done
+          echo "== libwebp"; /usr/bin/time -p anim_dump -folder /tmp -nopng t60.webp 2>&1 | tail -4 || true; ls /opt/homebrew/bin | grep -i -E "anim|webp"
