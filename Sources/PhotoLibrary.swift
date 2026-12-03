@@ -185,7 +185,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     nonisolated private static func collectChanges(since token: PHPersistentChangeToken) -> ChangeSummary? {
         guard let changes = try? PHPhotoLibrary.shared().fetchPersistentChanges(since: token) else { return nil }
         var sum = ChangeSummary()
-        changes.enumerateChanges { change, _ in
+        for change in changes {
             if let d = try? change.changeDetails(for: .asset) {
                 sum.updated.formUnion(d.insertedLocalIdentifiers)
                 sum.updated.formUnion(d.updatedLocalIdentifiers)
