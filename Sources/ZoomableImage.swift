@@ -32,7 +32,6 @@ struct ZoomableImage: UIViewRepresentable {
     }
 }
 
-private final class AnimToken { var cancelled = false }
 
 final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     let imageView = UIImageView()
@@ -40,9 +39,9 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     var animData: NSData?
     var onTap: (() -> Void)?
     var onZoomChange: ((Bool) -> Void)?
-    private var token: AnimToken?
+    private var player: AnimatedImagePlayer?
     private var lastZoomed = false
-    var isAnimating: Bool { token != nil }
+    var isAnimating: Bool { player != nil }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -76,20 +75,16 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     func startAnimation() {
-        guard token == nil, let data = animData else { return }
-        let t = AnimToken()
-        token = t
-        CGAnimateImageDataWithBlock(data as CFData, nil) { [weak self] _, cg, stop in
-            MainActor.assumeIsolated {
-                guard let self, !t.cancelled else { stop.pointee = true; return }
-                self.imageView.image = UIImage(cgImage: cg)
-            }
-        }
+        guard player == nil, let data = animData,
+              let p = AnimatedImagePlayer(data: data as Data) else { return }
+        p.onFrame = { [weak self] cg in self?.imageView.image = UIImage(cgImage: cg) }
+        player = p
+        p.start()
     }
 
     func stopAnimation() {
-        token?.cancelled = true
-        token = nil
+        player?.stop()
+        player = nil
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
