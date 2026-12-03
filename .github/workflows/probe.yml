@@ -1,0 +1,13 @@
+name: Probe WebP timing
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install webp ffmpeg >/dev/null 2>&1
+          ffmpeg -v error -f lavfi -i testsrc2=size=540x540:rate=60 -t 6 -c:v libwebp -loop 0 -q:v 80 t60.webp
+          ffmpeg -v error -f lavfi -i testsrc2=size=540x540:rate=30 -t 6 -c:v libwebp -loop 0 -q:v 80 t30.webp
+          webpmux -info t60.webp | head -8
+          for f in t60.webp t30.webp; do echo "== $f"; swift .github/probe/anim.swift $f; done
