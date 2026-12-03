@@ -1,0 +1,10 @@
+name: Probe SDK
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: xcode-27
+    steps:
+      - run: |
+          xcodebuild -version; xcodebuild -showsdks | grep -i ios
+          H=$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/Photos.framework/Headers
+          grep -rn -i -E "extendedMetadata|caption|PHAssetRating|rating|keyword" $H | head -60
