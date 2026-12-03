@@ -66,7 +66,7 @@ struct ViewerHost: View {
         guard showChrome, let a else { return (1, 0) }
         let ins = windowInsets()
         let top = ins.top + 52
-        let bottom = ins.bottom + 58 + 56 + (a.mediaType == .video ? 68 : 0)
+        let bottom = ins.bottom + 58 + 56 + (a.mediaType == .video ? 66 : 0)
         let avail = size.height - top - bottom
         let r = fitRect(a, size)
         let s = min(1, avail / r.height)
@@ -414,10 +414,15 @@ struct PhotoPage: View {
     @State private var animatedData: NSData?
     @State private var requestID: PHImageRequestID?
     @State private var started = false
+    @State private var hiRes = false
 
     var body: some View {
         ZoomableImage(image: image, animatedData: animatedData, playing: isCurrent,
-                      resetZoom: !isCurrent, onTap: onTap, onZoomChange: onZoom)
+                      resetZoom: !isCurrent, onTap: onTap,
+                      onZoomChange: { z in
+                          onZoom(z)
+                          if z { loadHiRes() }
+                      })
             .onAppear(perform: load)
             .onDisappear {
                 if let requestID { PHImageManager.default().cancelImageRequest(requestID) }
@@ -429,31 +434,45 @@ struct PhotoPage: View {
         started = true
         let id = asset.localIdentifier
         image = viewer.images.object(forKey: "f:\(id)" as NSString) ?? viewer.images.object(forKey: id as NSString)
-        if library.isAnimated(asset) {
+        // 화면 크기만큼만 불러오고, 확대할 때 원본 해상도를 불러온다
+        let size = windowSize()
+        let scale = UIScreen.main.scale
+        request(CGSize(width: size.width * scale, height: size.height * scale))
+        // 움직일 수 있는 형식이면 분석 결과와 상관없이 원본 파일을 직접 확인해 재생
+        if library.isAnimated(asset) || PhotoLibrary.mayAnimate(asset) {
             Task {
                 guard let data = await PhotoLibrary.originalData(asset) else { return }
+                let frames = await Task.detached { InfoSheet.frameCount(data) }.value
+                library.record(asset, animated: frames > 1)
+                guard frames > 1 else { return }
                 if let first = UIImage(data: data) {
                     image = first
                     viewer.images.setObject(first, forKey: "f:\(id)" as NSString)
                 }
                 animatedData = data as NSData
             }
-        } else {
-            let options = PHImageRequestOptions()
-            options.deliveryMode = .opportunistic
-            options.isNetworkAccessAllowed = true
-            requestID = PHImageManager.default().requestImage(
-                for: asset,
-                targetSize: CGSize(width: 3000, height: 3000),
-                contentMode: .aspectFit,
-                options: options
-            ) { img, info in
-                guard let img else { return }
-                image = img
-                if (info?[PHImageResultIsDegradedKey] as? Bool) != true {
-                    viewer.images.setObject(img, forKey: "f:\(id)" as NSString)
-                }
-            }
+        }
+    }
+
+    private func loadHiRes() {
+        guard !hiRes, animatedData == nil else { return }
+        hiRes = true
+        request(CGSize(width: min(asset.pixelWidth, 6000), height: min(asset.pixelHeight, 6000)))
+    }
+
+    private func request(_ target: CGSize) {
+        let id = asset.localIdentifier
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.isNetworkAccessAllowed = true
+        requestID = PHImageManager.default().requestImage(
+            for: asset, targetSize: target, contentMode: .aspectFit, options: options
+        ) { img, info in
+            guard let img, animatedData == nil else { return }
+            let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+            if degraded && image != nil && hiRes { return }
+            image = img
+            if !degraded { viewer.images.setObject(img, forKey: "f:\(id)" as NSString) }
         }
     }
 }

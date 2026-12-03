@@ -8,6 +8,8 @@ final class VideoModel {
     @ObservationIgnored private var looper: AVPlayerLooper?
     @ObservationIgnored var scrubbing = false
     @ObservationIgnored private var loading = false
+    @ObservationIgnored private var rawTime: Double = 0
+    /// 한 바퀴 기준 현재 위치와 길이
     var time: Double = 0
     var duration: Double = 0
     var isPlaying = false
@@ -29,36 +31,63 @@ final class VideoModel {
         guard let avAsset else { return }
         player.isMuted = isMuted
         player.automaticallyWaitsToMinimizeStalling = false
-        // 오디오 트랙이 영상보다 조금 길면 끝에서 멈칫하므로, 반복 구간을 영상 트랙 길이에 정확히 맞춘다.
-        // AVPlayerLooper는 다음 회차를 미리 준비해 두어 이음새 없이 이어 붙인다.
-        let item = AVPlayerItem(asset: avAsset)
-        if let track = try? await avAsset.loadTracks(withMediaType: .video).first,
-           let range = try? await track.load(.timeRange), range.duration.seconds > 0.05 {
-            looper = AVPlayerLooper(player: player, templateItem: item, timeRange: range)
-            duration = range.duration.seconds
+
+        // 같은 구간을 하나의 긴 타임라인에 이어 붙인다 (파일 복사가 아니라 "여기를 다시 재생" 목록).
+        // 회차가 바뀔 때 영상을 새로 열지 않으므로 이음새가 생기지 않는다.
+        let item: AVPlayerItem
+        if let (comp, clip) = try? await Self.repeated(avAsset) {
+            item = AVPlayerItem(asset: comp)
+            duration = clip
         } else {
-            looper = AVPlayerLooper(player: player, templateItem: item)
+            item = AVPlayerItem(asset: avAsset)
         }
+        looper = AVPlayerLooper(player: player, templateItem: item)
         player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
-                guard let self, !self.scrubbing else { return }
-                self.time = t.seconds
+                guard let self else { return }
+                self.rawTime = t.seconds
+                guard !self.scrubbing, self.duration > 0 else { return }
+                self.time = t.seconds.truncatingRemainder(dividingBy: self.duration)
             }
         }
         ready = true
+    }
+
+    nonisolated private static func repeated(_ asset: AVAsset) async throws -> (AVComposition, Double)? {
+        guard let v = try await asset.loadTracks(withMediaType: .video).first else { return nil }
+        let range = try await v.load(.timeRange)
+        let clip = range.duration.seconds
+        guard clip > 0.1 else { return nil }
+        let reps = max(2, min(300, Int((300 / clip).rounded(.up))))   // 약 5분 분량
+        let comp = AVMutableComposition()
+        guard let cv = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { return nil }
+        cv.preferredTransform = try await v.load(.preferredTransform)
+        var audio: (AVAssetTrack, CMTimeRange, AVMutableCompositionTrack)?
+        if let a = try await asset.loadTracks(withMediaType: .audio).first,
+           let ca = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            let ar = try await a.load(.timeRange).intersection(range)
+            if ar.duration.seconds > 0 { audio = (a, ar, ca) }
+        }
+        for i in 0..<reps {
+            let at = CMTimeMultiply(range.duration, multiplier: Int32(i))
+            try cv.insertTimeRange(range, of: v, at: at)
+            if let (a, ar, ca) = audio {
+                try ca.insertTimeRange(ar, of: a, at: at + (ar.start - range.start))
+            }
+        }
+        return (comp, clip)
     }
 
     func play() { player.play(); isPlaying = true }
     func pause() { player.pause(); isPlaying = false }
     func toggle() { isPlaying ? pause() : play() }
     func setMuted(_ m: Bool) { isMuted = m; player.isMuted = m }
+    /// s: 한 바퀴 안에서의 위치
     func seek(_ s: Double) {
         time = s
-        player.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-    }
-    func skip(_ d: Double) {
-        guard duration > 0 else { return }
-        seek(min(max(0, time + d), max(0, duration - 0.05)))
+        let base = duration > 0 ? (rawTime / duration).rounded(.down) * duration : 0
+        player.seek(to: CMTime(seconds: base + s, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 }
 
@@ -103,7 +132,7 @@ struct VideoPage: View {
     }
 }
 
-/// 기본 사진 앱처럼 떠 있는 글래스 막대: 재생/일시정지 · 5초 이동 · 재생바 · 음소거
+/// 기본 사진 앱처럼 화면 아래 고정 위치에 떠 있는 글래스 막대: 재생/일시정지 · 재생바 · 음소거
 struct VideoBar: View {
     let model: VideoModel
     @Environment(PlaybackHub.self) private var hub
@@ -117,8 +146,6 @@ struct VideoBar: View {
                     .frame(width: 28, height: 28)
                     .contentTransition(.symbolEffect(.replace))
             }
-            Button { model.skip(-5) } label: { Image(systemName: "gobackward.5").font(.body.weight(.semibold)) }
-            Button { model.skip(5) } label: { Image(systemName: "goforward.5").font(.body.weight(.semibold)) }
             GeometryReader { g in
                 let frac = model.duration > 0 ? min(1, max(0, model.time / model.duration)) : 0
                 ZStack(alignment: .leading) {

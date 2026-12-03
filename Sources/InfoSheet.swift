@@ -90,9 +90,12 @@ struct InfoSheet: View {
                let rate = try? await track.load(.nominalFrameRate), rate > 0 {
                 fps = Double(rate)
             }
-        } else if library.isAnimated(asset), let data = await PhotoLibrary.originalData(asset) {
+        } else if library.isAnimated(asset) || PhotoLibrary.mayAnimate(asset),
+                  let data = await PhotoLibrary.originalData(asset) {
             if fileSize == nil { fileSize = Int64(data.count) }
-            if let info = Self.animationInfo(data) {
+            let info = await Task.detached { Self.animationInfo(data) }.value
+            library.record(asset, animated: info != nil)
+            if let info {
                 frames = info.frames
                 animDuration = info.duration
                 if info.duration > 0 { fps = Double(info.frames) / info.duration }
@@ -101,7 +104,12 @@ struct InfoSheet: View {
         if fileSize == nil { fileSize = 0 }
     }
 
-    static func animationInfo(_ data: Data) -> (frames: Int, duration: Double)? {
+    nonisolated static func frameCount(_ data: Data) -> Int {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return 0 }
+        return CGImageSourceGetCount(src)
+    }
+
+    nonisolated static func animationInfo(_ data: Data) -> (frames: Int, duration: Double)? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let n = CGImageSourceGetCount(src)
         guard n > 1 else { return nil }

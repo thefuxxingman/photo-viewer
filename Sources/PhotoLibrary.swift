@@ -50,113 +50,260 @@ private final class DataBox: @unchecked Sendable {
     var reqID: PHAssetResourceDataRequestID = 0
 }
 
+/// 분석 결과. 앱을 껐다 켜도 이어서 쓰도록 파일로 저장한다.
+struct AnalysisStore: Codable {
+    var token: Data?
+    var webp: Set<String> = []
+    var webpAnimated: [String: Bool] = [:]
+    var captions: [String: String] = [:]
+    var search: [String: String] = [:]
+}
+
+private struct ChangeSummary: @unchecked Sendable {
+    var updated = Set<String>()
+    var deleted = Set<String>()
+    var collections = false
+    var index = PhotoLibrary.Index()
+    var token: PHPersistentChangeToken?
+    var tooMany = false
+}
+
 @MainActor
 final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published private(set) var version = 0
     @Published private(set) var albums: [PHAssetCollection] = []
+    @Published private(set) var indexing = false
     private(set) var animatedIDs: Set<String> = []
     private(set) var albumedIDs: Set<String> = []
-    private(set) var captions: [String: String] = [:]
-    private var searchText: [String: String] = [:]
+    var captions: [String: String] { store.captions }
 
-    @Published private(set) var indexing = false
     let imageManager = PHCachingImageManager()
+    private var store = AnalysisStore()
+    private var smartAnimated: Set<String> = []
     private var started = false
-    private var refreshing = false
-    private var dirty = false
+    private var syncing = false
+    private var syncDirty = false
+    private var checking = false
+    private var bumpPending = false
+    private var savePending = false
+
+    // MARK: lifecycle
 
     func start() {
         guard !started else { return }
         started = true
-        PHPhotoLibrary.shared().register(self)
+        store = Self.loadStore()
         albums = Self.fetchAlbums()
         rebuildAnimated()
-        requestRefresh()
+        version += 1
+        PHPhotoLibrary.shared().register(self)
+        Task { await initialSync() }
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
-        Task { @MainActor in self.requestRefresh() }
+        Task { @MainActor in self.requestSync() }
     }
 
-    /// 진행 중인 분석은 끊지 않고 끝난 뒤 한 번 더 돈다 (iCloud 동기화처럼 변경 알림이 계속 와도 결과가 반영되도록)
-    private func requestRefresh() {
-        if refreshing { dirty = true; return }
-        refreshing = true
-        indexing = true
+    private func initialSync() async {
+        syncing = true
+        smartAnimated = await Task.detached(priority: .userInitiated) { Self.computeAnimated() }.value
+        rebuildAnimated()
+        bump()
+        if !(await applyPersistentChanges()) {
+            await fullScan()
+        }
+        albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed() }.value
+        bump()
+        syncing = false
+        startHeaderChecks()
+        if syncDirty { syncDirty = false; requestSync() }
+    }
+
+    /// 변경 알림이 와도 진행 중인 작업은 끊지 않는다. 끝난 뒤 바뀐 것만 다시 확인.
+    private func requestSync() {
+        if syncing { syncDirty = true; return }
+        syncing = true
         Task {
             repeat {
-                dirty = false
-                await runRefresh()
-                if dirty { try? await Task.sleep(for: .seconds(1)) }
-            } while dirty
-            refreshing = false
-            indexing = false
+                syncDirty = false
+                try? await Task.sleep(for: .milliseconds(500))
+                if !(await applyPersistentChanges()) { await fullScan() }
+            } while syncDirty
+            syncing = false
+            startHeaderChecks()
         }
     }
 
-    private func runRefresh() async {
-        albums = Self.fetchAlbums()
-        smartAnimated = await Task.detached(priority: .userInitiated) { Self.computeAnimated() }.value
+    /// 처음 한 번: 보관함 전체의 메모와 파일 형식을 읽는다 (파일 자체는 열지 않음)
+    private func fullScan() async {
+        indexing = true
+        let token = PHPhotoLibrary.shared().currentChangeToken
+        let idx = await Task.detached(priority: .userInitiated) { Self.computeIndex(ids: nil) }.value
+        store.captions = idx.captions
+        store.search = idx.search
+        store.webp = idx.webp
+        store.webpAnimated = store.webpAnimated.filter { idx.webp.contains($0.key) }
+        store.token = Self.archive(token)
         rebuildAnimated()
-        version += 1
-
-        let idx = await Task.detached(priority: .userInitiated) { Self.computeIndex() }.value
-        captions = idx.captions
-        searchText = idx.search
-        webpCandidates = idx.webp
-        version += 1
-
-        await checkWebP()
-
-        albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed() }.value
-        version += 1
+        scheduleSave()
+        bump()
+        indexing = false
     }
 
-    private var smartAnimated: Set<String> = []
-    private var webpCandidates: [String] = []
-    private var webpKnown: [String: Bool] =
-        (UserDefaults.standard.dictionary(forKey: "animatedWebP") as? [String: Bool]) ?? [:]
+    /// 지난번 이후 바뀐 사진만 반영. 기록이 없거나 너무 많이 바뀌었으면 false
+    private func applyPersistentChanges() async -> Bool {
+        guard let data = store.token, let token = Self.unarchive(data) else { return false }
+        let sum = await Task.detached(priority: .userInitiated) { () -> ChangeSummary? in
+            Self.collectChanges(since: token)
+        }.value
+        guard let sum, !sum.tooMany else { return false }
+        if let t = sum.token { store.token = Self.archive(t) }
+        let touched = sum.updated.union(sum.deleted)
+        if !touched.isEmpty {
+            for id in touched {
+                store.captions[id] = nil
+                store.search[id] = nil
+                store.webp.remove(id)
+            }
+            for id in sum.deleted { store.webpAnimated[id] = nil }
+            store.captions.merge(sum.index.captions) { $1 }
+            store.search.merge(sum.index.search) { $1 }
+            store.webp.formUnion(sum.index.webp)
+            smartAnimated = await Task.detached(priority: .userInitiated) { Self.computeAnimated() }.value
+            rebuildAnimated()
+            bump()
+        }
+        if sum.collections {
+            albums = Self.fetchAlbums()
+            albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed() }.value
+            bump()
+        }
+        scheduleSave()
+        return true
+    }
+
+    nonisolated private static func collectChanges(since token: PHPersistentChangeToken) -> ChangeSummary? {
+        guard let changes = try? PHPhotoLibrary.shared().fetchPersistentChanges(since: token) else { return nil }
+        var sum = ChangeSummary()
+        changes.enumerateChanges { change, _ in
+            if let d = try? change.changeDetails(for: .asset) {
+                sum.updated.formUnion(d.insertedLocalIdentifiers)
+                sum.updated.formUnion(d.updatedLocalIdentifiers)
+                sum.deleted.formUnion(d.deletedLocalIdentifiers)
+            }
+            if let d = try? change.changeDetails(for: .assetCollection),
+               !(d.insertedLocalIdentifiers.isEmpty && d.updatedLocalIdentifiers.isEmpty && d.deletedLocalIdentifiers.isEmpty) {
+                sum.collections = true
+            }
+            sum.token = change.changeToken
+        }
+        sum.updated.subtract(sum.deleted)
+        if sum.updated.count > 3000 { sum.tooMany = true; return sum }
+        if !sum.updated.isEmpty { sum.index = computeIndex(ids: Array(sum.updated)) }
+        return sum
+    }
+
+    // MARK: animated WebP
 
     private func rebuildAnimated() {
-        animatedIDs = smartAnimated.union(webpKnown.compactMap { $0.value ? $0.key : nil })
+        animatedIDs = smartAnimated.union(store.webp.filter { store.webpAnimated[$0] != false })
     }
 
     func isAnimated(_ asset: PHAsset) -> Bool {
         asset.playbackStyle == .imageAnimated || animatedIDs.contains(asset.localIdentifier)
     }
 
-    /// 사진 앱은 움직이는 WebP를 정지 사진으로 취급하므로 파일 헤더를 직접 읽어 판별 (결과는 저장해 재사용)
-    private func checkWebP() async {
-        let unknown = webpCandidates.filter { webpKnown[$0] == nil }
-        guard !unknown.isEmpty else { return }
-        let found = await Task.detached(priority: .utility) { () -> [String: Bool] in
-            var assets: [PHAsset] = []
-            PHAsset.fetchAssets(withLocalIdentifiers: unknown, options: nil).enumerateObjects { a, _, _ in assets.append(a) }
-            var out: [String: Bool] = [:]
-            await withTaskGroup(of: (String, Bool).self) { group in
-                var it = assets.makeIterator()
-                for _ in 0..<4 {
-                    guard let a = it.next() else { break }
-                    group.addTask { (a.localIdentifier, await Self.isAnimatedWebP(a)) }
-                }
-                while let (id, anim) = await group.next() {
-                    out[id] = anim
-                    if let a = it.next() {
-                        group.addTask { (a.localIdentifier, await Self.isAnimatedWebP(a)) }
-                    }
-                }
-            }
-            return out
-        }.value
-        webpKnown.merge(found) { $1 }
-        UserDefaults.standard.set(webpKnown, forKey: "animatedWebP")
+    /// 사용자가 직접 열어서 확인한 결과를 바로 저장 (백그라운드 확인은 이 항목을 건너뜀)
+    func record(_ asset: PHAsset, animated: Bool) {
+        let id = asset.localIdentifier
+        guard store.webpAnimated[id] != animated || (animated && !animatedIDs.contains(id)) else { return }
+        if animated { store.webp.insert(id) }
+        if store.webp.contains(id) { store.webpAnimated[id] = animated }
         rebuildAnimated()
-        version += 1
+        scheduleSave()
+        bump()
+    }
+
+    /// 백그라운드: WebP 파일 앞부분만 읽어 정지 WebP를 걸러낸다. 결과는 조금씩 저장.
+    private func startHeaderChecks() {
+        guard !checking else { return }
+        let pending = store.webp.filter { store.webpAnimated[$0] == nil }
+        guard !pending.isEmpty else { return }
+        checking = true
+        Task {
+            let ids = Array(pending)
+            for start in stride(from: 0, to: ids.count, by: 12) {
+                let chunk = ids[start..<min(start + 12, ids.count)].filter { store.webpAnimated[$0] == nil }
+                if chunk.isEmpty { continue }
+                let results = await Task.detached(priority: .utility) { () -> [String: Bool] in
+                    var out: [String: Bool] = [:]
+                    var assets: [PHAsset] = []
+                    PHAsset.fetchAssets(withLocalIdentifiers: Array(chunk), options: nil)
+                        .enumerateObjects { a, _, _ in assets.append(a) }
+                    for a in assets { out[a.localIdentifier] = await Self.isAnimatedWebP(a) }
+                    return out
+                }.value
+                for (id, v) in results where store.webpAnimated[id] == nil { store.webpAnimated[id] = v }
+                rebuildAnimated()
+                scheduleSave()
+                bump()
+            }
+            checking = false
+            if store.webp.contains(where: { store.webpAnimated[$0] == nil }) { startHeaderChecks() }
+        }
+    }
+
+    // MARK: persistence & UI batching
+
+    /// 화면 갱신은 몰아서 한 번에 (그리드 재계산 줄이기)
+    private func bump() {
+        guard !bumpPending else { return }
+        bumpPending = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            version += 1
+            bumpPending = false
+        }
+    }
+
+    private func scheduleSave() {
+        guard !savePending else { return }
+        savePending = true
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            let snapshot = store
+            savePending = false
+            await Task.detached(priority: .utility) {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    try? data.write(to: Self.storeURL, options: .atomic)
+                }
+            }.value
+        }
+    }
+
+    nonisolated private static var storeURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("analysis.json")
+    }
+
+    nonisolated private static func loadStore() -> AnalysisStore {
+        guard let data = try? Data(contentsOf: storeURL),
+              let s = try? JSONDecoder().decode(AnalysisStore.self, from: data) else { return AnalysisStore() }
+        return s
+    }
+
+    nonisolated private static func archive(_ t: PHPersistentChangeToken) -> Data? {
+        try? NSKeyedArchiver.archivedData(withRootObject: t, requiringSecureCoding: true)
+    }
+
+    nonisolated private static func unarchive(_ d: Data) -> PHPersistentChangeToken? {
+        try? NSKeyedUnarchiver.unarchivedObject(ofClass: PHPersistentChangeToken.self, from: d)
     }
 
     func searchIDs(_ query: String) -> Set<String> {
         let q = query.trimmingCharacters(in: .whitespaces)
-        return Set(searchText.filter { $0.value.localizedStandardContains(q) }.keys)
+        return Set(store.search.filter { $0.value.localizedStandardContains(q) }.keys)
     }
 
     // MARK: - Queries
@@ -190,16 +337,16 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     struct Index: Sendable {
         var captions: [String: String] = [:]
         var search: [String: String] = [:]
-        var webp: [String] = []
+        var webp = Set<String>()
     }
 
-    nonisolated static func computeIndex() -> Index {
+    nonisolated static func computeIndex(ids: [String]?) -> Index {
         let o = PHFetchOptions()
         o.prefetchAssetExtendedMetadata = true
-        o.predicate = nil
         var idx = Index()
         let utiSel = NSSelectorFromString("uniformTypeIdentifier")
-        PHAsset.fetchAssets(with: o).enumerateObjects { a, _, _ in
+        let result = ids.map { PHAsset.fetchAssets(withLocalIdentifiers: $0, options: o) } ?? PHAsset.fetchAssets(with: o)
+        result.enumerateObjects { a, _, _ in
             let id = a.localIdentifier
             let m = a.extendedMetadata
             let cap = (m.caption ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -209,7 +356,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             if a.mediaType == .image {
                 let uti = a.responds(to: utiSel) ? a.value(forKey: "uniformTypeIdentifier") as? String : nil
                 let name = m.originalFilename?.lowercased() ?? ""
-                if uti == "org.webmproject.webp" || name.hasSuffix(".webp") { idx.webp.append(id) }
+                if uti == "org.webmproject.webp" || name.hasSuffix(".webp") { idx.webp.insert(id) }
             }
         }
         return idx
@@ -245,6 +392,13 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             })
             box.lock.unlock()
         }
+    }
+
+    /// 원본이 움직일 수 있는 형식(WebP·GIF·PNG)인지. 파일을 열지 않고 즉시 확인.
+    nonisolated static func mayAnimate(_ asset: PHAsset) -> Bool {
+        guard asset.mediaType == .image, let r = originalResource(asset) else { return false }
+        let t = r.uniformTypeIdentifier
+        return t == "org.webmproject.webp" || t == "com.compuserve.gif" || t == "public.png"
     }
 
     nonisolated static func isAnimatedWebP(_ asset: PHAsset) async -> Bool {
