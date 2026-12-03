@@ -4,6 +4,12 @@ import Photos
 @MainActor @Observable
 final class PlaybackHub {
     var active: VideoModel?
+    var muted = true
+}
+
+struct ShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
 }
 
 private enum Phase { case opening, open, closing }
@@ -12,6 +18,10 @@ private enum Phase { case opening, open, closing }
 struct ViewerHost: View {
     let session: ViewerSession
 
+    @State private var assets: AssetList
+    @State private var shareItem: ShareItem?
+    @State private var preparingShare = false
+    @State private var showAlbumPicker = false
     @EnvironmentObject private var library: PhotoLibrary
     @Environment(ViewerController.self) private var viewer
     @State private var position: Int?
@@ -30,10 +40,10 @@ struct ViewerHost: View {
 
     init(session: ViewerSession) {
         self.session = session
+        _assets = State(initialValue: session.assets)
         _position = State(initialValue: session.start)
     }
 
-    private var assets: AssetList { session.assets }
     private var current: PHAsset? {
         guard let position, position >= 0, position < assets.count else { return nil }
         return assets[position]
@@ -56,7 +66,7 @@ struct ViewerHost: View {
         guard showChrome, let a else { return (1, 0) }
         let ins = windowInsets()
         let top = ins.top + 52
-        let bottom = ins.bottom + 58 + (a.mediaType == .video ? 52 : 0)
+        let bottom = ins.bottom + 58 + 56 + (a.mediaType == .video ? 68 : 0)
         let avail = size.height - top - bottom
         let r = fitRect(a, size)
         let s = min(1, avail / r.height)
@@ -103,10 +113,15 @@ struct ViewerHost: View {
                                 onChanged: { drag = $0 },
                                 onEnded: endDrag))
             .overlay(alignment: .bottom) {
-                if chromeVisible, isVideo, let m = hub.active {
-                    Scrubber(model: m)
-                        .padding(.bottom, 64)
-                        .transition(.opacity)
+                if chromeVisible {
+                    VStack(spacing: 10) {
+                        if isVideo, let m = hub.active {
+                            VideoBar(model: m)
+                        }
+                        FilmStrip(assets: assets, position: $position)
+                    }
+                    .padding(.bottom, 6)
+                    .transition(.opacity)
                 }
             }
             .toolbar { toolbar }
@@ -127,6 +142,17 @@ struct ViewerHost: View {
         .sheet(isPresented: $showInfo) {
             if let current { InfoSheet(asset: current) }
         }
+        .sheet(item: $shareItem) { item in
+            ActivityView(items: [item.url]).presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showAlbumPicker) {
+            if let current {
+                let id = current.localIdentifier
+                AlbumPicker(title: "추가할 앨범", excluding: nil) { album in
+                    Task { await library.add(ids: [id], to: album, moveFrom: nil) }
+                }
+            }
+        }
     }
 
     private var pager: some View {
@@ -134,12 +160,15 @@ struct ViewerHost: View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(0..<assets.count, id: \.self) { i in
-                        AssetPage(
-                            asset: assets[i],
-                            isCurrent: position == i && phase != .closing,
-                            onTap: { showChrome.toggle() },
-                            onZoom: { z in if position == i { zoomed = z } }
-                        )
+                        ZStack {
+                            AssetPage(
+                                asset: assets[i],
+                                isCurrent: position == i && phase != .closing,
+                                onTap: { showChrome.toggle() },
+                                onZoom: { z in if position == i { zoomed = z } }
+                            )
+                            .id(assets[i].localIdentifier)
+                        }
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(i)
                     }
@@ -169,14 +198,21 @@ struct ViewerHost: View {
                 .padding(.horizontal, 6)
             }
         }
-        if isVideo, let m = hub.active {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { m.toggleMute() } label: {
-                    Image(systemName: m.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
+                Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
+            } label: {
+                Image(systemName: "ellipsis")
             }
         }
         ToolbarItem(placement: .bottomBar) {
+            Button { share() } label: {
+                if preparingShare { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
+            }
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItemGroup(placement: .bottomBar) {
             if let a = current {
                 let fav = favoriteOverrides[a.localIdentifier] ?? a.isFavorite
                 Button { toggleFavorite(a, to: !fav) } label: {
@@ -184,18 +220,47 @@ struct ViewerHost: View {
                         .foregroundStyle(fav ? Color.pink : Color.primary)
                 }
             }
+            Button { showInfo = true } label: { Image(systemName: "info.circle") }
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
-        if isVideo, let m = hub.active {
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button { m.skip(-5) } label: { Image(systemName: "gobackward.5") }
-                Button { m.toggle() } label: { Image(systemName: m.isPlaying ? "pause.fill" : "play.fill") }
-                Button { m.skip(5) } label: { Image(systemName: "goforward.5") }
-            }
-            ToolbarSpacer(.flexible, placement: .bottomBar)
-        }
         ToolbarItem(placement: .bottomBar) {
-            Button { showInfo = true } label: { Image(systemName: "info.circle") }
+            Button { deleteCurrent() } label: { Image(systemName: "trash") }
+        }
+    }
+
+    private func share() {
+        guard let a = current, let r = PhotoLibrary.originalResource(a), !preparingShare else { return }
+        preparingShare = true
+        Task {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(r.originalFilename)
+            let opts = PHAssetResourceRequestOptions()
+            opts.isNetworkAccessAllowed = true
+            do {
+                try await PHAssetResourceManager.default().writeData(for: r, toFile: url, options: opts)
+                shareItem = ShareItem(url: url)
+            } catch {}
+            preparingShare = false
+        }
+    }
+
+    private func deleteCurrent() {
+        guard let a = current else { return }
+        let id = a.localIdentifier
+        Task {
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.deleteAssets([a] as NSArray)
+                }
+            } catch { return }
+            var rest: [PHAsset] = []
+            for i in 0..<assets.count where assets[i].localIdentifier != id { rest.append(assets[i]) }
+            if rest.isEmpty { viewer.close(); return }
+            let p = min(position ?? 0, rest.count - 1)
+            assets = AssetList(rest)
+            position = p
+            viewer.hiddenID = rest[p].localIdentifier
         }
     }
 
@@ -390,5 +455,72 @@ struct PhotoPage: View {
                 }
             }
         }
+    }
+}
+
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+/// 하단 썸네일 줄. 현재 항목은 넓게, 누르면 그 항목으로 이동.
+struct FilmStrip: View {
+    let assets: AssetList
+    @Binding var position: Int?
+
+    var body: some View {
+        GeometryReader { g in
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 2) {
+                        ForEach(0..<assets.count, id: \.self) { i in
+                            let cur = i == position
+                            StripThumb(asset: assets[i])
+                                .frame(width: cur ? 48 : 30, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: cur ? 4 : 2))
+                                .padding(.horizontal, cur ? 6 : 0)
+                                .id(i)
+                                .onTapGesture { position = i }
+                        }
+                    }
+                    .padding(.horizontal, g.size.width / 2)
+                }
+                .scrollIndicators(.hidden)
+                .onAppear { if let position { proxy.scrollTo(position, anchor: .center) } }
+                .onChange(of: position) { _, p in
+                    if let p { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(p, anchor: .center) } }
+                }
+            }
+        }
+        .frame(height: 44)
+        .animation(.easeOut(duration: 0.2), value: position)
+    }
+}
+
+struct StripThumb: View {
+    let asset: PHAsset
+    @EnvironmentObject private var library: PhotoLibrary
+    @State private var image: UIImage?
+
+    var body: some View {
+        Color(.secondarySystemBackground)
+            .overlay {
+                if let image { Image(uiImage: image).resizable().scaledToFill() }
+            }
+            .clipped()
+            .onAppear {
+                guard image == nil else { return }
+                let o = PHImageRequestOptions()
+                o.deliveryMode = .opportunistic
+                o.resizeMode = .fast
+                o.isNetworkAccessAllowed = true
+                library.imageManager.requestImage(for: asset, targetSize: CGSize(width: 120, height: 120),
+                                                  contentMode: .aspectFill, options: o) { img, _ in
+                    if let img { image = img }
+                }
+            }
     }
 }

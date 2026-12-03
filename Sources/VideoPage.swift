@@ -11,7 +11,7 @@ final class VideoModel {
     var time: Double = 0
     var duration: Double = 0
     var isPlaying = false
-    var isMuted = false
+    var isMuted = true
     var ready = false
 
     func load(_ asset: PHAsset) async {
@@ -27,8 +27,18 @@ final class VideoModel {
             }
         }
         guard let avAsset else { return }
-        // AVPlayerLooper: 끝과 처음 사이 끊김 없는 반복
-        looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(asset: avAsset))
+        player.isMuted = isMuted
+        player.automaticallyWaitsToMinimizeStalling = false
+        // 오디오 트랙이 영상보다 조금 길면 끝에서 멈칫하므로, 반복 구간을 영상 트랙 길이에 정확히 맞춘다.
+        // AVPlayerLooper는 다음 회차를 미리 준비해 두어 이음새 없이 이어 붙인다.
+        let item = AVPlayerItem(asset: avAsset)
+        if let track = try? await avAsset.loadTracks(withMediaType: .video).first,
+           let range = try? await track.load(.timeRange), range.duration.seconds > 0.05 {
+            looper = AVPlayerLooper(player: player, templateItem: item, timeRange: range)
+            duration = range.duration.seconds
+        } else {
+            looper = AVPlayerLooper(player: player, templateItem: item)
+        }
         player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self, !self.scrubbing else { return }
@@ -41,7 +51,7 @@ final class VideoModel {
     func play() { player.play(); isPlaying = true }
     func pause() { player.pause(); isPlaying = false }
     func toggle() { isPlaying ? pause() : play() }
-    func toggleMute() { isMuted.toggle(); player.isMuted = isMuted }
+    func setMuted(_ m: Bool) { isMuted = m; player.isMuted = m }
     func seek(_ s: Double) {
         time = s
         player.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -82,6 +92,7 @@ struct VideoPage: View {
     }
 
     private func activate(_ m: VideoModel) {
+        m.setMuted(hub.muted)
         m.play()
         hub.active = m
     }
@@ -92,22 +103,39 @@ struct VideoPage: View {
     }
 }
 
-/// 얇은 재생 막대. 끄는 동안 굵어지고 그 위치로 바로 이동한다.
-struct Scrubber: View {
+/// 기본 사진 앱처럼 떠 있는 글래스 막대: 재생/일시정지 · 5초 이동 · 재생바 · 음소거
+struct VideoBar: View {
     let model: VideoModel
+    @Environment(PlaybackHub.self) private var hub
     @State private var dragging = false
 
     var body: some View {
-        VStack(spacing: 2) {
+        HStack(spacing: 14) {
+            Button { model.toggle() } label: {
+                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.title2)
+                    .frame(width: 28, height: 28)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            Button { model.skip(-5) } label: { Image(systemName: "gobackward.5").font(.body.weight(.semibold)) }
+            Button { model.skip(5) } label: { Image(systemName: "goforward.5").font(.body.weight(.semibold)) }
             GeometryReader { g in
                 let frac = model.duration > 0 ? min(1, max(0, model.time / model.duration)) : 0
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.secondary.opacity(0.35))
-                    Capsule().fill(Color.primary.opacity(0.85))
+                    Capsule().fill(Color.primary.opacity(0.15))
+                    Capsule().fill(Color.primary.opacity(0.75))
                         .frame(width: max(0, g.size.width * frac))
                 }
-                .frame(height: dragging ? 9 : 4)
+                .frame(height: dragging ? 12 : 7)
                 .frame(maxHeight: .infinity)
+                .overlay(alignment: .top) {
+                    if dragging {
+                        Text(Duration.seconds(model.time.isFinite ? model.time : 0)
+                            .formatted(.time(pattern: .minuteSecond)))
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .offset(y: -14)
+                    }
+                }
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -122,21 +150,23 @@ struct Scrubber: View {
                         }
                 )
             }
-            .frame(height: 22)
-            HStack {
-                Text(fmt(model.time))
-                Spacer()
-                Text("-" + fmt(max(0, model.duration - model.time)))
+            .frame(height: 28)
+            Button {
+                hub.muted.toggle()
+                model.setMuted(hub.muted)
+            } label: {
+                Image(systemName: model.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 28, height: 28)
+                    .contentTransition(.symbolEffect(.replace))
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 22)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.horizontal, 16)
         .animation(.easeOut(duration: 0.15), value: dragging)
-    }
-
-    private func fmt(_ s: Double) -> String {
-        Duration.seconds(s.isFinite ? s : 0).formatted(.time(pattern: .minuteSecond))
     }
 }
 

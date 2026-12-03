@@ -97,7 +97,11 @@ struct GridContent: View {
         if sel.selecting { return "\(sel.ids.count)개 선택됨" }
         if searchMode && query.isEmpty { return "" }
         let f = filter.summary
-        return f.isEmpty ? "\(assets.count)개" : "\(assets.count)개 · \(f)"
+        var t = f.isEmpty ? "\(assets.count)개" : "\(assets.count)개 · \(f)"
+        if library.indexing && (source == .animated || filter.media == .animated || filter.unalbumed || searchMode) {
+            t += " · 분석 중…"
+        }
+        return t
     }
 
     @ToolbarContentBuilder

@@ -59,40 +59,57 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private(set) var captions: [String: String] = [:]
     private var searchText: [String: String] = [:]
 
+    @Published private(set) var indexing = false
     let imageManager = PHCachingImageManager()
     private var started = false
-    private var refreshTask: Task<Void, Never>?
+    private var refreshing = false
+    private var dirty = false
 
     func start() {
         guard !started else { return }
         started = true
         PHPhotoLibrary.shared().register(self)
-        scheduleRefresh(delay: 0)
+        albums = Self.fetchAlbums()
+        rebuildAnimated()
+        requestRefresh()
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
-        Task { @MainActor in self.scheduleRefresh(delay: 300) }
+        Task { @MainActor in self.requestRefresh() }
     }
 
-    private func scheduleRefresh(delay: Int) {
-        refreshTask?.cancel()
-        refreshTask = Task {
-            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
-            guard !Task.isCancelled else { return }
-            let r = await Task.detached(priority: .userInitiated) {
-                (Self.computeAnimated(), Self.computeAlbumed(), Self.computeIndex())
-            }.value
-            guard !Task.isCancelled else { return }
-            smartAnimated = r.0
-            albumedIDs = r.1
-            captions = r.2.captions
-            searchText = r.2.search
-            webpCandidates = r.2.webp
-            rebuildAnimated()
-            albums = Self.fetchAlbums()
-            version += 1
-            await checkWebP()
+    /// 진행 중인 분석은 끊지 않고 끝난 뒤 한 번 더 돈다 (iCloud 동기화처럼 변경 알림이 계속 와도 결과가 반영되도록)
+    private func requestRefresh() {
+        if refreshing { dirty = true; return }
+        refreshing = true
+        indexing = true
+        Task {
+            repeat {
+                dirty = false
+                await runRefresh()
+                if dirty { try? await Task.sleep(for: .seconds(1)) }
+            } while dirty
+            refreshing = false
+            indexing = false
         }
+    }
+
+    private func runRefresh() async {
+        albums = Self.fetchAlbums()
+        smartAnimated = await Task.detached(priority: .userInitiated) { Self.computeAnimated() }.value
+        rebuildAnimated()
+        version += 1
+
+        let idx = await Task.detached(priority: .userInitiated) { Self.computeIndex() }.value
+        captions = idx.captions
+        searchText = idx.search
+        webpCandidates = idx.webp
+        version += 1
+
+        await checkWebP()
+
+        albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed() }.value
+        version += 1
     }
 
     private var smartAnimated: Set<String> = []
@@ -101,7 +118,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         (UserDefaults.standard.dictionary(forKey: "animatedWebP") as? [String: Bool]) ?? [:]
 
     private func rebuildAnimated() {
-        animatedIDs = smartAnimated.union(webpCandidates.filter { webpKnown[$0] == true })
+        animatedIDs = smartAnimated.union(webpKnown.compactMap { $0.value ? $0.key : nil })
     }
 
     func isAnimated(_ asset: PHAsset) -> Bool {
@@ -131,7 +148,6 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             }
             return out
         }.value
-        guard !Task.isCancelled else { return }
         webpKnown.merge(found) { $1 }
         UserDefaults.standard.set(webpKnown, forKey: "animatedWebP")
         rebuildAnimated()
