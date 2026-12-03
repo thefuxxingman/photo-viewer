@@ -31,11 +31,25 @@ struct GridFilter: Hashable, Sendable {
     }
 }
 
+/// 목록 스냅샷. 그리드는 위치(번호)가 아니라 항목 ID로 그려서, 목록이 바뀌어도 누른 썸네일과 열리는 항목이 어긋나지 않는다.
 struct AssetList: @unchecked Sendable {
     private let fetch: PHFetchResult<PHAsset>?
     private let array: [PHAsset]
-    init(_ f: PHFetchResult<PHAsset>) { fetch = f; array = [] }
-    init(_ a: [PHAsset]) { fetch = nil; array = a }
+    let ids: [String]
+    let indexOf: [String: Int]
+    init(_ f: PHFetchResult<PHAsset>) {
+        fetch = f; array = []
+        var ids: [String] = []
+        ids.reserveCapacity(f.count)
+        f.enumerateObjects { a, _, _ in ids.append(a.localIdentifier) }
+        self.ids = ids
+        indexOf = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+    }
+    init(_ a: [PHAsset]) {
+        fetch = nil; array = a
+        ids = a.map(\.localIdentifier)
+        indexOf = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+    }
     static let empty = AssetList([PHAsset]())
     var count: Int { fetch?.count ?? array.count }
     subscript(i: Int) -> PHAsset { fetch?.object(at: i) ?? array[i] }

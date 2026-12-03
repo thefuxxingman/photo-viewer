@@ -48,12 +48,12 @@ struct GridContent: View {
     var body: some View {
         ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: cols), spacing: spacing) {
-                ForEach(0..<assets.count, id: \.self) { i in
-                    let asset = assets[i]
-                    Thumbnail(asset: asset, inGrid: true)
-                        .id(asset.localIdentifier)
-                        .contentShape(Rectangle())
-                        .onTapGesture { tap(i) }
+                ForEach(assets.ids, id: \.self) { id in
+                    if let i = assets.indexOf[id] {
+                        Thumbnail(asset: assets[i], inGrid: true)
+                            .contentShape(Rectangle())
+                            .onTapGesture { tap(id) }
+                    }
                 }
             }
             .simultaneousGesture(dragSelect, including: sel.selecting ? .all : .subviews)
@@ -169,9 +169,9 @@ struct GridContent: View {
         }
     }
 
-    private func tap(_ i: Int) {
+    private func tap(_ id: String) {
+        guard let i = assets.indexOf[id] else { return }
         if sel.selecting {
-            let id = assets[i].localIdentifier
             if sel.ids.contains(id) { sel.ids.remove(id) } else { sel.ids.insert(id) }
         } else {
             viewer.open(assets, at: i)
