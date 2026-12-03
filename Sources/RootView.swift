@@ -3,6 +3,7 @@ import Photos
 
 struct RootView: View {
     @EnvironmentObject private var library: PhotoLibrary
+    @Environment(ViewerController.self) private var viewer
     @State private var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
 
     var body: some View {
@@ -27,6 +28,11 @@ struct RootView: View {
                     }
                 }
                 .onAppear { library.start() }
+                .overlay {
+                    if let session = viewer.session {
+                        ViewerHost(session: session).id(session.id)
+                    }
+                }
             case .notDetermined:
                 ProgressView()
             default:

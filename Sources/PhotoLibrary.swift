@@ -43,6 +43,13 @@ struct AssetList: @unchecked Sendable {
 
 private final class Box: @unchecked Sendable { var id: String? }
 
+private final class DataBox: @unchecked Sendable {
+    let lock = NSRecursiveLock()
+    var data = Data()
+    var done = false
+    var reqID: PHAssetResourceDataRequestID = 0
+}
+
 @MainActor
 final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published private(set) var version = 0
@@ -73,16 +80,62 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard !Task.isCancelled else { return }
             let r = await Task.detached(priority: .userInitiated) {
-                (Self.computeAnimated(), Self.computeAlbumed(), Self.computeCaptions())
+                (Self.computeAnimated(), Self.computeAlbumed(), Self.computeIndex())
             }.value
             guard !Task.isCancelled else { return }
-            animatedIDs = r.0
+            smartAnimated = r.0
             albumedIDs = r.1
-            captions = r.2.0
-            searchText = r.2.1
+            captions = r.2.captions
+            searchText = r.2.search
+            webpCandidates = r.2.webp
+            rebuildAnimated()
             albums = Self.fetchAlbums()
             version += 1
+            await checkWebP()
         }
+    }
+
+    private var smartAnimated: Set<String> = []
+    private var webpCandidates: [String] = []
+    private var webpKnown: [String: Bool] =
+        (UserDefaults.standard.dictionary(forKey: "animatedWebP") as? [String: Bool]) ?? [:]
+
+    private func rebuildAnimated() {
+        animatedIDs = smartAnimated.union(webpCandidates.filter { webpKnown[$0] == true })
+    }
+
+    func isAnimated(_ asset: PHAsset) -> Bool {
+        asset.playbackStyle == .imageAnimated || animatedIDs.contains(asset.localIdentifier)
+    }
+
+    /// 사진 앱은 움직이는 WebP를 정지 사진으로 취급하므로 파일 헤더를 직접 읽어 판별 (결과는 저장해 재사용)
+    private func checkWebP() async {
+        let unknown = webpCandidates.filter { webpKnown[$0] == nil }
+        guard !unknown.isEmpty else { return }
+        let found = await Task.detached(priority: .utility) { () -> [String: Bool] in
+            var assets: [PHAsset] = []
+            PHAsset.fetchAssets(withLocalIdentifiers: unknown, options: nil).enumerateObjects { a, _, _ in assets.append(a) }
+            var out: [String: Bool] = [:]
+            await withTaskGroup(of: (String, Bool).self) { group in
+                var it = assets.makeIterator()
+                for _ in 0..<4 {
+                    guard let a = it.next() else { break }
+                    group.addTask { (a.localIdentifier, await Self.isAnimatedWebP(a)) }
+                }
+                while let (id, anim) = await group.next() {
+                    out[id] = anim
+                    if let a = it.next() {
+                        group.addTask { (a.localIdentifier, await Self.isAnimatedWebP(a)) }
+                    }
+                }
+            }
+            return out
+        }.value
+        guard !Task.isCancelled else { return }
+        webpKnown.merge(found) { $1 }
+        UserDefaults.standard.set(webpKnown, forKey: "animatedWebP")
+        rebuildAnimated()
+        version += 1
     }
 
     func searchIDs(_ query: String) -> Set<String> {
@@ -118,18 +171,75 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return s
     }
 
-    nonisolated static func computeCaptions() -> ([String: String], [String: String]) {
+    struct Index: Sendable {
+        var captions: [String: String] = [:]
+        var search: [String: String] = [:]
+        var webp: [String] = []
+    }
+
+    nonisolated static func computeIndex() -> Index {
         let o = PHFetchOptions()
         o.prefetchAssetExtendedMetadata = true
-        var caps = [String: String](), search = [String: String]()
+        o.predicate = nil
+        var idx = Index()
+        let utiSel = NSSelectorFromString("uniformTypeIdentifier")
         PHAsset.fetchAssets(with: o).enumerateObjects { a, _, _ in
+            let id = a.localIdentifier
             let m = a.extendedMetadata
             let cap = (m.caption ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cap.isEmpty { caps[a.localIdentifier] = cap }
+            if !cap.isEmpty { idx.captions[id] = cap }
             let text = ([cap] + m.keywords).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-            if !text.isEmpty { search[a.localIdentifier] = text }
+            if !text.isEmpty { idx.search[id] = text }
+            if a.mediaType == .image {
+                let uti = a.responds(to: utiSel) ? a.value(forKey: "uniformTypeIdentifier") as? String : nil
+                let name = m.originalFilename?.lowercased() ?? ""
+                if uti == "org.webmproject.webp" || name.hasSuffix(".webp") { idx.webp.append(id) }
+            }
         }
-        return (caps, search)
+        return idx
+    }
+
+    nonisolated static func originalResource(_ asset: PHAsset) -> PHAssetResource? {
+        let rs = PHAssetResource.assetResources(for: asset)
+        return rs.first(where: { $0.type == .photo }) ?? rs.first(where: { $0.type == .video }) ?? rs.first
+    }
+
+    /// 원본 파일을 읽는다. headerOnly면 앞부분만 읽고 멈춘다.
+    nonisolated static func originalData(_ asset: PHAsset, headerOnly: Bool = false) async -> Data? {
+        guard let r = originalResource(asset) else { return nil }
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        let box = DataBox()
+        return await withCheckedContinuation { cont in
+            box.lock.lock()
+            box.reqID = PHAssetResourceManager.default().requestData(for: r, options: opts, dataReceivedHandler: { chunk in
+                box.lock.lock(); defer { box.lock.unlock() }
+                guard !box.done else { return }
+                box.data.append(chunk)
+                if headerOnly && box.data.count >= 32 {
+                    box.done = true
+                    PHAssetResourceManager.default().cancelDataRequest(box.reqID)
+                    cont.resume(returning: box.data)
+                }
+            }, completionHandler: { error in
+                box.lock.lock(); defer { box.lock.unlock() }
+                guard !box.done else { return }
+                box.done = true
+                cont.resume(returning: (error == nil || headerOnly) && !box.data.isEmpty ? box.data : nil)
+            })
+            box.lock.unlock()
+        }
+    }
+
+    nonisolated static func isAnimatedWebP(_ asset: PHAsset) async -> Bool {
+        guard let d = await originalData(asset, headerOnly: true) else { return false }
+        let b = [UInt8](d.prefix(32))
+        guard b.count >= 21,
+              b[0...3] == [0x52, 0x49, 0x46, 0x46],   // RIFF
+              b[8...11] == [0x57, 0x45, 0x42, 0x50],  // WEBP
+              b[12...15] == [0x56, 0x50, 0x38, 0x58]  // VP8X
+        else { return false }
+        return b[20] & 0x02 != 0
     }
 
     nonisolated static func query(source: Source, filter: GridFilter, searchIDs: Set<String>?,
@@ -142,6 +252,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         switch source {
         case .favorites: preds.append(NSPredicate(format: "favorite == YES"))
         case .videos: preds.append(video)
+        case .animated: preds.append(image)
         default: break
         }
         switch filter.media {
@@ -155,9 +266,6 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
         let result: PHFetchResult<PHAsset>
         switch source {
-        case .animated:
-            guard let c = animatedCollection() else { return .empty }
-            result = PHAsset.fetchAssets(in: c, options: opts)
         case .album(let id):
             guard let c = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
             else { return .empty }
@@ -166,7 +274,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             result = PHAsset.fetchAssets(with: opts)
         }
 
-        let needAnimated = filter.media == .animated && source != .animated
+        let needAnimated = filter.media == .animated || source == .animated
         if !needAnimated && albumedIDs == nil && searchIDs == nil { return AssetList(result) }
         var out: [PHAsset] = []
         result.enumerateObjects { a, _, _ in

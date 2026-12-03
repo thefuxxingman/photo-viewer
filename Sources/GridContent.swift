@@ -24,20 +24,19 @@ private struct DragSelect {
 struct GridContent: View {
     let title: String
     let source: Source
-    var searchable = false
+    var searchMode = false
 
     @EnvironmentObject private var library: PhotoLibrary
+    @Environment(ViewerController.self) private var viewer
     @State private var filter = GridFilter()
     @State private var assets = AssetList.empty
     @State private var loaded = false
     @State private var query = ""
-    @State private var selecting = false
-    @State private var selection = Set<String>()
-    @State private var viewerStart: SelectedIndex?
+    @State private var searchShown = false
+    @State private var sel = SelectionModel()
     @State private var picker: PickerMode?
     @State private var width: CGFloat = 390
     @State private var drag: DragSelect?
-    @Namespace private var ns
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
@@ -51,35 +50,36 @@ struct GridContent: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: cols), spacing: spacing) {
                 ForEach(0..<assets.count, id: \.self) { i in
                     let asset = assets[i]
-                    Thumbnail(asset: asset, selected: selecting ? selection.contains(asset.localIdentifier) : nil)
+                    Thumbnail(asset: asset, inGrid: true)
                         .id(asset.localIdentifier)
-                        .matchedTransitionSource(id: asset.localIdentifier, in: ns)
                         .contentShape(Rectangle())
                         .onTapGesture { tap(i) }
                 }
             }
-            .simultaneousGesture(dragSelect, including: selecting ? .all : .subviews)
+            .simultaneousGesture(dragSelect, including: sel.selecting ? .all : .subviews)
         }
+        .environment(sel)
         .scrollDisabled(drag?.active == true)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .overlay {
-            if loaded && assets.count == 0 {
-                ContentUnavailableView(query.isEmpty ? "항목 없음" : "검색 결과 없음", systemImage: "photo")
+            if searchMode && query.trimmingCharacters(in: .whitespaces).isEmpty {
+                ContentUnavailableView("메모 검색", systemImage: "magnifyingglass",
+                                       description: Text("사진·동영상에 적은 메모로 찾아요."))
+            } else if loaded && assets.count == 0 {
+                ContentUnavailableView(searchMode ? "검색 결과 없음" : "항목 없음", systemImage: "photo")
             }
         }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
-        .toolbar(selecting ? .hidden : .visible, for: .tabBar)
-        .modifier(SearchModifier(enabled: searchable, text: $query))
+        .toolbar(sel.selecting ? .hidden : .visible, for: .tabBar)
+        .modifier(SearchModifier(enabled: searchMode, text: $query, shown: $searchShown))
+        .onAppear { if searchMode { searchShown = true } }
         .task(id: ReloadKey(version: library.version, filter: filter, query: query)) { await reload() }
-        .fullScreenCover(item: $viewerStart) { s in
-            AssetViewer(assets: assets, start: s.id, ns: ns)
-        }
         .sheet(item: $picker) { mode in
             AlbumPicker(title: mode == .move ? "이동할 앨범" : "추가할 앨범",
                         excluding: currentAlbumID) { album in
-                let ids = Array(selection)
+                let ids = Array(sel.ids)
                 let from = mode == .move ? currentAlbumID.flatMap(PhotoLibrary.album) : nil
                 Task {
                     await library.add(ids: ids, to: album, moveFrom: from)
@@ -94,15 +94,25 @@ struct GridContent: View {
     }
 
     private var subtitle: String {
-        if selecting { return "\(selection.count)개 선택됨" }
+        if sel.selecting { return "\(sel.ids.count)개 선택됨" }
+        if searchMode && query.isEmpty { return "" }
         let f = filter.summary
         return f.isEmpty ? "\(assets.count)개" : "\(assets.count)개 · \(f)"
     }
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        if !searchMode && !isAlbum && !sel.selecting {
+            ToolbarItem(placement: .topBarLeading) {
+                NavigationLink {
+                    GridContent(title: "검색", source: .all, searchMode: true)
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+            }
+        }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if selecting {
+            if sel.selecting {
                 Button("완료") { endSelection() }
             } else {
                 Menu {
@@ -120,18 +130,18 @@ struct GridContent: View {
                 } label: {
                     Image(systemName: filter.isActive
                           ? "line.3.horizontal.decrease.circle.fill"
-                          : "line.3.horizontal.decrease.circle")
+                          : "line.3.horizontal.decrease")
                 }
-                Button("선택") { selecting = true }
+                Button("선택") { sel.selecting = true }
             }
         }
-        if selecting {
+        if sel.selecting {
             ToolbarItemGroup(placement: .bottomBar) {
-                Button(selection.count == assets.count && assets.count > 0 ? "전체 해제" : "전체 선택") {
-                    if selection.count == assets.count {
-                        selection.removeAll()
+                Button(sel.ids.count == assets.count && assets.count > 0 ? "전체 해제" : "전체 선택") {
+                    if sel.ids.count == assets.count {
+                        sel.ids.removeAll()
                     } else {
-                        selection = Set((0..<assets.count).map { assets[$0].localIdentifier })
+                        sel.ids = Set((0..<assets.count).map { assets[$0].localIdentifier })
                     }
                 }
                 Spacer()
@@ -139,44 +149,44 @@ struct GridContent: View {
                     Button("즐겨찾기에 추가", systemImage: "heart") { favorite(true) }
                     Button("즐겨찾기 해제", systemImage: "heart.slash") { favorite(false) }
                 } label: { Image(systemName: "heart") }
-                    .disabled(selection.isEmpty)
+                    .disabled(sel.ids.isEmpty)
                 if isAlbum {
                     Menu {
                         Button("다른 앨범으로 이동", systemImage: "arrow.right.square") { picker = .move }
                         Button("다른 앨범에도 추가", systemImage: "plus.square.on.square") { picker = .add }
                         Button("이 앨범에서 제거", systemImage: "minus.circle", role: .destructive) { removeFromAlbum() }
                     } label: { Image(systemName: "rectangle.stack") }
-                        .disabled(selection.isEmpty)
+                        .disabled(sel.ids.isEmpty)
                 } else {
                     Button { picker = .add } label: { Image(systemName: "rectangle.stack.badge.plus") }
-                        .disabled(selection.isEmpty)
+                        .disabled(sel.ids.isEmpty)
                 }
             }
         }
     }
 
     private func tap(_ i: Int) {
-        if selecting {
+        if sel.selecting {
             let id = assets[i].localIdentifier
-            if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
+            if sel.ids.contains(id) { sel.ids.remove(id) } else { sel.ids.insert(id) }
         } else {
-            viewerStart = SelectedIndex(id: i)
+            viewer.open(assets, at: i)
         }
     }
 
     private func endSelection() {
-        selecting = false
-        selection.removeAll()
+        sel.selecting = false
+        sel.ids.removeAll()
     }
 
     private func favorite(_ value: Bool) {
-        let ids = Array(selection)
+        let ids = Array(sel.ids)
         Task { await library.setFavorite(ids: ids, value); endSelection() }
     }
 
     private func removeFromAlbum() {
         guard let album = currentAlbumID.flatMap(PhotoLibrary.album) else { return }
-        let ids = Array(selection)
+        let ids = Array(sel.ids)
         Task { await library.remove(ids: ids, from: album); endSelection() }
     }
 
@@ -194,8 +204,8 @@ struct GridContent: View {
                     let t = v.translation
                     if abs(t.width) > abs(t.height), let s = index(at: v.startLocation) {
                         drag = DragSelect(active: true, start: s,
-                                          adding: !selection.contains(assets[s].localIdentifier),
-                                          base: selection)
+                                          adding: !sel.ids.contains(assets[s].localIdentifier),
+                                          base: sel.ids)
                     } else {
                         drag = DragSelect(active: false)
                     }
@@ -206,17 +216,19 @@ struct GridContent: View {
                     let id = assets[i].localIdentifier
                     if d.adding { s.insert(id) } else { s.remove(id) }
                 }
-                selection = s
+                if s != sel.ids { sel.ids = s }
             }
             .onEnded { _ in drag = nil }
     }
 
     private func reload() async {
-        if !query.isEmpty {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if searchMode && q.isEmpty { assets = .empty; loaded = true; return }
+        if !q.isEmpty {
             try? await Task.sleep(for: .milliseconds(250))
             if Task.isCancelled { return }
         }
-        let searchIDs: Set<String>? = query.trimmingCharacters(in: .whitespaces).isEmpty ? nil : library.searchIDs(query)
+        let searchIDs: Set<String>? = q.isEmpty ? nil : library.searchIDs(q)
         let animated = library.animatedIDs
         let albumed: Set<String>? = filter.unalbumed && !isAlbum ? library.albumedIDs : nil
         let src = source, f = filter
@@ -232,9 +244,10 @@ struct GridContent: View {
 private struct SearchModifier: ViewModifier {
     let enabled: Bool
     @Binding var text: String
+    @Binding var shown: Bool
     func body(content: Content) -> some View {
         if enabled {
-            content.searchable(text: $text, prompt: "메모 검색")
+            content.searchable(text: $text, isPresented: $shown, prompt: "메모 검색")
         } else {
             content
         }
@@ -243,8 +256,15 @@ private struct SearchModifier: ViewModifier {
 
 struct Thumbnail: View {
     let asset: PHAsset
-    var selected: Bool? = nil
+    var inGrid = false
     @EnvironmentObject private var library: PhotoLibrary
+    @Environment(ViewerController.self) private var viewer
+    @Environment(SelectionModel.self) private var selection: SelectionModel?
+
+    private var selected: Bool? {
+        guard inGrid, let selection, selection.selecting else { return nil }
+        return selection.ids.contains(asset.localIdentifier)
+    }
     @State private var image: UIImage?
     @State private var requestID: PHImageRequestID?
 
@@ -260,7 +280,7 @@ struct Thumbnail: View {
             .overlay(alignment: .bottomTrailing) {
                 if asset.mediaType == .video {
                     badge(Text(Duration.seconds(asset.duration).formatted(.time(pattern: .minuteSecond))))
-                } else if asset.playbackStyle == .imageAnimated {
+                } else if library.isAnimated(asset) {
                     badge(Text(Image(systemName: "play.fill")))
                 }
             }
@@ -280,9 +300,14 @@ struct Thumbnail: View {
                         .padding(5)
                 }
             }
+            .opacity(inGrid && viewer.hiddenID == asset.localIdentifier ? 0 : 1)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
+                if inGrid { viewer.frames[asset.localIdentifier] = rect }
+            }
             .onAppear(perform: load)
             .onDisappear {
                 if let requestID { library.imageManager.cancelImageRequest(requestID) }
+                if inGrid { viewer.frames[asset.localIdentifier] = nil }
             }
     }
 
@@ -305,7 +330,10 @@ struct Thumbnail: View {
             contentMode: .aspectFill,
             options: options
         ) { img, _ in
-            if let img { image = img }
+            if let img {
+                image = img
+                viewer.images.setObject(img, forKey: asset.localIdentifier as NSString)
+            }
         }
     }
 }
