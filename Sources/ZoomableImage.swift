@@ -9,8 +9,8 @@ struct ZoomableImage: UIViewRepresentable {
     var resetZoom: Bool
     var onTap: () -> Void
     var onZoomChange: ((Bool) -> Void)? = nil
-    var onStats: ((Double, Double, Int, AnimDiag) -> Void)? = nil
     var speed: Double = 1
+    var onStats: ((Double, Double, Int, AnimDiag) -> Void)? = nil
 
     func makeUIView(context: Context) -> ZoomScrollView { ZoomScrollView() }
 
