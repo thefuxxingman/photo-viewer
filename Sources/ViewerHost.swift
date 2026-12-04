@@ -40,6 +40,7 @@ struct ViewerHost: View {
     @State private var favoriteOverrides: [String: Bool] = [:]
     @State private var sizes: [String: Int64] = [:]
     @AppStorage("showFPS") private var showFPS = false
+    @AppStorage("animFreshSource") private var animFreshSource = false
 
     init(session: ViewerSession) {
         self.session = session
@@ -213,6 +214,7 @@ struct ViewerHost: View {
                 Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
                 Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
                 Toggle(isOn: $showFPS) { Label("FPS 표시", systemImage: "speedometer") }
+                Toggle(isOn: $animFreshSource) { Label("실험: 바퀴마다 디코더 새로", systemImage: "arrow.clockwise") }
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -455,9 +457,10 @@ struct PhotoPage: View {
                           onZoom(z)
                           if z { loadHiRes() }
                       },
-                      onStats: { fps, target, dropped in
+                      onStats: { fps, target, dropped, diag in
                           guard isCurrent else { return }
-                          hub.animStats = AnimStats(id: asset.localIdentifier, fps: fps, target: target, dropped: dropped)
+                          hub.animStats = AnimStats(id: asset.localIdentifier, fps: fps, target: target,
+                                                    dropped: dropped, diag: diag)
                       })
             .onAppear(perform: load)
             .onDisappear {
@@ -588,13 +591,23 @@ struct FPSBadge: View {
     var body: some View {
         if let st = hub.animStats, st.id == id {
             let warn = st.fps < st.target * 0.9 || st.dropped > 0
-            Text(String(format: "%.0f fps · 건너뜀 %d", st.fps, st.dropped))
-                .font(.caption2.monospacedDigit().weight(.semibold))
-                .foregroundStyle(warn ? Color.yellow : Color.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .glassEffect(.regular, in: .capsule)
-                .padding(.trailing, 14)
+            let d = st.diag
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(String(format: "%.0f fps · 건너뜀 %d", st.fps, st.dropped))
+                    .foregroundStyle(warn ? Color.yellow : Color.primary)
+                Group {
+                    Text(String(format: "디코딩 최대 %.0fms (%d바퀴 #%d)", d.maxDecodeMs, d.maxDecodeLoop, d.maxDecodeFrame))
+                    Text(String(format: "화면 멈춤 최대 %.0fms", d.maxGapMs))
+                    Text("버퍼 최소 \(max(d.minBuffer, 0))/\(d.capacity) · 점프 \(d.jumps)" + (d.jumps > 0 ? " (#\(d.lastJumpFrame))" : ""))
+                    if d.freshSource { Text("실험 모드 켜짐").foregroundStyle(.orange) }
+                }
+                .foregroundStyle(.secondary)
+            }
+            .font(.caption2.monospacedDigit().weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.trailing, 14)
         }
     }
 }

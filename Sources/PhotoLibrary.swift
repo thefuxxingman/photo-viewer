@@ -234,6 +234,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     /// 사용자가 직접 열어서 확인한 결과를 바로 저장 (백그라운드 확인은 이 항목을 건너뜀)
     func record(_ asset: PHAsset, animated: Bool) {
+        guard Self.typeLabel(asset) == "WEBP" else { return }
         let id = asset.localIdentifier
         guard store.webpAnimated[id] != animated || (animated && !animatedIDs.contains(id)) else { return }
         if animated { store.webp.insert(id) }

@@ -9,7 +9,7 @@ struct ZoomableImage: UIViewRepresentable {
     var resetZoom: Bool
     var onTap: () -> Void
     var onZoomChange: ((Bool) -> Void)? = nil
-    var onStats: ((Double, Double, Int) -> Void)? = nil
+    var onStats: ((Double, Double, Int, AnimDiag) -> Void)? = nil
 
     func makeUIView(context: Context) -> ZoomScrollView { ZoomScrollView() }
 
@@ -41,7 +41,7 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     var animData: NSData?
     var onTap: (() -> Void)?
     var onZoomChange: ((Bool) -> Void)?
-    var onStats: ((Double, Double, Int) -> Void)?
+    var onStats: ((Double, Double, Int, AnimDiag) -> Void)?
     private var player: AnimatedImagePlayer?
     private var lastZoomed = false
     var isAnimating: Bool { player != nil }
@@ -81,7 +81,7 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         guard player == nil, let data = animData,
               let p = AnimatedImagePlayer(data: data as Data) else { return }
         p.onFrame = { [weak self] cg in self?.imageView.image = UIImage(cgImage: cg) }
-        p.onStats = { [weak self] a, b, c in self?.onStats?(a, b, c) }
+        p.onStats = { [weak self] a, b, c, d in self?.onStats?(a, b, c, d) }
         player = p
         p.start()
     }

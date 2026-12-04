@@ -10,6 +10,20 @@ struct AnimStats: Equatable {
     var fps: Double          // 최근 1초 동안 실제로 바뀐 프레임 수
     var target: Double       // 파일 FPS
     var dropped: Int         // 속도를 지키려 건너뛴 누적 프레임
+    var diag = AnimDiag()
+}
+
+/// 진단용 측정값 (원인 파악용)
+struct AnimDiag: Equatable {
+    var maxDecodeMs = 0.0
+    var maxDecodeFrame = 0
+    var maxDecodeLoop = 0
+    var maxGapMs = 0.0       // 화면 갱신 사이 최대 간격 (화면 처리 멈춤)
+    var minBuffer = -1
+    var capacity = 0
+    var jumps = 0
+    var lastJumpFrame = -1
+    var freshSource = false
 }
 
 /// 움짤 재생기.
@@ -19,6 +33,10 @@ struct AnimStats: Equatable {
 /// - 밀리면 따라잡지 않고 지금 위치로 건너뛴다. 앱이 백그라운드로 가면 시계를 멈춘다.
 final class AnimatedImagePlayer {
     private let source: CGImageSource
+    private let data: Data
+    private let freshSourceEachLoop = UserDefaults.standard.bool(forKey: "animFreshSource")
+    private var diag = AnimDiag()
+    private var lastTS: CFTimeInterval = 0
     private let count: Int
     private let ends: [Double]
     private let total: Double
@@ -45,7 +63,7 @@ final class AnimatedImagePlayer {
     private var observers: [NSObjectProtocol] = []
 
     var onFrame: ((CGImage) -> Void)?
-    var onStats: ((Double, Double, Int) -> Void)?
+    var onStats: ((Double, Double, Int, AnimDiag) -> Void)?
 
     init?(data: Data) {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
@@ -77,6 +95,7 @@ final class AnimatedImagePlayer {
         var t = 0.0
         for d in delays { t += d; ends.append(t) }
         source = src
+        self.data = data
         count = n
         self.ends = ends
         total = t
@@ -92,6 +111,8 @@ final class AnimatedImagePlayer {
         }
         let bytes = max(1, w * h * 4)
         capacity = min(90, max(6, 50_000_000 / bytes))
+        diag.capacity = capacity
+        diag.freshSource = freshSourceEachLoop
     }
 
     deinit {
@@ -156,6 +177,7 @@ final class AnimatedImagePlayer {
     private func pauseClock() {
         guard !stopped, link != nil else { return }
         pausedElapsed = lastElapsed
+        lastTS = 0
         link?.invalidate()
         link = nil
     }
@@ -183,6 +205,7 @@ final class AnimatedImagePlayer {
 
     private func decodeLoop(_ gen: Int) {
         let opts = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        var src = source
         while true {
             cond.lock()
             while !stopped && gen == generation && buffer.count >= capacity { cond.wait() }
@@ -190,8 +213,20 @@ final class AnimatedImagePlayer {
             let s = nextSeq
             nextSeq += 1
             cond.unlock()
-            let img = CGImageSourceCreateImageAtIndex(source, s % count, opts)
+            // 실험 옵션: 바퀴가 바뀔 때 디코더를 새로 만든다 (처음으로 되돌아가는 비용 회피)
+            if freshSourceEachLoop && s > 0 && s % count == 0,
+               let fresh = CGImageSourceCreateWithData(data as CFData, nil) {
+                src = fresh
+            }
+            let t0 = CACurrentMediaTime()
+            let img = CGImageSourceCreateImageAtIndex(src, s % count, opts)
+            let ms = (CACurrentMediaTime() - t0) * 1000
             cond.lock()
+            if ms > diag.maxDecodeMs {
+                diag.maxDecodeMs = ms
+                diag.maxDecodeFrame = s % count
+                diag.maxDecodeLoop = s / count + 1
+            }
             if gen == generation, let img { buffer.append((s, img)) }
             cond.unlock()
         }
@@ -223,6 +258,8 @@ final class AnimatedImagePlayer {
         if anchor == nil { anchor = ts - pausedElapsed }
         let elapsed = ts - (anchor ?? ts)
         lastElapsed = elapsed
+        if lastTS > 0 { diag.maxGapMs = max(diag.maxGapMs, (ts - lastTS) * 1000) }
+        lastTS = ts
         let target = seq(at: elapsed)
 
         var pick: (seq: Int, image: CGImage)?
@@ -235,10 +272,15 @@ final class AnimatedImagePlayer {
             popped += 1
         }
         if popped > 0 { cond.signal() }
+        if shownSeq >= capacity {
+            diag.minBuffer = diag.minBuffer < 0 ? buffer.count : min(diag.minBuffer, buffer.count)
+        }
         if pick == nil && buffer.isEmpty && nextSeq < target - 2 { needJump = true }
         cond.unlock()
 
         if needJump {
+            diag.jumps += 1
+            diag.lastJumpFrame = target % count
             if shownSeq >= 0 { dropped += target - shownSeq - 1 }
             shownSeq = target - 1
             restartDecoder(at: target)
@@ -253,7 +295,8 @@ final class AnimatedImagePlayer {
         if now - lastStats >= 0.5 {
             lastStats = now
             frameTimes.removeAll { now - $0 > 1.0 }
-            onStats?(Double(frameTimes.count), uniformFPS ?? fileFPS, dropped)
+            cond.lock(); let d = diag; cond.unlock()
+            onStats?(Double(frameTimes.count), uniformFPS ?? fileFPS, dropped, d)
         }
     }
 }
