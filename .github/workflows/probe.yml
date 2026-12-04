@@ -1,0 +1,15 @@
+name: Probe loop
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install webp ffmpeg >/dev/null 2>&1
+          mkdir f && ffmpeg -v error -f lavfi -i testsrc2=size=540x540:rate=60 -t 6 f/%04d.png
+          img2webp -loop 0 -lossy -q 80 -d 17 f/*.png -o lossy.webp >/dev/null
+          img2webp -loop 0 -mixed -q 80 -d 17 f/*.png -o mixed.webp >/dev/null
+          gif2webp -h >/dev/null 2>&1 || true
+          ffmpeg -v error -i f/%04d.png -vf "fps=30,scale=540:-1" anim.gif && gif2webp -q 80 anim.gif -o fromgif.webp >/dev/null
+          for f in lossy.webp mixed.webp fromgif.webp; do echo "#### $f $(stat -f%z $f)"; webpinfo -summary $f | grep -iE "keyframe|frame" | head -3; swift .github/probe/loop.swift $f; done
