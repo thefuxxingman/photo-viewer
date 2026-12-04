@@ -1,0 +1,16 @@
+name: Probe playlist
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install webp ffmpeg >/dev/null 2>&1
+          mkdir a b && ffmpeg -v error -f lavfi -i testsrc2=size=540x540:rate=60 -t 3 a/%04d.png
+          ffmpeg -v error -f lavfi -i mandelbrot=size=480x640:rate=30 -t 2 b/%04d.png
+          img2webp -loop 0 -lossy -q 80 -d 17 a/*.png -o a.webp >/dev/null
+          img2webp -loop 0 -lossy -q 80 -d 33 b/*.png -o b.webp >/dev/null
+          swiftc -O Sources/AnimatedImagePlayer.swift .github/probe/main.swift -o h
+          echo "#### once (3s + 2s = 5s 예상)"; ./h once a.webp b.webp
+          echo "#### loop"; ./h loop a.webp b.webp
