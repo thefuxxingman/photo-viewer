@@ -5,6 +5,7 @@ import Photos
 final class PlaybackHub {
     var active: VideoModel?
     var muted = true
+    var animStats: AnimStats?
 }
 
 struct ShareItem: Identifiable {
@@ -37,6 +38,8 @@ struct ViewerHost: View {
     @State private var showInfo = false
     @State private var hub = PlaybackHub()
     @State private var favoriteOverrides: [String: Bool] = [:]
+    @State private var sizes: [String: Int64] = [:]
+    @AppStorage("showFPS") private var showFPS = false
 
     init(session: ViewerSession) {
         self.session = session
@@ -124,6 +127,19 @@ struct ViewerHost: View {
                     .transition(.opacity)
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if showFPS, phase == .open, let st = hub.animStats, st.id == current?.localIdentifier {
+                    let warn = st.fps < st.target * 0.9 || st.dropped > 0
+                    Text(String(format: "%.0f fps · 건너뜀 %d", st.fps, st.dropped))
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(warn ? Color.yellow : Color.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .glassEffect(.regular, in: .capsule)
+                        .padding(.trailing, 14)
+                        .padding(.top, chromeVisible ? 4 : 0)
+                }
+            }
             .toolbar { toolbar }
             .toolbar(chromeVisible ? .visible : .hidden, for: .navigationBar, .bottomBar)
             .toolbarBackgroundVisibility(.hidden, for: .navigationBar, .bottomBar)
@@ -137,7 +153,9 @@ struct ViewerHost: View {
         .onChange(of: position) {
             zoomed = false
             viewer.hiddenID = current?.localIdentifier
+            loadSize()
         }
+        .onAppear { loadSize() }
         .onAppear { open(size) }
         .sheet(isPresented: $showInfo) {
             if let current { InfoSheet(asset: current) }
@@ -202,6 +220,7 @@ struct ViewerHost: View {
             Menu {
                 Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
                 Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
+                Toggle(isOn: $showFPS) { Label("FPS 표시", systemImage: "speedometer") }
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -220,11 +239,39 @@ struct ViewerHost: View {
                         .foregroundStyle(fav ? Color.pink : Color.primary)
                 }
             }
+            if let a = current {
+                VStack(spacing: 0) {
+                    Text(metaLine1(a)).font(.caption2.weight(.semibold))
+                    Text(sizes[a.localIdentifier].map { $0.formatted(.byteCount(style: .file)) } ?? " ")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 4)
+            }
             Button { showInfo = true } label: { Image(systemName: "info.circle") }
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
             Button { deleteCurrent() } label: { Image(systemName: "trash") }
+        }
+    }
+
+    private func metaLine1(_ a: PHAsset) -> String {
+        let label = PhotoLibrary.typeLabel(a)
+        if let st = hub.animStats, st.id == a.localIdentifier {
+            return "\(label) \(Int(st.target.rounded()))fps"
+        }
+        return label
+    }
+
+    private func loadSize() {
+        guard let a = current, sizes[a.localIdentifier] == nil else { return }
+        let id = a.localIdentifier
+        Task {
+            let size = await Task.detached { PhotoLibrary.fileSize(a) }.value
+            if let size { sizes[id] = size }
         }
     }
 
@@ -410,6 +457,7 @@ struct PhotoPage: View {
     let onZoom: (Bool) -> Void
     @EnvironmentObject private var library: PhotoLibrary
     @Environment(ViewerController.self) private var viewer
+    @Environment(PlaybackHub.self) private var hub
     @State private var image: UIImage?
     @State private var animatedData: NSData?
     @State private var requestID: PHImageRequestID?
@@ -422,6 +470,10 @@ struct PhotoPage: View {
                       onZoomChange: { z in
                           onZoom(z)
                           if z { loadHiRes() }
+                      },
+                      onStats: { fps, target, dropped in
+                          guard isCurrent else { return }
+                          hub.animStats = AnimStats(id: asset.localIdentifier, fps: fps, target: target, dropped: dropped)
                       })
             .onAppear(perform: load)
             .onDisappear {

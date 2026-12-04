@@ -6,8 +6,81 @@ struct AlbumRoute: Hashable {
     let title: String
 }
 
+/// 앨범 탭 표시 설정 (앱 안에서만 적용, 사진 앱 순서는 그대로)
+enum AlbumPrefs {
+    static func decode(_ s: String) -> [String] {
+        (try? JSONDecoder().decode([String].self, from: Data(s.utf8))) ?? []
+    }
+    static func encode(_ a: [String]) -> String {
+        String(data: (try? JSONEncoder().encode(a)) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
+    }
+    static func ordered(_ albums: [PHAssetCollection], order: [String]) -> [PHAssetCollection] {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return albums.enumerated().sorted {
+            let ra = rank[$0.element.localIdentifier] ?? (order.count + $0.offset)
+            let rb = rank[$1.element.localIdentifier] ?? (order.count + $1.offset)
+            return ra < rb
+        }.map(\.element)
+    }
+}
+
+struct AlbumSettings: View {
+    @EnvironmentObject private var library: PhotoLibrary
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("albumOrder") private var orderJSON = "[]"
+    @AppStorage("hiddenAlbums") private var hiddenJSON = "[]"
+    @State private var items: [PHAssetCollection] = []
+    @State private var hidden = Set<String>()
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(items, id: \.localIdentifier) { album in
+                        let id = album.localIdentifier
+                        Button {
+                            if hidden.contains(id) { hidden.remove(id) } else { hidden.insert(id) }
+                        } label: {
+                            HStack {
+                                Image(systemName: hidden.contains(id) ? "circle" : "checkmark.circle.fill")
+                                    .foregroundStyle(hidden.contains(id) ? Color.secondary : Color.accentColor)
+                                    .font(.title3)
+                                Text(album.localizedTitle ?? "")
+                                    .foregroundStyle(hidden.contains(id) ? .secondary : .primary)
+                            }
+                        }
+                    }
+                    .onMove { items.move(fromOffsets: $0, toOffset: $1) }
+                } footer: {
+                    Text("체크한 앨범만 앨범 탭에 보여요. 오른쪽 손잡이를 끌어 순서를 바꿔요.")
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("앨범 표시 설정")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("완료") {
+                        orderJSON = AlbumPrefs.encode(items.map(\.localIdentifier))
+                        hiddenJSON = AlbumPrefs.encode(Array(hidden))
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                items = AlbumPrefs.ordered(library.albums, order: AlbumPrefs.decode(orderJSON))
+                hidden = Set(AlbumPrefs.decode(hiddenJSON))
+            }
+        }
+    }
+}
+
 struct AlbumsScreen: View {
     @EnvironmentObject private var library: PhotoLibrary
+    @AppStorage("albumOrder") private var orderJSON = "[]"
+    @AppStorage("hiddenAlbums") private var hiddenJSON = "[]"
+    @State private var showSettings = false
     @State private var showNew = false
     @State private var name = ""
     @State private var renaming: PHAssetCollection?
@@ -15,7 +88,7 @@ struct AlbumsScreen: View {
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16)], spacing: 20) {
-                ForEach(library.albums, id: \.localIdentifier) { album in
+                ForEach(visibleAlbums, id: \.localIdentifier) { album in
                     NavigationLink(value: AlbumRoute(id: album.localIdentifier, title: album.localizedTitle ?? "")) {
                         AlbumCell(album: album)
                     }
@@ -34,15 +107,19 @@ struct AlbumsScreen: View {
             .padding()
         }
         .overlay {
-            if library.albums.isEmpty {
+            if visibleAlbums.isEmpty {
                 ContentUnavailableView("앨범 없음", systemImage: "rectangle.stack",
                                        description: Text("오른쪽 위 ＋로 앨범을 만드세요."))
             }
         }
         .navigationTitle("앨범")
         .toolbar {
-            Button { name = ""; showNew = true } label: { Image(systemName: "plus") }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
+                Button { name = ""; showNew = true } label: { Image(systemName: "plus") }
+            }
         }
+        .sheet(isPresented: $showSettings) { AlbumSettings() }
         .navigationDestination(for: AlbumRoute.self) { r in
             GridContent(title: r.title, source: .album(r.id))
         }
@@ -64,6 +141,14 @@ struct AlbumsScreen: View {
             }
             Button("취소", role: .cancel) {}
         }
+    }
+}
+
+extension AlbumsScreen {
+    var visibleAlbums: [PHAssetCollection] {
+        let hidden = Set(AlbumPrefs.decode(hiddenJSON))
+        return AlbumPrefs.ordered(library.albums, order: AlbumPrefs.decode(orderJSON))
+            .filter { !hidden.contains($0.localIdentifier) }
     }
 }
 

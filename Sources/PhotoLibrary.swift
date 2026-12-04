@@ -1,5 +1,6 @@
 import Photos
 import UIKit
+import UniformTypeIdentifiers
 
 enum Source: Hashable, Sendable {
     case all, favorites, videos, animated
@@ -406,6 +407,35 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             })
             box.lock.unlock()
         }
+    }
+
+    /// 썸네일·정보에 표시할 확장자 (사진 목록 정보에서 바로 읽음)
+    static func typeLabel(_ asset: PHAsset) -> String {
+        let id = asset.localIdentifier
+        if let c = labelCache[id] { return c }
+        let sel = NSSelectorFromString("uniformTypeIdentifier")
+        let uti = asset.responds(to: sel) ? asset.value(forKey: "uniformTypeIdentifier") as? String : nil
+        let label: String
+        switch uti {
+        case "org.webmproject.webp": label = "WEBP"
+        case "com.compuserve.gif": label = "GIF"
+        case "public.jpeg": label = "JPG"
+        case "public.heic": label = "HEIC"
+        case "public.png": label = "PNG"
+        case "com.apple.quicktime-movie": label = "MOV"
+        case "public.mpeg-4": label = "MP4"
+        default:
+            label = uti.flatMap { UTType($0)?.preferredFilenameExtension?.uppercased() }
+                ?? (asset.mediaType == .video ? "VIDEO" : "IMG")
+        }
+        labelCache[id] = label
+        return label
+    }
+    private static var labelCache: [String: String] = [:]
+
+    nonisolated static func fileSize(_ asset: PHAsset) -> Int64? {
+        guard let r = originalResource(asset) else { return nil }
+        return (r.value(forKey: "fileSize") as? NSNumber)?.int64Value
     }
 
     /// 원본이 움직일 수 있는 형식(WebP·GIF·PNG)인지. 파일을 열지 않고 즉시 확인.

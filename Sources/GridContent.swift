@@ -75,6 +75,8 @@ struct GridContent: View {
         .toolbar(sel.selecting ? .hidden : .visible, for: .tabBar)
         .modifier(SearchModifier(enabled: searchMode, text: $query, shown: $searchShown))
         .onAppear { if searchMode { searchShown = true } }
+        .onChange(of: sel.selecting) { _, v in viewer.selectionActive = v }
+        .onDisappear { if sel.selecting { viewer.selectionActive = false } }
         .task(id: ReloadKey(version: library.version, filter: filter, query: query)) { await reload() }
         .sheet(item: $picker) { mode in
             AlbumPicker(title: mode == .move ? "이동할 앨범" : "추가할 앨범",
@@ -281,13 +283,7 @@ struct Thumbnail: View {
                 }
             }
             .clipped()
-            .overlay(alignment: .bottomTrailing) {
-                if asset.mediaType == .video {
-                    badge(Text(Duration.seconds(asset.duration).formatted(.time(pattern: .minuteSecond))))
-                } else if library.isAnimated(asset) {
-                    badge(Text(Image(systemName: "play.fill")))
-                }
-            }
+            .overlay(alignment: .bottomTrailing) { typeBadge }
             .overlay(alignment: .bottomLeading) {
                 if asset.isFavorite { badge(Text(Image(systemName: "heart.fill"))) }
             }
@@ -313,6 +309,29 @@ struct Thumbnail: View {
                 if let requestID { library.imageManager.cancelImageRequest(requestID) }
                 if inGrid { viewer.frames[asset.localIdentifier] = nil }
             }
+    }
+
+    /// 확장자 표시: GIF 빨강 · WEBP 핫핑크 · 동영상 파랑 · 그 외 무채색
+    @ViewBuilder private var typeBadge: some View {
+        let label = PhotoLibrary.typeLabel(asset)
+        let color: Color = switch label {
+        case "GIF": .red
+        case "WEBP": Color(red: 1.0, green: 0.18, blue: 0.62)
+        default: asset.mediaType == .video ? .blue : Color.black.opacity(0.45)
+        }
+        HStack(spacing: 3) {
+            Text(label)
+            if asset.mediaType == .video {
+                Text(Duration.seconds(asset.duration).formatted(.time(pattern: .minuteSecond)))
+                    .fontWeight(.medium)
+            }
+        }
+        .font(.system(size: 9, weight: .heavy, design: .rounded))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .background(color, in: RoundedRectangle(cornerRadius: 4))
+        .padding(3)
     }
 
     private func badge(_ text: Text) -> some View {

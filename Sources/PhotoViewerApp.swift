@@ -29,6 +29,7 @@ struct ViewerSession: Identifiable {
 final class ViewerController {
     var session: ViewerSession?
     var hiddenID: String?
+    var selectionActive = false
     @ObservationIgnored var frames: [String: CGRect] = [:]
     @ObservationIgnored let images = NSCache<NSString, UIImage>()
 
