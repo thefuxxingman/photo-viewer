@@ -732,6 +732,29 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
+    /// 앨범 순서를 통째로 지정 (사진 앱 앨범 순서에 반영). 필요한 만큼만 차례로 옮긴다
+    func setAlbumOrder(_ albumID: String, _ target: [String]) async {
+        guard let album = Self.album(albumID) else { return }
+        let full = PHAsset.fetchAssets(in: album, options: nil)
+        var current: [String] = []
+        full.enumerateObjects { a, _, _ in current.append(a.localIdentifier) }
+        let inAlbum = Set(current)
+        let wanted = target.filter { inAlbum.contains($0) }
+        var moves: [(Int, Int)] = []
+        var cur = current
+        for (i, id) in wanted.enumerated() where i < cur.count && cur[i] != id {
+            guard let j = cur.firstIndex(of: id) else { continue }
+            moves.append((j, i))
+            cur.remove(at: j)
+            cur.insert(id, at: i)
+        }
+        guard !moves.isEmpty else { return }
+        try? await PHPhotoLibrary.shared().performChanges {
+            guard let r = PHAssetCollectionChangeRequest(for: album, assets: full) else { return }
+            for (from, to) in moves { r.moveAssets(at: IndexSet(integer: from), to: to) }
+        }
+    }
+
     /// 새 항목을 사용자 순서 안에 넣기
     func placeNew(_ key: String, newIDs: [String], how: Int) async {
         var order = customOrder(key) ?? []

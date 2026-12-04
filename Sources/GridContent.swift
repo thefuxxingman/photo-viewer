@@ -360,7 +360,10 @@ struct GridContent: View {
                     .modifier(ReorderModifier(enabled: !searchMode, id: id, asset: asset,
                                               count: movingIDs(for: id).count,
                                               stack: stackAssets(for: id),
-                                              onLift: { pendingDragID = id }))
+                                              stackImages: dragImages(for: id),
+                                              cellSize: (width - spacing * CGFloat(cols - 1)) / CGFloat(cols),
+                                              onLift: { pendingDragID = id },
+                                              onMove: { cellDragMoved(id, $0) }))
             }
         }
     }
@@ -526,6 +529,13 @@ struct GridContent: View {
         sel.selecting && sel.ids.contains(id) ? sel.order : [id]
     }
 
+    /// 끌기 미리보기용: 이미 불러온 선명한 썸네일 (앞: 누른 항목, 뒤: 겹쳐 보일 항목)
+    private func dragImages(for id: String) -> [UIImage] {
+        guard sel.selecting, sel.ids.contains(id), sel.ids.count > 1 else { return [] }
+        let ids = [id] + sel.order.lazy.filter { $0 != id }.prefix(2)
+        return ids.map { viewer.images.object(forKey: $0 as NSString) ?? UIImage() }
+    }
+
     /// 여러 개를 끌 때 뒤에 겹쳐 보일 다른 항목 (최대 2개)
     private func stackAssets(for id: String) -> [PHAsset] {
         guard sel.selecting, sel.ids.contains(id), sel.ids.count > 1 else { return [] }
@@ -539,18 +549,9 @@ struct GridContent: View {
 
     /// 그리드 위에서 손가락이 움직일 때 (실제 끌기 시작은 여기서)
     private func gridDragMoved(_ local: CGPoint) {
-        let p = CGPoint(x: contentFrame.minX + local.x, y: contentFrame.minY + local.y)
-        lastPoint = p
         lastDragEvent = Date()
         exitCheck?.cancel()
-        if dragIDs == nil {
-            guard let id = pendingDragID ?? hitID(p) else { return }
-            startDrag(id)
-            return
-        }
         if hoverZone != nil { hoverZone = nil }
-        reorderToward(p)
-        if edgeSpeed(p) != 0 { runAutoScroll() }
     }
 
     /// 그리드 밖으로 나갔을 때: 맨 앞/맨 뒤 영역이 아니고 한동안 소식이 없으면 취소된 것으로 보고 정리
@@ -571,27 +572,47 @@ struct GridContent: View {
         dragIDs = movingIDs(for: id)
         lastTarget = nil
         lastReorder = nil
-        guard !assets.sections.isEmpty, let idx = assets.indexOf[id] else {
+        guard !assets.sections.isEmpty, let idx = assets.indexOf[id], let r = viewer.frames[id] else {
             liveIDs = assets.ids
             return
         }
-        // 날짜 제목이 사라지면 그 높이만큼 줄이 위로 당겨진다 → 정확히 그만큼 스크롤을 올려 사진을 제자리에 둔다
-        let headersAbove = assets.sections.filter { $0.start <= idx }.count
-        let oldY = viewer.frames[id]?.minY
-        let shift = CGFloat(headersAbove) * headerH
+        // 날짜 구분이 사라지면 제목 높이와 각 날짜 마지막 줄의 빈칸이 함께 없어져 사진이 당겨진다.
+        // 끌던 사진이 정리 후 몇 번째 줄에 오는지 계산해 그 줄을 지금과 같은 높이에 둔다
+        let cellW = (width - spacing * CGFloat(cols - 1)) / CGFloat(cols)
+        let pitch = cellW + spacing
+        let rowY = CGFloat(idx / cols) * pitch                       // 정리 후 내용 안 위치
+        let nowY = r.minY - gridFrame.minY + metrics.offsetY          // 지금 내용 안 위치
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t) {
             liveIDs = assets.ids
-            setContentOffset(metrics.offsetY - shift)
+            setContentOffset(metrics.offsetY + (rowY - nowY))
         }
         // 한 프레임 뒤 실제 위치로 미세 보정
         Task {
-            try? await Task.sleep(for: .milliseconds(50))
-            if let oldY, let newY = viewer.frames[id]?.minY, abs(newY - oldY) > 1 {
-                withTransaction(t) { setContentOffset(metrics.offsetY + (newY - oldY)) }
+            try? await Task.sleep(for: .milliseconds(60))
+            if let newY = viewer.frames[id]?.minY, abs(newY - r.minY) > 1 {
+                withTransaction(t) { setContentOffset(metrics.offsetY + (newY - r.minY)) }
             }
         }
+    }
+
+    /// 손가락이 올라간 칸이 직접 알려준다 (좌표 변환 없이)
+    private func cellDragMoved(_ id: String, _ local: CGPoint) {
+        lastDragEvent = Date()
+        exitCheck?.cancel()
+        if dragIDs == nil {
+            startDrag(pendingDragID ?? id)
+            return
+        }
+        guard let r = viewer.frames[id] else { return }
+        let p = CGPoint(x: r.minX + local.x, y: r.minY + local.y)
+        lastPoint = p
+        if hoverZone != nil { hoverZone = nil }
+        // 칸 가운데 부분에 들어왔을 때만
+        let inner = CGRect(origin: .zero, size: r.size).insetBy(dx: r.width * 0.22, dy: r.height * 0.22)
+        if inner.contains(local) { reorder(onto: id, at: p) }
+        if edgeSpeed(p) != 0 { runAutoScroll() }
     }
 
     private func updateDrag(_ p: CGPoint) {
@@ -613,8 +634,16 @@ struct GridContent: View {
         else { return }
         let ms = Set(m)
         if ms.contains(hit) { return }
-        guard hit != lastTarget,
-              rect.insetBy(dx: rect.width * 0.22, dy: rect.height * 0.22).contains(p) else { return }
+        guard rect.insetBy(dx: rect.width * 0.22, dy: rect.height * 0.22).contains(p) else { return }
+        reorder(onto: hit, at: p)
+    }
+
+    private func reorder(onto hit: String, at p: CGPoint) {
+        guard let m = dragIDs, let l = liveIDs else { return }
+        let ms = Set(m)
+        if ms.contains(hit) { return }
+        if let lt = lastTarget, lt != hit { lastTarget = nil }
+        guard hit != lastTarget else { return }
         if let r = lastReorder,
            Date().timeIntervalSince(r.time) < 0.22 || hypot(p.x - r.point.x, p.y - r.point.y) < 10 { return }
         guard let oldT = l.firstIndex(of: hit), let firstM = l.firstIndex(where: { ms.contains($0) }) else { return }
@@ -740,7 +769,18 @@ struct GridContent: View {
         let wasCustom = prefs.sort == .custom
         Task {
             if let albumID = currentAlbumID {
-                await library.moveInAlbum(albumID, moving: block, to: target)
+                if wasCustom {
+                    await library.moveInAlbum(albumID, moving: block, to: target)
+                } else {
+                    // 처음 옮길 때: 사진 앱 앨범 순서를 지금 보이던 정렬(필터 없이)로 먼저 맞추고 옮긴다
+                    let base = ViewPrefs(filter: GridFilter(), sort: prefs.sort)
+                    let src = source, animated = library.animatedIDs, sizes = library.sizes
+                    let order = await Task.detached(priority: .userInitiated) {
+                        PhotoLibrary.query(source: src, prefs: base, searchIDs: nil, albumedIDs: nil,
+                                           animatedIDs: animated, sizes: sizes).ids
+                    }.value
+                    await library.setAlbumOrder(albumID, PhotoLibrary.moved(order, moving: block, to: target))
+                }
             } else if let key = prefsKey {
                 var order = library.customOrder(key) ?? []
                 if order.isEmpty || !wasCustom {
@@ -1098,55 +1138,69 @@ extension PhotoLibrary.MovePosition {
     var isFront: Bool { if case .front = self { true } else { false } }
 }
 
-/// 칸마다: 꾹 눌러 끌기 (자리 바꾸기는 그리드 쪽에서 손가락 위치로 처리)
+/// 칸마다: 꾹 눌러 끌기 + 손가락이 이 칸 위에 있으면 알려주기
 private struct ReorderModifier: ViewModifier {
     let enabled: Bool
     let id: String
     let asset: PHAsset
     let count: Int
     let stack: [PHAsset]
+    let stackImages: [UIImage]
+    let cellSize: CGFloat
     let onLift: () -> Void
+    let onMove: (CGPoint) -> Void
 
     func body(content: Content) -> some View {
-        if enabled {
+        if !enabled {
+            content
+        } else if stackImages.count > 1 {
+            // 여러 장: 칸 크기 그대로, 이미 불러온 선명한 썸네일을 겹쳐서
             content
                 .onDrag {
                     onLift()
                     return NSItemProvider(object: id as NSString)
                 } preview: {
-                    // 끌기 미리보기는 앱 화면과 분리된 곳에서 그려져 앱 정보에 의존하지 않는 썸네일만 쓴다
                     ZStack {
-                        // 여러 장이 겹쳐 있는 모양
-                        ForEach(Array(stack.enumerated().reversed()), id: \.offset) { i, a in
-                            StripThumb(asset: a)
-                                .frame(width: 110, height: 110)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white, lineWidth: 2))
-                                .rotationEffect(.degrees(i == 0 ? 7 : -6))
-                                .offset(x: i == 0 ? 9 : -7, y: i == 0 ? -6 : -3)
-                                .shadow(radius: 3)
+                        ForEach(Array(stackImages.dropFirst().enumerated().reversed()), id: \.offset) { i, img in
+                            Image(uiImage: img).resizable().scaledToFill()
+                                .frame(width: cellSize, height: cellSize).clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white, lineWidth: 2))
+                                .rotationEffect(.degrees(i == 0 ? 6 : -5))
+                                .offset(x: i == 0 ? 7 : -6, y: i == 0 ? -5 : -3)
                         }
-                        StripThumb(asset: asset)
-                            .frame(width: 110, height: 110)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white, lineWidth: stack.isEmpty ? 0 : 2))
-                            .shadow(radius: stack.isEmpty ? 0 : 4)
+                        Image(uiImage: stackImages[0]).resizable().scaledToFill()
+                            .frame(width: cellSize, height: cellSize).clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white, lineWidth: 2))
                     }
-                    .frame(width: 140, height: 140)
-                        .overlay(alignment: .topTrailing) {
-                            if count > 1 {
-                                Text("\(count)")
-                                    .font(.caption.weight(.bold)).foregroundStyle(.white)
-                                    .padding(.horizontal, 7).padding(.vertical, 3)
-                                    .background(Color.accentColor, in: .capsule)
-                                    .padding(4)
-                            }
-                        }
+                    .overlay(alignment: .topTrailing) {
+                        Text("\(count)")
+                            .font(.caption.weight(.bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(Color.accentColor, in: .capsule)
+                            .offset(x: 6, y: -6)
+                    }
                 }
+                .onDrop(of: [.text], delegate: CellDrop(onMove: onMove))
         } else {
+            // 한 장: 화면의 칸을 그대로 들어 올린다 (선명하고 크기 같음)
             content
+                .contentShape(.dragPreview, Rectangle())
+                .onDrag {
+                    onLift()
+                    return NSItemProvider(object: id as NSString)
+                }
+                .onDrop(of: [.text], delegate: CellDrop(onMove: onMove))
         }
     }
+}
+
+private struct CellDrop: DropDelegate {
+    let onMove: (CGPoint) -> Void
+    func dropEntered(info: DropInfo) { onMove(info.location) }
+    func dropUpdated(info: DropInfo) -> DropProposal? { onMove(info.location); return DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool { false }
 }
 
 /// 그리드 전체: 손가락 위치 전달, '이동'으로 표시
