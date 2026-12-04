@@ -55,13 +55,14 @@ struct GridContent: View {
     @State private var metrics = ScrollMetrics()
     @State private var scrollPos = ScrollPosition(edge: .top)
     @State private var autoScroll: Task<Void, Never>?
-    @State private var zoneFrames: [Bool: CGRect] = [:]
+    @State private var zoneFrames: [Int: CGRect] = [:]   // 0: 맨 앞, 1: 취소, 2: 맨 뒤
+    @State private var dragStartOffset: CGFloat?           // 취소 시 되돌릴 스크롤 위치 (날짜 구분이 사라졌을 때)
     @State private var contentFrame: CGRect = .zero      // 그리드 내용 전체의 화면 위치 (스크롤 따라 이동)
     @State private var headerH: CGFloat = 40
     @State private var lastDragEvent = Date()
     @State private var exitCheck: Task<Void, Never>?
     @State private var customNotice: SortMode?    // 사용자 설정으로 바뀌기 전 정렬 (되돌리기용)
-    @State private var hoverZone: Bool?           // true: 맨 앞 영역 위, false: 맨 뒤 영역 위
+    @State private var hoverZone: Int?
     @State private var confirmDelete = false
     @State private var playlist: Playlist?
     @State private var pickerIDs: [String]?
@@ -338,7 +339,13 @@ struct GridContent: View {
             if let i = assets.indexOf[id] {
                 let asset = assets[i]
                 Thumbnail(asset: asset, inGrid: true)
-                    .opacity(dragIDs?.contains(id) == true ? 0.35 : 1)
+                    .opacity(dragIDs?.contains(id) == true ? 0.45 : 1)
+                    .overlay {
+                        // 끌고 있는 사진의 자리: 재배치돼도 바로 찾을 수 있게
+                        if dragIDs?.contains(id) == true {
+                            Rectangle().strokeBorder(Color.accentColor, lineWidth: 3)
+                        }
+                    }
                     .contentShape(Rectangle())
                     .onTapGesture { tap(id) }
                     .contextMenu {
@@ -570,6 +577,7 @@ struct GridContent: View {
     }
 
     private func startDrag(_ id: String) {
+        dragStartOffset = assets.sections.isEmpty ? nil : metrics.offsetY
         dragIDs = movingIDs(for: id)
         lastTarget = nil
         lastReorder = nil
@@ -698,12 +706,14 @@ struct GridContent: View {
         autoScroll = nil
         pendingDragID = nil
         guard let m = dragIDs, let live = liveIDs else { resetDrag(); return }
-        if let zone = hoverZone {
+        if hoverZone == 1 {
+            cancelDrag()
+        } else if let zone = hoverZone {
             let ms = Set(m)
             let rest = live.filter { !ms.contains($0) }
             let block = live.filter { ms.contains($0) }
-            liveIDs = zone ? block + rest : rest + block
-            commitDrag(position: zone ? .front : .end)
+            liveIDs = zone == 0 ? block + rest : rest + block
+            commitDrag(position: zone == 0 ? .front : .end)
         } else if live != assets.ids {
             commitDrag(position: nil)
         } else {
@@ -711,7 +721,25 @@ struct GridContent: View {
         }
     }
 
+    /// 취소: 아무것도 바꾸지 않고, 날짜 구분과 스크롤 위치도 끌기 전으로
+    private func cancelDrag() {
+        let back = dragStartOffset
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) {
+            resetDrag()
+            if let back { setContentOffset(back) }
+        }
+        if let back {
+            Task {
+                try? await Task.sleep(for: .milliseconds(60))
+                withTransaction(t) { setContentOffset(back) }
+            }
+        }
+    }
+
     private func resetDrag() {
+        dragStartOffset = nil
         pendingDragID = nil
         dragIDs = nil
         liveIDs = nil
@@ -720,31 +748,38 @@ struct GridContent: View {
         lastReorder = nil
     }
 
-    /// 끄는 동안 탭 막대 자리에 나타나는 '맨 앞으로 / 맨 뒤로'
+    /// 끄는 동안 탭 막대 자리에 나타나는 '맨 앞으로 / 취소 / 맨 뒤로'
     private var dropZonesBar: some View {
-        HStack(spacing: 12) {
-            zoneButton("맨 앞으로", systemImage: "arrow.up.to.line", front: true)
-            zoneButton("맨 뒤로", systemImage: "arrow.down.to.line", front: false)
+        HStack(spacing: 10) {
+            zoneButton(0, title: "맨 앞으로", systemImage: "arrow.up.to.line")
+            zoneButton(1, title: nil, systemImage: "xmark")
+            zoneButton(2, title: "맨 뒤로", systemImage: "arrow.down.to.line")
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
     }
 
-    private func zoneButton(_ title: String, systemImage: String, front: Bool) -> some View {
-        let on = hoverZone == front
-        return Label(title, systemImage: systemImage)
-            .font(.headline)
-            .foregroundStyle(on ? Color.white : Color.primary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 20)
-            .glassEffect(.regular.tint(.accentColor.opacity(on ? 0.9 : 0.25)), in: RoundedRectangle(cornerRadius: 22))
-            .scaleEffect(on ? 1.05 : 1)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { zoneFrames[front] = $0 }
-            .onDisappear { zoneFrames[front] = nil }
-            .onDrop(of: [.text], delegate: ZoneDrop(
-                onEnter: { exitCheck?.cancel(); withAnimation(.spring(duration: 0.2)) { hoverZone = front } },
-                onExit: { if hoverZone == front { withAnimation { hoverZone = nil } } },
-                onPerform: finishDrag))
+    private func zoneButton(_ zone: Int, title: String?, systemImage: String) -> some View {
+        let on = hoverZone == zone
+        let tint: Color = zone == 1 ? .red : .accentColor
+        return Group {
+            if let title {
+                Label(title, systemImage: systemImage).frame(maxWidth: .infinity)
+            } else {
+                Image(systemName: systemImage).frame(width: 52)
+            }
+        }
+        .font(.headline)
+        .foregroundStyle(on ? Color.white : Color.primary)
+        .padding(.vertical, 20)
+        .glassEffect(.regular.tint(tint.opacity(on ? 0.9 : (zone == 1 ? 0.12 : 0.25))), in: RoundedRectangle(cornerRadius: 22))
+        .scaleEffect(on ? 1.05 : 1)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { zoneFrames[zone] = $0 }
+        .onDisappear { zoneFrames[zone] = nil }
+        .onDrop(of: [.text], delegate: ZoneDrop(
+            onEnter: { exitCheck?.cancel(); withAnimation(.spring(duration: 0.2)) { hoverZone = zone } },
+            onExit: { if hoverZone == zone { withAnimation { hoverZone = nil } } },
+            onPerform: finishDrag))
     }
 
     private func commitDrag() { commitDrag(position: nil) }
@@ -1162,27 +1197,30 @@ private struct ReorderModifier: ViewModifier {
                     onLift()
                     return NSItemProvider(object: id as NSString)
                 } preview: {
-                    ZStack {
-                        ForEach(Array(stackImages.dropFirst().enumerated().reversed()), id: \.offset) { i, img in
-                            Image(uiImage: img).resizable().scaledToFill()
-                                .frame(width: cellSize, height: cellSize).clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white, lineWidth: 2))
-                                .rotationEffect(.degrees(i == 0 ? 6 : -5))
-                                .offset(x: i == 0 ? 7 : -6, y: i == 0 ? -5 : -3)
-                        }
+                    // 칸 크기 안에서 카드 모서리가 위·오른쪽으로 겹쳐 보이게 (빈 곳 없이 → 흰 테두리 안 생김)
+                    let c = cellSize
+                    let back2 = stackImages.count > 2 ? stackImages[2] : stackImages[0]
+                    let back1 = stackImages.count > 1 ? stackImages[1] : stackImages[0]
+                    ZStack(alignment: .bottomLeading) {
+                        Image(uiImage: back2).resizable().scaledToFill()
+                            .frame(width: c, height: c).clipped()
+                            .overlay(Color.black.opacity(0.35))
+                        Image(uiImage: back1).resizable().scaledToFill()
+                            .frame(width: c - 7, height: c - 7).clipped()
+                            .overlay(Color.black.opacity(0.15))
+                            .overlay(Rectangle().strokeBorder(.white, lineWidth: 1.5))
                         Image(uiImage: stackImages[0]).resizable().scaledToFill()
-                            .frame(width: cellSize, height: cellSize).clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white, lineWidth: 2))
+                            .frame(width: c - 14, height: c - 14).clipped()
+                            .overlay(Rectangle().strokeBorder(.white, lineWidth: 1.5))
+                            .overlay(alignment: .topTrailing) {
+                                Text("\(count)")
+                                    .font(.caption.weight(.bold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(Color.accentColor, in: .capsule)
+                                    .padding(5)
+                            }
                     }
-                    .overlay(alignment: .topTrailing) {
-                        Text("\(count)")
-                            .font(.caption.weight(.bold)).foregroundStyle(.white)
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(Color.accentColor, in: .capsule)
-                            .offset(x: 6, y: -6)
-                    }
+                    .frame(width: c, height: c)
                 }
                 .onDrop(of: [.text], delegate: CellDrop(onMove: onMove, onPerform: onDrop))
         } else {
