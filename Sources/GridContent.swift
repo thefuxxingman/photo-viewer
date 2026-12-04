@@ -3,6 +3,11 @@ import Photos
 
 struct SelectedIndex: Identifiable { let id: Int }
 
+struct Playlist: Identifiable {
+    let id = UUID()
+    let assets: [PHAsset]
+}
+
 enum PickerMode: String, Identifiable {
     case add, move
     var id: String { rawValue }
@@ -39,6 +44,7 @@ struct GridContent: View {
     @State private var drag: DragSelect?
     @State private var pendingReload = false
     @State private var confirmDelete = false
+    @State private var playlist: Playlist?
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
@@ -92,8 +98,11 @@ struct GridContent: View {
             Button("휴지통으로 이동", role: .destructive) { trashSelected() }
             Button("취소", role: .cancel) {}
         } message: {
-            Text(isAlbum ? "앨범에서만 빼면 사진은 보관함에 남아요. 휴지통으로 보내면 앨범 탭의 휴지통에서 복원할 수 있어요."
-                         : "앨범 탭의 휴지통에서 복원하거나 완전히 삭제할 수 있어요.")
+            Text(isAlbum ? "앨범에서만 빼면 사진은 보관함에 남아요. 휴지통으로 보내면 이 앱 목록에서 빠지고, 앨범 탭의 휴지통에서 복원하거나 완전히 삭제할 수 있어요."
+                         : "이 앱 목록에서 빠지고, 앨범 탭의 휴지통에서 복원하거나 완전히 삭제할 수 있어요. 완전히 삭제하기 전까지 사진 앱에는 그대로 있어요.")
+        }
+        .fullScreenCover(item: $playlist) { pl in
+            ContinuousPlayerView(assets: pl.assets)
         }
         .sheet(item: $picker) { mode in
             AlbumPicker(title: mode == .move ? "이동할 앨범" : "추가할 앨범",
@@ -187,6 +196,8 @@ struct GridContent: View {
                     Button("별점 지우기", systemImage: "star.slash") { rate(0) }
                 } label: { Image(systemName: "star") }
                     .disabled(sel.ids.isEmpty)
+                Button { startPlaylist() } label: { Image(systemName: "play.rectangle.on.rectangle") }
+                    .disabled(playableSelection.isEmpty)
                 Button { confirmDelete = true } label: { Image(systemName: "trash") }
                     .disabled(sel.ids.isEmpty)
                 if isAlbum {
@@ -221,6 +232,22 @@ struct GridContent: View {
     private func favorite(_ value: Bool) {
         let ids = Array(sel.ids)
         Task { await library.setFavorite(ids: ids, value); endSelection() }
+    }
+
+    /// 선택한 것 중 동영상·움짤만, 그리드 순서대로
+    private var playableSelection: [PHAsset] {
+        guard !sel.ids.isEmpty else { return [] }
+        return assets.ids.compactMap { id -> PHAsset? in
+            guard sel.ids.contains(id), let i = assets.indexOf[id] else { return nil }
+            let a = assets[i]
+            return a.mediaType == .video || library.isAnimated(a) ? a : nil
+        }
+    }
+
+    private func startPlaylist() {
+        let list = playableSelection
+        guard !list.isEmpty else { return }
+        playlist = Playlist(assets: list)
     }
 
     private func rate(_ n: Int) {
@@ -283,8 +310,10 @@ struct GridContent: View {
         let animated = library.animatedIDs
         let albumed: Set<String>? = filter.unalbumed && !isAlbum ? library.albumedIDs : nil
         let src = source, f = filter
+        let trashed = library.trashIDs
         let result = await Task.detached(priority: .userInitiated) {
-            PhotoLibrary.query(source: src, filter: f, searchIDs: searchIDs, albumedIDs: albumed, animatedIDs: animated)
+            PhotoLibrary.query(source: src, filter: f, searchIDs: searchIDs, albumedIDs: albumed,
+                               animatedIDs: animated, excluded: trashed)
         }.value
         if Task.isCancelled { return }
         assets = result
@@ -415,10 +444,11 @@ struct Thumbnail: View {
     }
 }
 
-/// 즐겨찾기 탭: 즐겨찾기와 별점별 보기를 위쪽 전환으로 오간다
+/// 즐겨찾기 탭: 즐겨찾기와 별점별 보기를 위쪽 글래스 전환으로 오간다
 struct FavoritesScreen: View {
     @State private var mode = 0       // 0: 즐겨찾기, 1: 별점
     @State private var stars = 0      // 0: 별점 있는 전체, 1~5
+    @Namespace private var ns
 
     var body: some View {
         GridContent(title: mode == 0 ? "즐겨찾기" : "별점",
@@ -426,17 +456,22 @@ struct FavoritesScreen: View {
             .id("\(mode)-\(stars)")
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 8) {
-                    Picker("", selection: $mode) {
-                        Text("즐겨찾기").tag(0)
-                        Text("별점").tag(1)
+                    GlassEffectContainer {
+                        HStack(spacing: 0) {
+                            segment("즐겨찾기", systemImage: "heart.fill", value: 0)
+                            segment("별점", systemImage: "star.fill", value: 1)
+                        }
+                        .padding(4)
+                        .glassEffect(.regular, in: .capsule)
                     }
-                    .pickerStyle(.segmented)
                     if mode == 1 {
                         ScrollView(.horizontal) {
                             HStack(spacing: 8) {
                                 chip("전체", 0)
                                 ForEach((1...5).reversed(), id: \.self) { chip("★\($0)", $0) }
                             }
+                            .padding(.horizontal, 2)
+                            .padding(.vertical, 2)
                         }
                         .scrollIndicators(.hidden)
                     }
@@ -446,13 +481,34 @@ struct FavoritesScreen: View {
             }
     }
 
+    private func segment(_ title: String, systemImage: String, value: Int) -> some View {
+        let on = mode == value
+        return Button {
+            withAnimation(.spring(duration: 0.3)) { mode = value }
+        } label: {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(on ? Color.white : Color.primary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background {
+                    if on {
+                        Capsule().fill(Color.accentColor).matchedGeometryEffect(id: "seg", in: ns)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func chip(_ title: String, _ value: Int) -> some View {
-        Button(title) { stars = value }
+        let on = stars == value
+        return Button(title) { stars = value }
             .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .foregroundStyle(stars == value ? Color.white : Color.primary)
-            .background(stars == value ? Color.accentColor : Color(.secondarySystemBackground), in: .capsule)
+            .foregroundStyle(on ? Color.white : Color.primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .glassEffect(on ? .regular.tint(.accentColor) : .regular, in: .capsule)
             .buttonStyle(.plain)
     }
 }

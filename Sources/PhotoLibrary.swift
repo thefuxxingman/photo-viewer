@@ -466,7 +466,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     nonisolated static func query(source: Source, filter: GridFilter, searchIDs: Set<String>?,
-                                  albumedIDs: Set<String>?, animatedIDs: Set<String>) -> AssetList {
+                                  albumedIDs: Set<String>?, animatedIDs: Set<String>,
+                                  excluded: Set<String> = []) -> AssetList {
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         let image = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
@@ -500,10 +501,13 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let needAnimated = filter.media == .animated || source == .animated
         var ratingRule = filter.rating
         if case .rated(let r) = source { ratingRule = r }
-        if !needAnimated && albumedIDs == nil && searchIDs == nil && ratingRule < 0 { return AssetList(result) }
+        if !needAnimated && albumedIDs == nil && searchIDs == nil && ratingRule < 0 && excluded.isEmpty {
+            return AssetList(result)
+        }
         var out: [PHAsset] = []
         result.enumerateObjects { a, _, _ in
             let id = a.localIdentifier
+            if excluded.contains(id) { return }
             if ratingRule >= 0 {
                 let r = a.rating.rawValue
                 if ratingRule == 0 ? r == 0 : r != ratingRule { return }
@@ -542,31 +546,21 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     // MARK: 앱 전용 휴지통
-    // 휴지통으로 보내면 사진 앱의 '가려짐' 상태로 바꾸고 언제 보냈는지 기록한다.
-    // 가려진 항목은 일반 목록·앨범에 나오지 않는다. 복원하면 가려짐을 해제한다.
+    // 사진 자체는 건드리지 않고 앱 안에서만 목록에서 뺀다 (iOS 27은 '가려짐'에 사진마다 확인 창을 띄우고
+    // 가려진 사진을 다른 앱에서 볼 수 없게 막아 쓸 수 없다). 복원하면 다시 보인다.
     // 완전 삭제하면 실제로 삭제되어 사진 앱 '최근 삭제된 항목'으로 넘어간다 (30일 보관).
 
     @Published private(set) var trashCount = 0
     private var trash: [String: Double] = (UserDefaults.standard.dictionary(forKey: "appTrash") as? [String: Double]) ?? [:]
+    var trashIDs: Set<String> { Set(trash.keys) }
 
     private func saveTrash() {
         UserDefaults.standard.set(trash, forKey: "appTrash")
         trashCount = trash.count
-    }
-
-    nonisolated private static func fetchIncludingHidden(_ ids: [String]) -> PHFetchResult<PHAsset> {
-        let o = PHFetchOptions()
-        o.includeHiddenAssets = true
-        return PHAsset.fetchAssets(withLocalIdentifiers: ids, options: o)
+        version += 1
     }
 
     func moveToTrash(ids: [String]) async -> Bool {
-        let assets = Self.fetchIncludingHidden(ids)
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                assets.enumerateObjects { a, _, _ in PHAssetChangeRequest(for: a).isHidden = true }
-            }
-        } catch { return false }
         let now = Date().timeIntervalSince1970
         for id in ids { trash[id] = now }
         saveTrash()
@@ -574,19 +568,13 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func restore(ids: [String]) async {
-        let assets = Self.fetchIncludingHidden(ids)
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                assets.enumerateObjects { a, _, _ in PHAssetChangeRequest(for: a).isHidden = false }
-            }
-        } catch { return }
         for id in ids { trash[id] = nil }
         saveTrash()
     }
 
-    /// 실제 삭제 (iOS 확인 창이 뜬다)
+    /// 실제 삭제 (iOS 확인 창이 한 번 뜬다)
     func deletePermanently(ids: [String]) async -> Bool {
-        let assets = Self.fetchIncludingHidden(ids)
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.deleteAssets(assets)
@@ -597,26 +585,22 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return true
     }
 
-    /// 휴지통 목록 (최근에 버린 순). 사진 앱에서 지웠거나 가려짐을 푼 항목은 기록에서 정리한다.
+    /// 휴지통 목록 (최근에 버린 순). 사진 앱에서 이미 지운 항목은 기록에서 정리한다.
     func trashList() async -> AssetList {
         let snapshot = trash
-        let (list, alive) = await Task.detached(priority: .userInitiated) { () -> ([PHAsset], Set<String>) in
+        let list = await Task.detached(priority: .userInitiated) { () -> [PHAsset] in
             var found: [PHAsset] = []
-            Self.fetchIncludingHidden(Array(snapshot.keys)).enumerateObjects { a, _, _ in
-                if a.isHidden { found.append(a) }
-            }
+            PHAsset.fetchAssets(withLocalIdentifiers: Array(snapshot.keys), options: nil)
+                .enumerateObjects { a, _, _ in found.append(a) }
             found.sort { (snapshot[$0.localIdentifier] ?? 0) > (snapshot[$1.localIdentifier] ?? 0) }
-            return (found, Set(found.map(\.localIdentifier)))
+            return found
         }.value
-        if alive.count != trash.count {
+        if list.count != trash.count {
+            let alive = Set(list.map(\.localIdentifier))
             trash = trash.filter { alive.contains($0.key) }
             saveTrash()
         }
         return AssetList(list)
-    }
-
-    func trashedDate(_ id: String) -> Date? {
-        trash[id].map { Date(timeIntervalSince1970: $0) }
     }
 
     func setCaption(_ asset: PHAsset, _ text: String) async -> Bool {

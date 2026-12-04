@@ -32,7 +32,8 @@ struct AnimDiag: Equatable {
 /// - 밀리면 따라잡지 않고 지금 위치로 건너뛴다. 앱이 백그라운드로 가면 시계를 멈춘다.
 final class AnimatedImagePlayer {
     private let source: CGImageSource
-    private let data: Data
+    private let datas: [Data]
+    private let starts: [Int]          // 항목별 시작 프레임 (연속 재생용)
     private var diag = AnimDiag()
     private var lastTS: CFTimeInterval = 0
     private let count: Int
@@ -62,45 +63,68 @@ final class AnimatedImagePlayer {
     private var observers: [NSObjectProtocol] = []
 
     var onFrame: ((CGImage) -> Void)?
+    /// false면 한 바퀴 끝에서 멈추고 onFinish 호출 (연속 재생에서 다음 구간으로 넘어갈 때)
+    var loops = true
+    var onFinish: (() -> Void)?
+    var onItem: ((Int) -> Void)?
+    private var shownItem = -1
+    private var finished = false
     var onStats: ((Double, Double, Int, AnimDiag) -> Void)?
 
-    init?(data: Data) {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let n = CGImageSourceGetCount(src)
-        guard n > 1 else { return nil }
+    convenience init?(data: Data) {
+        self.init(datas: [data], requireAnimated: true)
+    }
+
+    /// 여러 움짤을 하나의 타임라인으로 이어 재생 (프레임이 1장인 항목은 2초 표시)
+    init?(datas inputs: [Data], requireAnimated: Bool = false) {
         var delays: [Double] = []
-        var w = 0, h = 0
-        for i in 0..<n {
-            let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
-            if i == 0 {
-                w = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
-                h = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        var starts: [Int] = []
+        var kept: [Data] = []
+        var maxBytes = 1
+        var firstSource: CGImageSource?
+        for data in inputs {
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { continue }
+            let n = CGImageSourceGetCount(src)
+            if n < 1 || (requireAnimated && n < 2) { continue }
+            if firstSource == nil { firstSource = src }
+            starts.append(delays.count)
+            kept.append(data)
+            for i in 0..<n {
+                let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
+                if i == 0 {
+                    let w = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
+                    let h = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+                    maxBytes = max(maxBytes, w * h * 4)
+                }
+                if n == 1 { delays.append(2.0); continue }
+                let dict = (props?[kCGImagePropertyWebPDictionary]
+                            ?? props?[kCGImagePropertyGIFDictionary]
+                            ?? props?[kCGImagePropertyPNGDictionary]) as? [CFString: Any]
+                var d = (dict?[kCGImagePropertyWebPUnclampedDelayTime]
+                         ?? dict?[kCGImagePropertyGIFUnclampedDelayTime]
+                         ?? dict?[kCGImagePropertyAPNGUnclampedDelayTime]) as? Double ?? 0
+                if d < 0.005 {
+                    d = (dict?[kCGImagePropertyWebPDelayTime]
+                         ?? dict?[kCGImagePropertyGIFDelayTime]
+                         ?? dict?[kCGImagePropertyAPNGDelayTime]) as? Double ?? 0.1
+                }
+                if d < 0.005 { d = 0.1 }
+                delays.append(d)
             }
-            let dict = (props?[kCGImagePropertyWebPDictionary]
-                        ?? props?[kCGImagePropertyGIFDictionary]
-                        ?? props?[kCGImagePropertyPNGDictionary]) as? [CFString: Any]
-            var d = (dict?[kCGImagePropertyWebPUnclampedDelayTime]
-                     ?? dict?[kCGImagePropertyGIFUnclampedDelayTime]
-                     ?? dict?[kCGImagePropertyAPNGUnclampedDelayTime]) as? Double ?? 0
-            if d < 0.005 {
-                d = (dict?[kCGImagePropertyWebPDelayTime]
-                     ?? dict?[kCGImagePropertyGIFDelayTime]
-                     ?? dict?[kCGImagePropertyAPNGDelayTime]) as? Double ?? 0.1
-            }
-            if d < 0.005 { d = 0.1 }
-            delays.append(d)
         }
+        guard let firstSource, delays.count > (requireAnimated ? 1 : 0) else { return nil }
         var ends: [Double] = []
         var t = 0.0
         for d in delays { t += d; ends.append(t) }
-        source = src
-        self.data = data
-        count = n
+        source = firstSource
+        datas = kept
+        self.starts = starts
+        count = delays.count
         self.ends = ends
         total = t
-        let avg = t / Double(n)
+        let avg = t / Double(count)
         fileFPS = 1 / avg
-        // 1ms 단위 반올림 오차만 있는 일정한 FPS 파일이면 가까운 표준 FPS로 맞춘다 (59.84 → 60)
+        // 1ms 단위 반올림 오차만 있는 일정한 FPS면 가까운 표준 FPS로 맞춘다 (59.84 → 60)
         let isUniform = delays.allSatisfy { abs($0 - avg) <= 0.0015 }
         if isUniform, let snap = [120.0, 60, 50, 48, 30, 25, 24, 20, 15, 12, 10]
             .first(where: { abs($0 - 1 / avg) / $0 < 0.02 }) {
@@ -108,9 +132,17 @@ final class AnimatedImagePlayer {
         } else {
             uniformFPS = nil
         }
-        let bytes = max(1, w * h * 4)
-        capacity = min(90, max(6, 50_000_000 / bytes))
+        capacity = min(90, max(6, 50_000_000 / maxBytes))
         diag.capacity = capacity
+    }
+
+    private func item(of frame: Int) -> Int {
+        var lo = 0, hi = starts.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if starts[mid] <= frame { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
     }
 
     deinit {
@@ -128,6 +160,8 @@ final class AnimatedImagePlayer {
         stopped = false
         pausedElapsed = 0
         shownSeq = -1
+        shownItem = -1
+        finished = false
         dropped = 0
         restartDecoder(at: 0)
         #if canImport(UIKit)
@@ -187,6 +221,20 @@ final class AnimatedImagePlayer {
     }
     #endif
 
+    /// 사용자 일시정지 / 다시 재생 (위치 유지)
+    func pause() {
+        #if canImport(UIKit)
+        pauseClock()
+        #endif
+    }
+
+    func resume() {
+        if stopped && !finished { start(); return }
+        #if canImport(UIKit)
+        resumeClock()
+        #endif
+    }
+
     /// 재생 속도 (0.5~2배). 지금 위치를 유지한 채 바꾼다.
     func setSpeed(_ v: Double) {
         guard v != speed else { return }
@@ -222,7 +270,8 @@ final class AnimatedImagePlayer {
         // 아이폰에서는 같은 디코더로 처음 프레임을 다시 요청하면 디코더가 초기화되면서
         // 이미 화면에 넘긴 프레임까지 붙잡아 화면 처리가 0.9초가량 멈춘다 (실측).
         // 그래서 바퀴가 바뀌거나 건너뛸 때마다 디코더를 새로 만든다.
-        var src = CGImageSourceCreateWithData(data as CFData, nil) ?? source
+        var srcItem = -1
+        var src = source
         while true {
             cond.lock()
             while !stopped && gen == generation && buffer.count >= capacity { cond.wait() }
@@ -230,12 +279,15 @@ final class AnimatedImagePlayer {
             let s = nextSeq
             nextSeq += 1
             cond.unlock()
-            if s > 0 && s % count == 0,
-               let fresh = CGImageSourceCreateWithData(data as CFData, nil) {
+            let g = s % count
+            let it = item(of: g)
+            if it != srcItem || g == starts[it],
+               let fresh = CGImageSourceCreateWithData(datas[it] as CFData, nil) {
                 src = fresh
+                srcItem = it
             }
             let t0 = CACurrentMediaTime()
-            let img = CGImageSourceCreateImageAtIndex(src, s % count, opts)
+            let img = CGImageSourceCreateImageAtIndex(src, g - starts[it], opts)
             let ms = (CACurrentMediaTime() - t0) * 1000
             cond.lock()
             if ms > diag.maxDecodeMs {
@@ -277,6 +329,14 @@ final class AnimatedImagePlayer {
         if lastTS > 0 { diag.maxGapMs = max(diag.maxGapMs, (ts - lastTS) * 1000) }
         lastTS = ts
         let target = seq(at: elapsed)
+        if !loops && target >= count {
+            if !finished {
+                finished = true
+                stop()
+                onFinish?()
+            }
+            return
+        }
 
         var pick: (seq: Int, image: CGImage)?
         var popped = 0
@@ -305,6 +365,8 @@ final class AnimatedImagePlayer {
             if shownSeq >= 0 && pick.seq > shownSeq + 1 { dropped += pick.seq - shownSeq - 1 }
             shownSeq = pick.seq
             onFrame?(pick.image)
+            let it = item(of: pick.seq % count)
+            if it != shownItem { shownItem = it; onItem?(it) }
             frameTimes.append(ts)
         }
         let now = ts
