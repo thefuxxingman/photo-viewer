@@ -571,7 +571,7 @@ struct AssetPreview: View {
             if let image { Image(uiImage: image).resizable().scaledToFit() }
             if let player { PlayerLayerView(player: player) }
             if let animData {
-                AnimSurface(datas: [animData], loop: true, paused: false, onItem: { _ in }, onFinish: {})
+                AnimSurface(datas: [animData], loop: true, paused: false)
             }
         }
         .frame(width: size.width, height: size.height)
