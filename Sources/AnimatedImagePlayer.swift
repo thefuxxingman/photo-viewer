@@ -1,4 +1,8 @@
+#if canImport(UIKit)
 import UIKit
+#endif
+import Foundation
+import QuartzCore
 import ImageIO
 
 struct AnimStats: Equatable {
@@ -28,7 +32,9 @@ final class AnimatedImagePlayer {
     private var generation = 0
     private var stopped = true
 
+    #if canImport(UIKit)
     private var link: CADisplayLink?
+    #endif
     private var anchor: CFTimeInterval?
     private var pausedElapsed: Double = 0
     private var lastElapsed: Double = 0
@@ -89,7 +95,9 @@ final class AnimatedImagePlayer {
     }
 
     deinit {
+        #if canImport(UIKit)
         link?.invalidate()
+        #endif
         observers.forEach(NotificationCenter.default.removeObserver)
         cond.lock(); stopped = true; generation += 1; cond.broadcast(); cond.unlock()
     }
@@ -103,6 +111,7 @@ final class AnimatedImagePlayer {
         shownSeq = -1
         dropped = 0
         restartDecoder(at: 0)
+        #if canImport(UIKit)
         startLink()
         let nc = NotificationCenter.default
         observers = [
@@ -113,12 +122,15 @@ final class AnimatedImagePlayer {
                 self?.resumeClock()
             },
         ]
+        #endif
     }
 
     func stop() {
         stopped = true
+        #if canImport(UIKit)
         link?.invalidate()
         link = nil
+        #endif
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         cond.lock()
@@ -128,6 +140,7 @@ final class AnimatedImagePlayer {
         cond.unlock()
     }
 
+    #if canImport(UIKit)
     private func startLink() {
         anchor = nil
         let l = CADisplayLink(target: WeakTarget(self), selector: #selector(WeakTarget.tick(_:)))
@@ -151,6 +164,7 @@ final class AnimatedImagePlayer {
         guard !stopped, link == nil else { return }
         startLink()
     }
+    #endif
 
     // MARK: decoding (백그라운드에서 계속)
 
@@ -200,10 +214,14 @@ final class AnimatedImagePlayer {
         return loops * count + lo
     }
 
-    fileprivate func tick(_ l: CADisplayLink) {
+    #if canImport(UIKit)
+    fileprivate func tick(_ l: CADisplayLink) { step(at: l.targetTimestamp) }
+    #endif
+
+    func step(at ts: CFTimeInterval) {
         guard !stopped else { return }
-        if anchor == nil { anchor = l.targetTimestamp - pausedElapsed }
-        let elapsed = l.targetTimestamp - (anchor ?? l.targetTimestamp)
+        if anchor == nil { anchor = ts - pausedElapsed }
+        let elapsed = ts - (anchor ?? ts)
         lastElapsed = elapsed
         let target = seq(at: elapsed)
 
@@ -229,9 +247,9 @@ final class AnimatedImagePlayer {
             if shownSeq >= 0 && pick.seq > shownSeq + 1 { dropped += pick.seq - shownSeq - 1 }
             shownSeq = pick.seq
             onFrame?(pick.image)
-            frameTimes.append(l.targetTimestamp)
+            frameTimes.append(ts)
         }
-        let now = l.targetTimestamp
+        let now = ts
         if now - lastStats >= 0.5 {
             lastStats = now
             frameTimes.removeAll { now - $0 > 1.0 }
@@ -240,6 +258,7 @@ final class AnimatedImagePlayer {
     }
 }
 
+#if canImport(UIKit)
 private final class WeakTarget: NSObject {
     weak var player: AnimatedImagePlayer?
     init(_ p: AnimatedImagePlayer) { player = p }
@@ -247,3 +266,4 @@ private final class WeakTarget: NSObject {
         if let player { player.tick(l) } else { l.invalidate() }
     }
 }
+#endif
