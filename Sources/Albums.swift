@@ -114,6 +114,23 @@ struct AlbumsScreen: View {
         }
         .navigationTitle("앨범")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                NavigationLink {
+                    TrashScreen()
+                } label: {
+                    Image(systemName: library.trashCount > 0 ? "trash.fill" : "trash")
+                        .overlay(alignment: .topTrailing) {
+                            if library.trashCount > 0 {
+                                Text("\(library.trashCount)")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 4)
+                                    .background(Color.red, in: .capsule)
+                                    .offset(x: 10, y: -8)
+                            }
+                        }
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
                 Button { name = ""; showNew = true } label: { Image(systemName: "plus") }

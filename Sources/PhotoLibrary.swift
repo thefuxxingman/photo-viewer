@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 enum Source: Hashable, Sendable {
     case all, favorites, videos, animated
     case album(String)
+    case rated(Int)   // 0: 별점 있는 전체, 1~5: 해당 별점
 }
 
 enum MediaFilter: String, CaseIterable, Hashable, Sendable {
@@ -23,10 +24,12 @@ enum MediaFilter: String, CaseIterable, Hashable, Sendable {
 struct GridFilter: Hashable, Sendable {
     var media: MediaFilter = .all
     var unalbumed = false
-    var isActive: Bool { media != .all || unalbumed }
+    var rating = -1          // -1: 전체, 0: 별점 있음, 1~5: 해당 별점
+    var isActive: Bool { media != .all || unalbumed || rating != -1 }
     var summary: String {
         var parts: [String] = []
         if media != .all { parts.append(media.title) }
+        if rating == 0 { parts.append("별점 있음") } else if rating > 0 { parts.append("★\(rating)") }
         if unalbumed { parts.append("앨범 미포함") }
         return parts.joined(separator: " · ")
     }
@@ -111,6 +114,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         guard !started else { return }
         started = true
         Self.shared = self
+        trashCount = trash.count
         store = Self.loadStore()
         albums = Self.fetchAlbums()
         rebuildAnimated()
@@ -494,10 +498,16 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         let needAnimated = filter.media == .animated || source == .animated
-        if !needAnimated && albumedIDs == nil && searchIDs == nil { return AssetList(result) }
+        var ratingRule = filter.rating
+        if case .rated(let r) = source { ratingRule = r }
+        if !needAnimated && albumedIDs == nil && searchIDs == nil && ratingRule < 0 { return AssetList(result) }
         var out: [PHAsset] = []
         result.enumerateObjects { a, _, _ in
             let id = a.localIdentifier
+            if ratingRule >= 0 {
+                let r = a.rating.rawValue
+                if ratingRule == 0 ? r == 0 : r != ratingRule { return }
+            }
             if needAnimated && !animatedIDs.contains(id) { return }
             if let albumedIDs, albumedIDs.contains(id) { return }
             if let searchIDs, !searchIDs.contains(id) { return }
@@ -521,6 +531,92 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         try? await PHPhotoLibrary.shared().performChanges {
             assets.enumerateObjects { a, _, _ in PHAssetChangeRequest(for: a).isFavorite = value }
         }
+    }
+
+    func setRating(ids: [String], _ value: Int) async {
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        let r = PHAsset.Rating(rawValue: value) ?? .unset
+        try? await PHPhotoLibrary.shared().performChanges {
+            assets.enumerateObjects { a, _, _ in PHAssetChangeRequest(for: a).rating = r }
+        }
+    }
+
+    // MARK: 앱 전용 휴지통
+    // 휴지통으로 보내면 사진 앱의 '가려짐' 상태로 바꾸고 언제 보냈는지 기록한다.
+    // 가려진 항목은 일반 목록·앨범에 나오지 않는다. 복원하면 가려짐을 해제한다.
+    // 완전 삭제하면 실제로 삭제되어 사진 앱 '최근 삭제된 항목'으로 넘어간다 (30일 보관).
+
+    @Published private(set) var trashCount = 0
+    private var trash: [String: Double] = (UserDefaults.standard.dictionary(forKey: "appTrash") as? [String: Double]) ?? [:]
+
+    private func saveTrash() {
+        UserDefaults.standard.set(trash, forKey: "appTrash")
+        trashCount = trash.count
+    }
+
+    nonisolated private static func fetchIncludingHidden(_ ids: [String]) -> PHFetchResult<PHAsset> {
+        let o = PHFetchOptions()
+        o.includeHiddenAssets = true
+        return PHAsset.fetchAssets(withLocalIdentifiers: ids, options: o)
+    }
+
+    func moveToTrash(ids: [String]) async -> Bool {
+        let assets = Self.fetchIncludingHidden(ids)
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                assets.enumerateObjects { a, _, _ in PHAssetChangeRequest(for: a).isHidden = true }
+            }
+        } catch { return false }
+        let now = Date().timeIntervalSince1970
+        for id in ids { trash[id] = now }
+        saveTrash()
+        return true
+    }
+
+    func restore(ids: [String]) async {
+        let assets = Self.fetchIncludingHidden(ids)
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                assets.enumerateObjects { a, _, _ in PHAssetChangeRequest(for: a).isHidden = false }
+            }
+        } catch { return }
+        for id in ids { trash[id] = nil }
+        saveTrash()
+    }
+
+    /// 실제 삭제 (iOS 확인 창이 뜬다)
+    func deletePermanently(ids: [String]) async -> Bool {
+        let assets = Self.fetchIncludingHidden(ids)
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.deleteAssets(assets)
+            }
+        } catch { return false }
+        for id in ids { trash[id] = nil }
+        saveTrash()
+        return true
+    }
+
+    /// 휴지통 목록 (최근에 버린 순). 사진 앱에서 지웠거나 가려짐을 푼 항목은 기록에서 정리한다.
+    func trashList() async -> AssetList {
+        let snapshot = trash
+        let (list, alive) = await Task.detached(priority: .userInitiated) { () -> ([PHAsset], Set<String>) in
+            var found: [PHAsset] = []
+            Self.fetchIncludingHidden(Array(snapshot.keys)).enumerateObjects { a, _, _ in
+                if a.isHidden { found.append(a) }
+            }
+            found.sort { (snapshot[$0.localIdentifier] ?? 0) > (snapshot[$1.localIdentifier] ?? 0) }
+            return (found, Set(found.map(\.localIdentifier)))
+        }.value
+        if alive.count != trash.count {
+            trash = trash.filter { alive.contains($0.key) }
+            saveTrash()
+        }
+        return AssetList(list)
+    }
+
+    func trashedDate(_ id: String) -> Date? {
+        trash[id].map { Date(timeIntervalSince1970: $0) }
     }
 
     func setCaption(_ asset: PHAsset, _ text: String) async -> Bool {

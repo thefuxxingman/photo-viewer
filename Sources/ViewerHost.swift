@@ -6,6 +6,7 @@ final class PlaybackHub {
     var active: VideoModel?
     var muted = true
     var animStats: AnimStats?
+    var speed: Double = 1
 }
 
 struct ShareItem: Identifiable {
@@ -39,7 +40,8 @@ struct ViewerHost: View {
     @State private var hub = PlaybackHub()
     @State private var favoriteOverrides: [String: Bool] = [:]
     @State private var sizes: [String: Int64] = [:]
-    @AppStorage("showFPS") private var showFPS = false
+    @AppStorage("fpsMode") private var fpsMode = 0   // 0 끔, 1 기본, 2 상세
+    @State private var ratingOverrides: [String: Int] = [:]
 
     init(session: ViewerSession) {
         self.session = session
@@ -127,9 +129,22 @@ struct ViewerHost: View {
                     .transition(.opacity)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                if fpsMode > 0, phase == .open, let id = current?.localIdentifier {
+                    FPSBadge(id: id, detailed: fpsMode == 2).padding(.top, chromeVisible ? 4 : 0)
+                }
+            }
             .overlay(alignment: .topTrailing) {
-                if showFPS, phase == .open, let id = current?.localIdentifier {
-                    FPSBadge(id: id).padding(.top, chromeVisible ? 4 : 0)
+                if chromeVisible, let a = current {
+                    let id = a.localIdentifier
+                    RatingControl(rating: ratingOverrides[id] ?? a.rating.rawValue) { n in
+                        ratingOverrides[id] = n
+                        Task { await library.setRating(ids: [id], n) }
+                    }
+                    .id(id)
+                    .padding(.trailing, 14)
+                    .padding(.top, 4)
+                    .transition(.opacity)
                 }
             }
             .toolbar { toolbar }
@@ -212,7 +227,22 @@ struct ViewerHost: View {
             Menu {
                 Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
                 Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
-                Toggle(isOn: $showFPS) { Label("FPS 표시", systemImage: "speedometer") }
+                Picker(selection: Binding(get: { hub.speed }, set: { hub.speed = $0 })) {
+                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { v in
+                        Text(v == 1 ? "보통" : String(format: "%g×", v)).tag(v)
+                    }
+                } label: {
+                    Label("재생 속도", systemImage: "gauge.with.dots.needle.67percent")
+                }
+                .pickerStyle(.menu)
+                Picker(selection: $fpsMode) {
+                    Text("끔").tag(0)
+                    Text("기본").tag(1)
+                    Text("상세").tag(2)
+                } label: {
+                    Label("FPS 표시", systemImage: "speedometer")
+                }
+                .pickerStyle(.menu)
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -280,11 +310,7 @@ struct ViewerHost: View {
         guard let a = current else { return }
         let id = a.localIdentifier
         Task {
-            do {
-                try await PHPhotoLibrary.shared().performChanges {
-                    PHAssetChangeRequest.deleteAssets([a] as NSArray)
-                }
-            } catch { return }
+            guard await library.moveToTrash(ids: [id]) else { return }
             var rest: [PHAsset] = []
             for i in 0..<assets.count where assets[i].localIdentifier != id { rest.append(assets[i]) }
             if rest.isEmpty { viewer.close(); return }
@@ -455,6 +481,7 @@ struct PhotoPage: View {
                           onZoom(z)
                           if z { loadHiRes() }
                       },
+                      speed: hub.speed,
                       onStats: { fps, target, dropped, diag in
                           guard isCurrent else { return }
                           hub.animStats = AnimStats(id: asset.localIdentifier, fps: fps, target: target,
@@ -584,13 +611,17 @@ struct StripThumb: View {
 /// FPS 수치가 0.5초마다 바뀌어도 보기 화면 전체가 아니라 이 작은 표시만 다시 그려지도록 분리
 struct FPSBadge: View {
     let id: String
+    var detailed = false
     @Environment(PlaybackHub.self) private var hub
 
     var body: some View {
         if let st = hub.animStats, st.id == id {
             let warn = st.fps < st.target * 0.9 || st.dropped > 0
             let d = st.diag
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2) {
+                if !detailed {
+                    Text(String(format: "%.0f fps", st.fps))
+                } else {
                 Text(String(format: "%.0f fps · 건너뜀 %d", st.fps, st.dropped))
                     .foregroundStyle(warn ? Color.yellow : Color.primary)
                 Group {
@@ -599,12 +630,13 @@ struct FPSBadge: View {
                     Text("버퍼 최소 \(max(d.minBuffer, 0))/\(d.capacity) · 점프 \(d.jumps)" + (d.jumps > 0 ? " (#\(d.lastJumpFrame))" : ""))
                 }
                 .foregroundStyle(.secondary)
+                }
             }
             .font(.caption2.monospacedDigit().weight(.semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
-            .padding(.trailing, 14)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: detailed ? 12 : 20))
+            .padding(.leading, 14)
         }
     }
 }
@@ -617,5 +649,58 @@ struct MetaLine1: View {
         let label = PhotoLibrary.typeLabel(asset)
         let fps = hub.animStats.flatMap { $0.id == asset.localIdentifier ? Int($0.target.rounded()) : nil }
         Text(fps.map { "\(label) \($0)fps" } ?? label).font(.caption2.weight(.semibold))
+    }
+}
+
+/// 기본 사진 앱처럼 오른쪽 위의 작은 별점 버튼. 누르면 별 다섯 개가 펼쳐진다. 같은 별을 다시 누르면 지움.
+struct RatingControl: View {
+    let rating: Int
+    let onSet: (Int) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        Group {
+            if expanded {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("별점 설정").font(.footnote).foregroundStyle(.secondary)
+                    HStack(spacing: 18) {
+                        ForEach(1...5, id: \.self) { i in
+                            Button {
+                                onSet(i == rating ? 0 : i)
+                                withAnimation(.spring(duration: 0.3)) { expanded = false }
+                            } label: {
+                                Image(systemName: i <= rating ? "star.fill" : "star")
+                                    .font(.title2)
+                                    .foregroundStyle(i <= rating ? Color.yellow : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 26))
+                .transition(.scale(scale: 0.6, anchor: .topTrailing).combined(with: .opacity))
+            } else {
+                Button {
+                    withAnimation(.spring(duration: 0.3)) { expanded = true }
+                } label: {
+                    HStack(spacing: 5) {
+                        if rating > 0 {
+                            Image(systemName: "star.fill").foregroundStyle(.yellow)
+                            Text("\(rating)").fontWeight(.semibold)
+                        } else {
+                            Image(systemName: "star")
+                        }
+                        Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .capsule)
+            }
+        }
     }
 }

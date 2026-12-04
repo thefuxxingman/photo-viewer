@@ -53,6 +53,7 @@ final class AnimatedImagePlayer {
     #endif
     private var anchor: CFTimeInterval?
     private var pausedElapsed: Double = 0
+    private(set) var speed: Double = 1
     private var lastElapsed: Double = 0
     private var shownSeq = -1
     private var dropped = 0
@@ -162,7 +163,8 @@ final class AnimatedImagePlayer {
     private func startLink() {
         anchor = nil
         let l = CADisplayLink(target: WeakTarget(self), selector: #selector(WeakTarget.tick(_:)))
-        if let f = uniformFPS {
+        if let f0 = uniformFPS {
+            let f = min(120, f0 * speed)
             l.preferredFrameRateRange = CAFrameRateRange(minimum: Float(min(f, 60)), maximum: Float(f), preferred: Float(f))
         } else {
             l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
@@ -184,6 +186,21 @@ final class AnimatedImagePlayer {
         startLink()
     }
     #endif
+
+    /// 재생 속도 (0.5~2배). 지금 위치를 유지한 채 바꾼다.
+    func setSpeed(_ v: Double) {
+        guard v != speed else { return }
+        pausedElapsed = lastElapsed
+        speed = v
+        anchor = nil
+        #if canImport(UIKit)
+        if !stopped, link != nil {
+            link?.invalidate()
+            link = nil
+            startLink()
+        }
+        #endif
+    }
 
     // MARK: decoding (백그라운드에서 계속)
 
@@ -254,8 +271,8 @@ final class AnimatedImagePlayer {
 
     func step(at ts: CFTimeInterval) {
         guard !stopped else { return }
-        if anchor == nil { anchor = ts - pausedElapsed }
-        let elapsed = ts - (anchor ?? ts)
+        if anchor == nil { anchor = ts - pausedElapsed / speed }
+        let elapsed = (ts - (anchor ?? ts)) * speed
         lastElapsed = elapsed
         if lastTS > 0 { diag.maxGapMs = max(diag.maxGapMs, (ts - lastTS) * 1000) }
         lastTS = ts

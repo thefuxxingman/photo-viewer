@@ -79,7 +79,13 @@ final class VideoModel {
         return (comp, clip)
     }
 
-    func play() { player.play(); isPlaying = true }
+    var speed: Double = 1
+    func setSpeed(_ v: Double) {
+        speed = v
+        player.defaultRate = Float(v)
+        if isPlaying { player.rate = Float(v) }
+    }
+    func play() { player.defaultRate = Float(speed); player.play(); isPlaying = true }
     func pause() { player.pause(); isPlaying = false }
     func toggle() { isPlaying ? pause() : play() }
     func setMuted(_ m: Bool) { isMuted = m; player.isMuted = m }
@@ -118,10 +124,12 @@ struct VideoPage: View {
             if cur { activate(model) } else { deactivate(model) }
         }
         .onDisappear { if let model { deactivate(model) } }
+        .onChange(of: hub.speed) { _, v in model?.setSpeed(v) }
     }
 
     private func activate(_ m: VideoModel) {
         m.setMuted(hub.muted)
+        m.setSpeed(hub.speed)
         m.play()
         hub.active = m
     }

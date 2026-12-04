@@ -38,12 +38,14 @@ struct GridContent: View {
     @State private var width: CGFloat = 390
     @State private var drag: DragSelect?
     @State private var pendingReload = false
+    @State private var confirmDelete = false
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
     private var pitch: CGFloat { (width - spacing * CGFloat(cols - 1)) / CGFloat(cols) + spacing }
 
     private var isAlbum: Bool { if case .album = source { true } else { false } }
+    private var isRated: Bool { if case .rated = source { true } else { false } }
     private var showsMediaFilter: Bool { source != .videos && source != .animated }
 
     var body: some View {
@@ -81,6 +83,17 @@ struct GridContent: View {
         .task(id: ReloadKey(version: library.version, filter: filter, query: query)) { await reload() }
         .onChange(of: viewer.session == nil) { _, closed in
             if closed && pendingReload { pendingReload = false; Task { await reload() } }
+        }
+        .confirmationDialog(isAlbum ? "선택한 \(sel.ids.count)개 항목" : "선택한 \(sel.ids.count)개 항목을 휴지통으로 보낼까요?",
+                            isPresented: $confirmDelete, titleVisibility: .visible) {
+            if isAlbum {
+                Button("이 앨범에서만 제거") { removeFromAlbum() }
+            }
+            Button("휴지통으로 이동", role: .destructive) { trashSelected() }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text(isAlbum ? "앨범에서만 빼면 사진은 보관함에 남아요. 휴지통으로 보내면 앨범 탭의 휴지통에서 복원할 수 있어요."
+                         : "앨범 탭의 휴지통에서 복원하거나 완전히 삭제할 수 있어요.")
         }
         .sheet(item: $picker) { mode in
             AlbumPicker(title: mode == .move ? "이동할 앨범" : "추가할 앨범",
@@ -131,6 +144,13 @@ struct GridContent: View {
                             ForEach(MediaFilter.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
                     }
+                    if !isRated {
+                        Picker("별점", selection: $filter.rating) {
+                            Text("별점 전체").tag(-1)
+                            Text("별점 있음").tag(0)
+                            ForEach((1...5).reversed(), id: \.self) { Text(String(repeating: "★", count: $0)).tag($0) }
+                        }
+                    }
                     if !isAlbum {
                         Toggle("앨범에 포함되지 않음", isOn: $filter.unalbumed)
                     }
@@ -159,6 +179,15 @@ struct GridContent: View {
                     Button("즐겨찾기에 추가", systemImage: "heart") { favorite(true) }
                     Button("즐겨찾기 해제", systemImage: "heart.slash") { favorite(false) }
                 } label: { Image(systemName: "heart") }
+                    .disabled(sel.ids.isEmpty)
+                Menu {
+                    ForEach((1...5).reversed(), id: \.self) { n in
+                        Button(String(repeating: "★", count: n)) { rate(n) }
+                    }
+                    Button("별점 지우기", systemImage: "star.slash") { rate(0) }
+                } label: { Image(systemName: "star") }
+                    .disabled(sel.ids.isEmpty)
+                Button { confirmDelete = true } label: { Image(systemName: "trash") }
                     .disabled(sel.ids.isEmpty)
                 if isAlbum {
                     Menu {
@@ -192,6 +221,16 @@ struct GridContent: View {
     private func favorite(_ value: Bool) {
         let ids = Array(sel.ids)
         Task { await library.setFavorite(ids: ids, value); endSelection() }
+    }
+
+    private func rate(_ n: Int) {
+        let ids = Array(sel.ids)
+        Task { await library.setRating(ids: ids, n); endSelection() }
+    }
+
+    private func trashSelected() {
+        let ids = Array(sel.ids)
+        Task { _ = await library.moveToTrash(ids: ids); endSelection() }
     }
 
     private func removeFromAlbum() {
@@ -292,6 +331,16 @@ struct Thumbnail: View {
             .overlay(alignment: .bottomLeading) {
                 if asset.isFavorite { badge(Text(Image(systemName: "heart.fill"))) }
             }
+            .overlay(alignment: .topLeading) {
+                let r = asset.rating.rawValue
+                if r > 0 && selected == nil {
+                    Text("★\(r)")
+                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.yellow)
+                        .shadow(color: .black.opacity(0.6), radius: 2)
+                        .padding(4)
+                }
+            }
             .overlay {
                 if selected == true { Color.white.opacity(0.25) }
             }
@@ -363,5 +412,47 @@ struct Thumbnail: View {
                 viewer.images.setObject(img, forKey: asset.localIdentifier as NSString)
             }
         }
+    }
+}
+
+/// 즐겨찾기 탭: 즐겨찾기와 별점별 보기를 위쪽 전환으로 오간다
+struct FavoritesScreen: View {
+    @State private var mode = 0       // 0: 즐겨찾기, 1: 별점
+    @State private var stars = 0      // 0: 별점 있는 전체, 1~5
+
+    var body: some View {
+        GridContent(title: mode == 0 ? "즐겨찾기" : "별점",
+                    source: mode == 0 ? .favorites : .rated(stars))
+            .id("\(mode)-\(stars)")
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 8) {
+                    Picker("", selection: $mode) {
+                        Text("즐겨찾기").tag(0)
+                        Text("별점").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    if mode == 1 {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 8) {
+                                chip("전체", 0)
+                                ForEach((1...5).reversed(), id: \.self) { chip("★\($0)", $0) }
+                            }
+                        }
+                        .scrollIndicators(.hidden)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+            }
+    }
+
+    private func chip(_ title: String, _ value: Int) -> some View {
+        Button(title) { stars = value }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .foregroundStyle(stars == value ? Color.white : Color.primary)
+            .background(stars == value ? Color.accentColor : Color(.secondarySystemBackground), in: .capsule)
+            .buttonStyle(.plain)
     }
 }

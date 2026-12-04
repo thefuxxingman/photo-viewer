@@ -16,7 +16,7 @@ struct RootView: View {
                         NavigationStack { GridContent(title: "보관함", source: .all) }.modifier(TabSwipe(tab: $tab))
                     }
                     Tab("즐겨찾기", systemImage: "heart.fill", value: 1) {
-                        NavigationStack { GridContent(title: "즐겨찾기", source: .favorites) }.modifier(TabSwipe(tab: $tab))
+                        NavigationStack { FavoritesScreen() }.modifier(TabSwipe(tab: $tab))
                     }
                     Tab("동영상", systemImage: "video", value: 2) {
                         NavigationStack { GridContent(title: "동영상", source: .videos) }.modifier(TabSwipe(tab: $tab))
