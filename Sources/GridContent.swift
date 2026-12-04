@@ -47,7 +47,15 @@ struct GridContent: View {
     @State private var pendingReload = false
     @State private var dragIDs: [String]?      // 끌어서 옮기는 중인 항목들
     @State private var liveIDs: [String]?      // 끄는 동안 보이는 순서
-    @State private var dragReset: Task<Void, Never>?
+    @State private var pendingDragID: String?
+    @State private var lastTarget: String?
+    @State private var lastReorder: (time: Date, point: CGPoint)?
+    @State private var lastPoint: CGPoint = .zero
+    @State private var gridFrame: CGRect = .zero
+    @State private var metrics = ScrollMetrics()
+    @State private var scrollPos = ScrollPosition(edge: .top)
+    @State private var autoScroll: Task<Void, Never>?
+    @State private var zoneFrames: [Bool: CGRect] = [:]
     @State private var customNotice: SortMode?    // 사용자 설정으로 바뀌기 전 정렬 (되돌리기용)
     @State private var hoverZone: Bool?           // true: 맨 앞 영역 위, false: 맨 뒤 영역 위
     @State private var confirmDelete = false
@@ -105,17 +113,22 @@ struct GridContent: View {
                     }
                 }
             }
+            .scrollTargetLayout()
             .gesture(SelectPan(enabled: sel.selecting,
                                onBegan: dragBegan, onChanged: dragChanged, onEnded: { drag = nil }))
-            // 칸 사이 빈틈에 놓아도 받도록 (맨 앞/맨 뒤 영역은 이 바깥이라 따로 받는다)
-            .onDrop(of: [.text], delegate: ContainerDrop(onEnter: cancelReset, onExit: scheduleReset, perform: commitDrag))
+            // 어디에 놓든 받아준다 (실제 처리는 끌기 종료 시점에)
+            .onDrop(of: [.text], isTargeted: nil) { _ in true }
         }
+        .scrollPosition($scrollPos)
+        .onScrollGeometryChange(for: ScrollMetrics.self) { g in
+            ScrollMetrics(offsetY: g.contentOffset.y, insetTop: g.contentInsets.top, insetBottom: g.contentInsets.bottom,
+                          contentH: g.contentSize.height, containerH: g.containerSize.height)
+        } action: { _, m in metrics = m }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { gridFrame = $0 }
+        .onDragSessionUpdated { handleDrag($0) }
         .environment(sel)
-        .overlay(alignment: .top) {
-            if dragIDs != nil { dropZone("맨 앞으로", systemImage: "arrow.up.to.line", pos: .front).padding(.top, 8) }
-        }
         .overlay(alignment: .bottom) {
-            if dragIDs != nil { dropZone("맨 뒤로", systemImage: "arrow.down.to.line", pos: .end).padding(.bottom, 8) }
+            if dragIDs != nil { dropZonesBar.transition(.move(edge: .bottom).combined(with: .opacity)) }
         }
         .animation(.spring(duration: 0.3), value: dragIDs == nil)
         .overlay(alignment: .bottom) {
@@ -151,7 +164,7 @@ struct GridContent: View {
                         allowCustom: isAlbum)
         }
         .overlay(alignment: .bottom) {
-            if sel.selecting, !playableSelection.isEmpty {
+            if sel.selecting, dragIDs == nil, !playableSelection.isEmpty {
                 Button { startPlaylist() } label: {
                     Label("연속 재생 · \(playableSelection.count)개", systemImage: "play.fill")
                         .font(.subheadline.weight(.semibold))
@@ -178,7 +191,7 @@ struct GridContent: View {
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
-        .toolbar(sel.selecting ? .hidden : .visible, for: .tabBar)
+        .toolbar(sel.selecting || dragIDs != nil ? .hidden : .visible, for: .tabBar)
         .modifier(SearchModifier(enabled: searchMode, text: $query, shown: $searchShown))
         .onAppear { if searchMode { searchShown = true } }
         .onChange(of: sel.selecting) { _, v in viewer.selectionActive = v }
@@ -340,10 +353,7 @@ struct GridContent: View {
                     }
                     .modifier(ReorderModifier(enabled: !searchMode, id: id, asset: asset,
                                               count: movingIDs(for: id).count,
-                                              stack: stackAssets(for: id),
-                                              begin: { beginDrag(id) },
-                                              live: $liveIDs, moving: dragIDs,
-                                              onEnter: cancelReset, onExit: scheduleReset, perform: commitDrag))
+                                              stack: stackAssets(for: id)))
             }
         }
     }
@@ -515,60 +525,163 @@ struct GridContent: View {
         return sel.order.lazy.filter { $0 != id }.prefix(2).compactMap { assets.indexOf[$0].map { assets[$0] } }
     }
 
-    private func beginDrag(_ id: String) {
-        cancelReset()
-        dragIDs = movingIDs(for: id)
-        liveIDs = assets.ids
-    }
-
-    private func cancelReset() {
-        dragReset?.cancel()
-        dragReset = nil
-    }
-
-    /// 끌기가 그리드 밖에서 취소되면 잠시 뒤 원래대로
-    private func scheduleReset() {
-        dragReset?.cancel()
-        dragReset = Task {
-            try? await Task.sleep(for: .seconds(1.2))
-            if Task.isCancelled { return }
-            withAnimation(.snappy) { dragIDs = nil; liveIDs = nil }
+    /// iOS 27 끌기 세션: 실제로 움직였을 때만 시작, 놓거나 취소하면 반드시 끝
+    private func handleDrag(_ session: DragSession) {
+        let p = CGPoint(x: gridFrame.minX + session.location.x, y: gridFrame.minY + session.location.y)
+        switch session.phase {
+        case .initial:
+            pendingDragID = hitID(p)
+        case .active:
+            if dragIDs == nil {
+                guard let id = pendingDragID ?? hitID(p) else { return }
+                startDrag(id)
+            }
+            lastPoint = p
+            updateDrag(p)
+        case .ended:
+            finishDrag()
+        default:
+            break
         }
     }
 
-    private func dropZone(_ title: String, systemImage: String, pos: PhotoLibrary.MovePosition) -> some View {
-        let hovering = hoverZone == pos.isFront
+    private func hitID(_ p: CGPoint) -> String? {
+        viewer.frames.first { $0.value.contains(p) && assets.indexOf[$0.key] != nil }?.key
+    }
+
+    private func startDrag(_ id: String) {
+        let flattening = !assets.sections.isEmpty
+        // 날짜 구분이 사라지며 줄이 당겨져도, 끌던 사진이 화면의 같은 높이에 남도록
+        let frac: CGFloat = {
+            guard let r = viewer.frames[id], gridFrame.height > 0 else { return 0.5 }
+            return min(1, max(0, (r.midY - gridFrame.minY) / gridFrame.height))
+        }()
+        dragIDs = movingIDs(for: id)
+        lastTarget = nil
+        lastReorder = nil
+        if flattening {
+            withAnimation(.easeInOut(duration: 0.25)) { liveIDs = assets.ids }
+            Task {
+                try? await Task.sleep(for: .milliseconds(30))
+                scrollPos.scrollTo(id: id, anchor: UnitPoint(x: 0.5, y: frac))
+            }
+        } else {
+            liveIDs = assets.ids
+        }
+    }
+
+    private func updateDrag(_ p: CGPoint) {
+        let zone = zoneFrames.first { $0.value.insetBy(dx: -6, dy: -10).contains(p) }?.key
+        if zone != hoverZone { withAnimation(.spring(duration: 0.2)) { hoverZone = zone } }
+        guard zone == nil else { return }
+        reorderToward(p)
+        if edgeSpeed(p) != 0 { runAutoScroll() }
+    }
+
+    /// 손가락이 다른 칸의 가운데 부분에 들어왔을 때만 한 번 옮긴다 (흔들림 방지)
+    private func reorderToward(_ p: CGPoint) {
+        guard let m = dragIDs, let l = liveIDs,
+              let (hit, rect) = viewer.frames.first(where: { $0.value.contains(p) }).map({ ($0.key, $0.value) })
+        else { return }
+        let ms = Set(m)
+        if ms.contains(hit) { return }
+        guard hit != lastTarget,
+              rect.insetBy(dx: rect.width * 0.22, dy: rect.height * 0.22).contains(p) else { return }
+        if let r = lastReorder,
+           Date().timeIntervalSince(r.time) < 0.22 || hypot(p.x - r.point.x, p.y - r.point.y) < 10 { return }
+        guard let oldT = l.firstIndex(of: hit), let firstM = l.firstIndex(where: { ms.contains($0) }) else { return }
+        let block = l.filter { ms.contains($0) }
+        var rest = l.filter { !ms.contains($0) }
+        guard let t = rest.firstIndex(of: hit) else { return }
+        rest.insert(contentsOf: block, at: oldT > firstM ? t + 1 : t)
+        lastTarget = hit
+        lastReorder = (Date(), p)
+        withAnimation(.snappy(duration: 0.22)) { liveIDs = rest }
+    }
+
+    /// 위·아래 가장자리에 가까울수록 빠르게 스크롤
+    private func edgeSpeed(_ p: CGPoint) -> CGFloat {
+        let top = gridFrame.minY + metrics.insetTop
+        let bottom = (zoneFrames.values.map(\.minY).min() ?? gridFrame.maxY - metrics.insetBottom) - 4
+        let band: CGFloat = 90
+        if p.y < top + band { return -max(3, (top + band - p.y) / band * 24) }
+        if p.y > bottom - band { return max(3, (p.y - (bottom - band)) / band * 24) }
+        return 0
+    }
+
+    private func runAutoScroll() {
+        guard autoScroll == nil else { return }
+        autoScroll = Task {
+            while !Task.isCancelled, dragIDs != nil, hoverZone == nil {
+                let v = edgeSpeed(lastPoint)
+                if v == 0 { break }
+                let minY = -metrics.insetTop
+                let maxY = max(minY, metrics.contentH - metrics.containerH + metrics.insetBottom)
+                let y = min(max(metrics.offsetY + v, minY), maxY)
+                if abs(y - metrics.offsetY) < 0.5 { break }
+                scrollPos.scrollTo(y: y)
+                try? await Task.sleep(for: .milliseconds(16))
+                reorderToward(lastPoint)
+            }
+            autoScroll = nil
+        }
+    }
+
+    private func finishDrag() {
+        autoScroll?.cancel()
+        autoScroll = nil
+        pendingDragID = nil
+        guard let m = dragIDs, let live = liveIDs else { resetDrag(); return }
+        if let zone = hoverZone {
+            let ms = Set(m)
+            let rest = live.filter { !ms.contains($0) }
+            let block = live.filter { ms.contains($0) }
+            liveIDs = zone ? block + rest : rest + block
+            commitDrag(position: zone ? .front : .end)
+        } else if live != assets.ids {
+            commitDrag(position: nil)
+        } else {
+            withAnimation(.easeInOut(duration: 0.25)) { resetDrag() }
+        }
+    }
+
+    private func resetDrag() {
+        dragIDs = nil
+        liveIDs = nil
+        hoverZone = nil
+        lastTarget = nil
+        lastReorder = nil
+    }
+
+    /// 끄는 동안 탭 막대 자리에 나타나는 '맨 앞으로 / 맨 뒤로'
+    private var dropZonesBar: some View {
+        HStack(spacing: 12) {
+            zoneButton("맨 앞으로", systemImage: "arrow.up.to.line", front: true)
+            zoneButton("맨 뒤로", systemImage: "arrow.down.to.line", front: false)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+    }
+
+    private func zoneButton(_ title: String, systemImage: String, front: Bool) -> some View {
+        let on = hoverZone == front
         return Label(title, systemImage: systemImage)
             .font(.headline)
-            .foregroundStyle(hovering ? Color.white : Color.primary)
+            .foregroundStyle(on ? Color.white : Color.primary)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 22)
-            .glassEffect(.regular.tint(.accentColor.opacity(hovering ? 0.9 : 0.3)), in: RoundedRectangle(cornerRadius: 22))
-            .contentShape(RoundedRectangle(cornerRadius: 22))
-            .scaleEffect(hovering ? 1.04 : 1)
-            .animation(.spring(duration: 0.25), value: hovering)
-            .padding(.horizontal, 16)
-            .onDrop(of: [.text], delegate: ZoneDrop(
-                onEnter: { cancelReset(); hoverZone = pos.isFront },
-                onExit: { if hoverZone == pos.isFront { hoverZone = nil } },
-                perform: {
-                    hoverZone = nil
-                    guard let m = dragIDs, let live = liveIDs else { return }
-                    let ms = Set(m)
-                    let rest = live.filter { !ms.contains($0) }
-                    let block = live.filter { ms.contains($0) }
-                    liveIDs = pos.isFront ? block + rest : rest + block
-                    commitDrag(position: pos)
-                }))
-            .transition(.move(edge: pos.isFront ? .top : .bottom).combined(with: .opacity))
+            .padding(.vertical, 20)
+            .glassEffect(.regular.tint(.accentColor.opacity(on ? 0.9 : 0.25)), in: RoundedRectangle(cornerRadius: 22))
+            .scaleEffect(on ? 1.05 : 1)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { zoneFrames[front] = $0 }
+            .onDisappear { zoneFrames[front] = nil }
+            .onDrop(of: [.text], isTargeted: nil) { _ in true }
     }
 
     private func commitDrag() { commitDrag(position: nil) }
 
     /// 놓은 순서를 저장. 앨범은 사진 앱 앨범 순서에, 그 외는 앱 안에 기억
     private func commitDrag(position: PhotoLibrary.MovePosition?) {
-        cancelReset()
-        guard let m = dragIDs, let live = liveIDs else { return }
+        guard let m = dragIDs, let live = liveIDs else { resetDrag(); return }
         let ms = Set(m)
         let block = live.filter { ms.contains($0) }
         var pos = position
@@ -582,8 +695,7 @@ struct GridContent: View {
         }
         // 화면은 놓은 순서 그대로 유지
         assets = AssetList(live.compactMap { assets.indexOf[$0].map { assets[$0] } })
-        dragIDs = nil
-        liveIDs = nil
+        resetDrag()
         let target = pos!
         let wasCustom = prefs.sort == .custom
         Task {
@@ -675,7 +787,11 @@ struct GridContent: View {
                                animatedIDs: animated, sizes: sizes, customOrder: order)
         }.value
         if Task.isCancelled { return }
-        assets = result
+        if loaded && assets.sections.isEmpty != result.sections.isEmpty {
+            withAnimation(.easeInOut(duration: 0.3)) { assets = result }
+        } else {
+            assets = result
+        }
         loaded = true
     }
 }
@@ -942,27 +1058,18 @@ extension PhotoLibrary.MovePosition {
     var isFront: Bool { if case .front = self { true } else { false } }
 }
 
-/// 칸마다: 꾹 눌러 끌기 시작 + 다른 칸 위로 지나가면 그 자리로 미리 옮겨 보여주기
+/// 칸마다: 꾹 눌러 끌기 (자리 바꾸기는 그리드 쪽에서 손가락 위치로 처리)
 private struct ReorderModifier: ViewModifier {
     let enabled: Bool
     let id: String
     let asset: PHAsset
     let count: Int
     let stack: [PHAsset]
-    let begin: () -> Void
-    @Binding var live: [String]?
-    let moving: [String]?
-    let onEnter: () -> Void
-    let onExit: () -> Void
-    let perform: () -> Void
 
     func body(content: Content) -> some View {
         if enabled {
             content
-                .onDrag {
-                    begin()
-                    return NSItemProvider(object: id as NSString)
-                } preview: {
+                .draggable(id) {
                     // 끌기 미리보기는 앱 화면과 분리된 곳에서 그려져 앱 정보에 의존하지 않는 썸네일만 쓴다
                     ZStack {
                         // 여러 장이 겹쳐 있는 모양
@@ -992,57 +1099,16 @@ private struct ReorderModifier: ViewModifier {
                             }
                         }
                 }
-                .onDrop(of: [.text], delegate: CellDrop(target: id, live: $live, moving: moving,
-                                                        onEnter: onEnter, onExit: onExit, perform: perform))
         } else {
             content
         }
     }
 }
 
-private struct CellDrop: DropDelegate {
-    let target: String
-    @Binding var live: [String]?
-    let moving: [String]?
-    let onEnter: () -> Void
-    let onExit: () -> Void
-    let perform: () -> Void
-
-    func dropEntered(info: DropInfo) {
-        onEnter()
-        guard let l = live, let m = moving, !m.contains(target),
-              let oldTarget = l.firstIndex(of: target),
-              let firstMoving = l.firstIndex(where: { m.contains($0) }) else { return }
-        let ms = Set(m)
-        let block = l.filter { ms.contains($0) }
-        var rest = l.filter { !ms.contains($0) }
-        guard let t = rest.firstIndex(of: target) else { return }
-        rest.insert(contentsOf: block, at: oldTarget > firstMoving ? t + 1 : t)
-        withAnimation(.snappy(duration: 0.25)) { live = rest }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func dropExited(info: DropInfo) { onExit() }
-    func performDrop(info: DropInfo) -> Bool { perform(); return true }
-}
-
-private struct ContainerDrop: DropDelegate {
-    let onEnter: () -> Void
-    let onExit: () -> Void
-    let perform: () -> Void
-    func dropEntered(info: DropInfo) { onEnter() }
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func dropExited(info: DropInfo) { onExit() }
-    func performDrop(info: DropInfo) -> Bool { perform(); return true }
-}
-
-private struct ZoneDrop: DropDelegate {
-    let onEnter: () -> Void
-    let onExit: () -> Void
-    let perform: () -> Void
-    func validateDrop(info: DropInfo) -> Bool { true }
-    func dropEntered(info: DropInfo) { onEnter() }
-    func dropExited(info: DropInfo) { onExit() }
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool { perform(); return true }
+struct ScrollMetrics: Equatable {
+    var offsetY: CGFloat = 0
+    var insetTop: CGFloat = 0
+    var insetBottom: CGFloat = 0
+    var contentH: CGFloat = 0
+    var containerH: CGFloat = 0
 }
