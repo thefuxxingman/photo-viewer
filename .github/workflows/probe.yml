@@ -1,0 +1,12 @@
+name: Probe loop
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install webp ffmpeg >/dev/null 2>&1
+          mkdir f && ffmpeg -v error -f lavfi -i testsrc2=size=540x540:rate=60 -t 6 f/%04d.png
+          img2webp -loop 0 -lossy -q 80 -d 17 f/*.png -o t60.webp >/dev/null
+          /usr/bin/time -l swift .github/probe/loop.swift t60.webp 2>&1 | grep -E "==|loop|wrap|maximum resident"
