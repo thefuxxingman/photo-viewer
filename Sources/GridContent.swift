@@ -48,6 +48,7 @@ struct GridContent: View {
     @State private var dragIDs: [String]?      // 끌어서 옮기는 중인 항목들
     @State private var liveIDs: [String]?      // 끄는 동안 보이는 순서
     @State private var dragReset: Task<Void, Never>?
+    @State private var customNotice: SortMode?    // 사용자 설정으로 바뀌기 전 정렬 (되돌리기용)
     @State private var confirmDelete = false
     @State private var playlist: Playlist?
     @State private var pickerIDs: [String]?
@@ -115,6 +116,27 @@ struct GridContent: View {
             if dragIDs != nil { dropZone("맨 뒤로", systemImage: "arrow.down.to.line", pos: .end).padding(.bottom, 8) }
         }
         .animation(.spring(duration: 0.3), value: dragIDs == nil)
+        .overlay(alignment: .bottom) {
+            if let before = customNotice {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("사용자 설정 정렬로 바뀌었어요").font(.subheadline.weight(.semibold))
+                        if before.hasDateSections {
+                            Text("직접 옮긴 순서라 날짜 구분은 숨겨져요").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Button("되돌리기") {
+                        prefs.sort = before
+                        withAnimation { customNotice = nil }
+                    }
+                    .font(.subheadline.weight(.bold))
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if !sel.selecting && !searchMode && (prefs.filter.isActive || prefs.sort != .newest) {
                 activeChips
@@ -301,7 +323,18 @@ struct GridContent: View {
                     .contextMenu {
                         quickActions(asset)
                     } preview: {
+                        let others = groupCount(for: id) - 1
                         AssetPreview(asset: asset)
+                            .overlay(alignment: .topTrailing) {
+                                if others > 0 {
+                                    Text("외 \(others)개")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .background(Color.accentColor, in: .capsule)
+                                        .padding(8)
+                                }
+                            }
                     }
                     .modifier(ReorderModifier(enabled: !searchMode, id: id, asset: asset,
                                               count: movingIDs(for: id).count,
@@ -397,9 +430,48 @@ struct GridContent: View {
         Task { await library.remove(ids: ids, from: album); endSelection() }
     }
 
+    /// 선택된 항목을 길게 누르면 선택한 것 전부가 대상
+    private func groupCount(for id: String) -> Int {
+        sel.selecting && sel.ids.contains(id) ? sel.ids.count : 1
+    }
+
     /// 길게 눌렀을 때 메뉴
     @ViewBuilder
     private func quickActions(_ asset: PHAsset) -> some View {
+        let id = asset.localIdentifier
+        if groupCount(for: id) > 1 {
+            groupActions(Array(sel.order))
+        } else {
+            singleActions(asset)
+        }
+    }
+
+    @ViewBuilder
+    private func groupActions(_ ids: [String]) -> some View {
+        Section("선택한 \(ids.count)개") {
+            Button("즐겨찾기에 추가", systemImage: "heart") { Task { await library.setFavorite(ids: ids, true) } }
+            Button("즐겨찾기 해제", systemImage: "heart.slash") { Task { await library.setFavorite(ids: ids, false) } }
+            Menu {
+                ForEach((1...5).reversed(), id: \.self) { n in
+                    Button(String(repeating: "★", count: n)) { Task { await library.setRating(ids: ids, n) } }
+                }
+                Button("별점 지우기", systemImage: "star.slash") { Task { await library.setRating(ids: ids, 0) } }
+            } label: {
+                Label("별점", systemImage: "star")
+            }
+            Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") {
+                pickerIDs = ids
+                picker = .add
+            }
+            if isAlbum {
+                Button("이 앨범에서 제거", systemImage: "minus.circle") { removeFromAlbum(ids) }
+            }
+        }
+        Button("삭제", systemImage: "trash", role: .destructive) { deleteItems(ids) }
+    }
+
+    @ViewBuilder
+    private func singleActions(_ asset: PHAsset) -> some View {
         let id = asset.localIdentifier
         Button("선택", systemImage: "checkmark.circle") {
             sel.selecting = true
@@ -512,7 +584,13 @@ struct GridContent: View {
                 }
                 library.setCustomOrder(key, PhotoLibrary.moved(order, moving: block, to: target))
             }
-            if !wasCustom { prefs.sort = .custom }
+            if !wasCustom {
+                let before = prefs.sort
+                prefs.sort = .custom
+                withAnimation { customNotice = before }
+                try? await Task.sleep(for: .seconds(5))
+                withAnimation { if customNotice == before { customNotice = nil } }
+            }
         }
     }
 
@@ -866,7 +944,8 @@ private struct ReorderModifier: ViewModifier {
                     begin()
                     return NSItemProvider(object: id as NSString)
                 } preview: {
-                    Thumbnail(asset: asset, showsBadges: false)
+                    // 끌기 미리보기는 앱 화면과 분리된 곳에서 그려져 앱 정보에 의존하지 않는 썸네일만 쓴다
+                    StripThumb(asset: asset)
                         .frame(width: 110, height: 110)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .overlay(alignment: .topTrailing) {
