@@ -78,6 +78,10 @@ enum RunBuilder {
             m.renderSize = render
             m.frameDuration = CMTime(value: 1, timescale: 60)
             m.instructions = instructions
+            // 아이폰 HDR 영상을 섞어 합성할 때 색 변환 실패로 검게 나오지 않도록 일반(SDR) 색 공간을 명시
+            m.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+            m.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+            m.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
             vc = m
         }
         return Run(composition: comp, videoComposition: vc, bounds: bounds,
