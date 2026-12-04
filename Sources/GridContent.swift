@@ -583,13 +583,13 @@ struct GridContent: View {
         t.disablesAnimations = true
         withTransaction(t) {
             liveIDs = assets.ids
-            scrollPos.scrollTo(y: max(-metrics.insetTop, metrics.offsetY - shift))
+            setContentOffset(metrics.offsetY - shift)
         }
         // 한 프레임 뒤 실제 위치로 미세 보정
         Task {
             try? await Task.sleep(for: .milliseconds(50))
             if let oldY, let newY = viewer.frames[id]?.minY, abs(newY - oldY) > 1 {
-                withTransaction(t) { scrollPos.scrollTo(y: metrics.offsetY + (newY - oldY)) }
+                withTransaction(t) { setContentOffset(metrics.offsetY + (newY - oldY)) }
             }
         }
     }
@@ -604,8 +604,12 @@ struct GridContent: View {
 
     /// 손가락이 다른 칸의 가운데 부분에 들어왔을 때만 한 번 옮긴다 (흔들림 방지)
     private func reorderToward(_ p: CGPoint) {
-        guard let m = dragIDs, let l = liveIDs,
-              let (hit, rect) = viewer.frames.first(where: { $0.value.contains(p) }).map({ ($0.key, $0.value) })
+        guard let m = dragIDs, let l = liveIDs else { return }
+        // 지나간 칸에서 손가락이 벗어나면 다시 옮길 수 있게
+        if let lt = lastTarget, let r = viewer.frames[lt], !r.contains(p) { lastTarget = nil }
+        // 이 화면의 칸만 찾는다 (다른 탭에 남은 칸 위치와 헷갈리지 않게)
+        guard let (hit, rect) = viewer.frames.first(where: { $0.value.contains(p) && assets.indexOf[$0.key] != nil })
+                .map({ ($0.key, $0.value) })
         else { return }
         let ms = Set(m)
         if ms.contains(hit) { return }
@@ -623,13 +627,20 @@ struct GridContent: View {
         withAnimation(.snappy(duration: 0.22)) { liveIDs = rest }
     }
 
+    /// 스크롤 위치 지정. scrollTo(y:)는 상단 막대 높이를 뺀 기준이라 그만큼 더해준다
+    private func setContentOffset(_ y: CGFloat) {
+        let minY = -metrics.insetTop
+        let maxY = max(minY, metrics.contentH - metrics.containerH + metrics.insetBottom)
+        scrollPos.scrollTo(y: min(max(y, minY), maxY) + metrics.insetTop)
+    }
+
     /// 위·아래 가장자리에 가까울수록 빠르게 스크롤
     private func edgeSpeed(_ p: CGPoint) -> CGFloat {
         let top = gridFrame.minY + metrics.insetTop
         let bottom = (zoneFrames.values.map(\.minY).min() ?? gridFrame.maxY - metrics.insetBottom) - 4
-        let band: CGFloat = 90
-        if p.y < top + band { return -max(3, (top + band - p.y) / band * 24) }
-        if p.y > bottom - band { return max(3, (p.y - (bottom - band)) / band * 24) }
+        let band: CGFloat = 110
+        if p.y < top + band { return -max(2, min(1, (top + band - p.y) / band) * 11) }
+        if p.y > bottom - band { return max(2, min(1, (p.y - (bottom - band)) / band) * 11) }
         return 0
     }
 
@@ -643,7 +654,7 @@ struct GridContent: View {
                 let maxY = max(minY, metrics.contentH - metrics.containerH + metrics.insetBottom)
                 let y = min(max(metrics.offsetY + v, minY), maxY)
                 if abs(y - metrics.offsetY) < 0.5 { break }
-                scrollPos.scrollTo(y: y)
+                setContentOffset(y)
                 try? await Task.sleep(for: .milliseconds(16))
                 reorderToward(lastPoint)
             }
