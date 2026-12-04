@@ -1,0 +1,14 @@
+name: Probe video run
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install ffmpeg >/dev/null 2>&1
+          ffmpeg -v error -f lavfi -i testsrc2=size=720x1280:rate=30 -f lavfi -i sine -t 6 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest a.mp4
+          ffmpeg -v error -f lavfi -i mandelbrot=size=720x1280:rate=30 -f lavfi -i sine -t 6 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest b.mp4
+          ffmpeg -v error -f lavfi -i testsrc=size=1280x720:rate=30 -t 6 -c:v libx264 -pix_fmt yuv420p c.mp4
+          swiftc -O -parse-as-library Sources/RunBuilder.swift .github/probe/main.swift -o h 2>&1 | grep error || true
+          swiftc Sources/RunBuilder.swift .github/probe/main.swift -o h 2>&1 | grep error; ./h a.mp4 b.mp4 c.mp4
