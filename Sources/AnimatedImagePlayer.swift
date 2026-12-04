@@ -67,6 +67,10 @@ final class AnimatedImagePlayer {
     var loops = true
     var onFinish: (() -> Void)?
     var onItem: ((Int) -> Void)?
+    /// 연속 재생용: (항목 번호, 항목 안에서의 시각, 항목 길이) — 초당 약 15번
+    var onProgress: ((Int, Double, Double) -> Void)?
+    private var lastProgress: CFTimeInterval = 0
+    private(set) var currentItem = 0
     private var shownItem = -1
     private var finished = false
     var onStats: ((Double, Double, Int, AnimDiag) -> Void)?
@@ -134,6 +138,37 @@ final class AnimatedImagePlayer {
         }
         capacity = min(90, max(6, 50_000_000 / maxBytes))
         diag.capacity = capacity
+    }
+
+    /// 프레임 k가 시작하는 시각 (한 바퀴 기준)
+    private func time(ofFrame k: Int) -> Double {
+        if let f = uniformFPS { return Double(k) / f }
+        return k <= 0 ? 0 : ends[min(k, count) - 1]
+    }
+    private var loopLength: Double { time(ofFrame: count) }
+    var itemCount: Int { starts.count }
+    func itemStart(_ i: Int) -> Double { time(ofFrame: starts[i]) }
+    func itemDuration(_ i: Int) -> Double {
+        let end = i + 1 < starts.count ? starts[i + 1] : count
+        return time(ofFrame: end) - time(ofFrame: starts[i])
+    }
+
+    /// 한 바퀴 안의 시각 m으로 이동
+    func seek(to m: Double) {
+        let t = min(max(0, m), max(0, loopLength - 0.001))
+        let target = seq(at: t)
+        pausedElapsed = t
+        lastElapsed = t
+        anchor = nil
+        shownSeq = target - 1
+        finished = false
+        restartDecoder(at: target)
+    }
+
+    func seek(item i: Int, offset: Double = 0) {
+        guard starts.indices.contains(i) else { return }
+        currentItem = i
+        seek(to: itemStart(i) + offset)
     }
 
     private func item(of frame: Int) -> Int {
@@ -360,6 +395,13 @@ final class AnimatedImagePlayer {
             if shownSeq >= 0 { dropped += target - shownSeq - 1 }
             shownSeq = target - 1
             restartDecoder(at: target)
+        }
+        if let onProgress, ts - lastProgress > 0.066 {
+            lastProgress = ts
+            let m = elapsed.truncatingRemainder(dividingBy: max(loopLength, 0.001))
+            let it = item(of: min(count - 1, seq(at: m)))
+            currentItem = it
+            onProgress(it, m - itemStart(it), itemDuration(it))
         }
         if let pick, pick.seq != shownSeq {
             if shownSeq >= 0 && pick.seq > shownSeq + 1 { dropped += pick.seq - shownSeq - 1 }

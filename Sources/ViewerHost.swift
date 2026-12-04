@@ -131,7 +131,7 @@ struct ViewerHost: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if fpsMode > 0, phase == .open, let id = current?.localIdentifier {
+                if fpsMode > 0, chromeVisible, let id = current?.localIdentifier {
                     FPSBadge(id: id, detailed: fpsMode == 2).padding(.top, chromeVisible ? 4 : 0)
                 }
             }
@@ -226,16 +226,24 @@ struct ViewerHost: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                Picker("재생 속도", selection: Binding(get: { hub.speed }, set: { hub.speed = $0 })) {
+                    ForEach([2.0, 1.5, 1.25, 1.0, 0.75, 0.5], id: \.self) { v in
+                        Text(v == 1 ? "보통 (1×)" : String(format: "%g×", v)).tag(v)
+                    }
+                }
+            } label: {
+                if hub.speed == 1 {
+                    Image(systemName: "gauge.with.dots.needle.50percent")
+                } else {
+                    Text(String(format: "%g×", hub.speed)).font(.subheadline.weight(.bold)).monospacedDigit()
+                }
+            }
+        }
+        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
                 Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
                 Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
-                Picker(selection: Binding(get: { hub.speed }, set: { hub.speed = $0 })) {
-                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { v in
-                        Text(v == 1 ? "보통" : String(format: "%g×", v)).tag(v)
-                    }
-                } label: {
-                    Label("재생 속도", systemImage: "gauge.with.dots.needle.67percent")
-                }
-                .pickerStyle(.menu)
                 Picker(selection: $fpsMode) {
                     Text("끔").tag(0)
                     Text("기본").tag(1)

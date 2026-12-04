@@ -170,7 +170,7 @@ struct AlbumCell: View {
     var body: some View {
         let thumb = Group {
             if let cover {
-                Thumbnail(asset: cover).id(cover.localIdentifier)
+                Thumbnail(asset: cover, showsBadges: false).id(cover.localIdentifier)
             } else {
                 Color(.secondarySystemBackground)
                     .aspectRatio(1, contentMode: .fit)

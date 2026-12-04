@@ -377,6 +377,7 @@ private struct SearchModifier: ViewModifier {
 struct Thumbnail: View {
     let asset: PHAsset
     var inGrid = false
+    var showsBadges = true
     @Environment(ViewerController.self) private var viewer
     @Environment(SelectionModel.self) private var selection: SelectionModel?
 
@@ -396,13 +397,13 @@ struct Thumbnail: View {
                 }
             }
             .clipped()
-            .overlay(alignment: .bottomTrailing) { typeBadge }
+            .overlay(alignment: .bottomTrailing) { if showsBadges { typeBadge } }
             .overlay(alignment: .bottomLeading) {
-                if asset.isFavorite { badge(Text(Image(systemName: "heart.fill"))) }
+                if showsBadges && asset.isFavorite { badge(Text(Image(systemName: "heart.fill"))) }
             }
             .overlay(alignment: .topLeading) {
                 let r = asset.rating.rawValue
-                if r > 0 && selected == nil {
+                if showsBadges && r > 0 && selected == nil {
                     Text("★\(r)")
                         .font(.system(size: 10, weight: .heavy, design: .rounded))
                         .foregroundStyle(.yellow)
