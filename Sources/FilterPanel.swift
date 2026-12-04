@@ -21,9 +21,7 @@ struct FilterPanel: View {
     }
 
     private var sorts: [SortMode] {
-        var s: [SortMode] = [.newest, .oldest, .sizeDesc, .sizeAsc, .rating]
-        if allowCustom || prefs.sort == .custom { s.append(.custom) }
-        return s
+        [.newest, .oldest, .sizeDesc, .sizeAsc, .rating, .custom]
     }
 
     var body: some View {

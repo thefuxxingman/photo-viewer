@@ -45,6 +45,9 @@ struct GridContent: View {
     @State private var width: CGFloat = 390
     @State private var drag: DragSelect?
     @State private var pendingReload = false
+    @State private var dragIDs: [String]?      // 끌어서 옮기는 중인 항목들
+    @State private var liveIDs: [String]?      // 끄는 동안 보이는 순서
+    @State private var dragReset: Task<Void, Never>?
     @State private var confirmDelete = false
     @State private var playlist: Playlist?
     @State private var pickerIDs: [String]?
@@ -74,23 +77,28 @@ struct GridContent: View {
         ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: cols),
                       spacing: spacing, pinnedViews: [.sectionHeaders]) {
-                if assets.sections.isEmpty {
+                if let liveIDs {
+                    cells(liveIDs[...])
+                } else if assets.sections.isEmpty {
                     cells(assets.ids[...])
                 } else {
                     ForEach(assets.sections) { sec in
                         Section {
                             cells(assets.ids[sec.start..<(sec.start + sec.count)])
                         } header: {
-                            HStack {
-                                Text(sec.title)
-                                    .font(.subheadline.weight(.bold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .glassEffect(.regular, in: .capsule)
-                                Spacer()
+                            if !sec.title.isEmpty {
+                                HStack {
+                                    Text(sec.title)
+                                        .font(.subheadline.weight(.bold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .glassEffect(.regular, in: .capsule)
+                                    Spacer()
+                                    if sec.id == "new" { newItemsMenu(sec) }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
                         }
                     }
                 }
@@ -99,6 +107,14 @@ struct GridContent: View {
                                onBegan: dragBegan, onChanged: dragChanged, onEnded: { drag = nil }))
         }
         .environment(sel)
+        .onDrop(of: [.text], delegate: ContainerDrop(onEnter: cancelReset, onExit: scheduleReset, perform: commitDrag))
+        .overlay(alignment: .top) {
+            if dragIDs != nil { dropZone("맨 앞으로", systemImage: "arrow.up.to.line", pos: .front).padding(.top, 8) }
+        }
+        .overlay(alignment: .bottom) {
+            if dragIDs != nil { dropZone("맨 뒤로", systemImage: "arrow.down.to.line", pos: .end).padding(.bottom, 8) }
+        }
+        .animation(.spring(duration: 0.3), value: dragIDs == nil)
         .safeAreaInset(edge: .top, spacing: 0) {
             if !sel.selecting && !searchMode && (prefs.filter.isActive || prefs.sort != .newest) {
                 activeChips
@@ -145,9 +161,11 @@ struct GridContent: View {
         .onDisappear { if sel.selecting { viewer.selectionActive = false } }
         .task(id: ReloadKey(version: library.version, prefs: prefs, query: query)) {
             if !prefsLoaded {
-                if let k = prefsKey { prefs = ViewPrefs.load(k) }
                 prefsLoaded = true
-                return
+                if let k = prefsKey {
+                    let saved = ViewPrefs.load(k)
+                    if saved != prefs { prefs = saved; return }   // 바뀌면 이 작업이 새 설정으로 다시 실행됨
+                }
             }
             await reload()
         }
@@ -277,6 +295,7 @@ struct GridContent: View {
             if let i = assets.indexOf[id] {
                 let asset = assets[i]
                 Thumbnail(asset: asset, inGrid: true)
+                    .opacity(dragIDs?.contains(id) == true ? 0.35 : 1)
                     .contentShape(Rectangle())
                     .onTapGesture { tap(id) }
                     .contextMenu {
@@ -284,6 +303,11 @@ struct GridContent: View {
                     } preview: {
                         AssetPreview(asset: asset)
                     }
+                    .modifier(ReorderModifier(enabled: !searchMode, id: id, asset: asset,
+                                              count: movingIDs(for: id).count,
+                                              begin: { beginDrag(id) },
+                                              live: $liveIDs, moving: dragIDs,
+                                              onEnter: cancelReset, onExit: scheduleReset, perform: commitDrag))
             }
         }
     }
@@ -403,6 +427,114 @@ struct GridContent: View {
         Button("삭제", systemImage: "trash", role: .destructive) { deleteItems([id]) }
     }
 
+    // MARK: 끌어서 옮기기
+
+    /// 선택 모드에서 선택된 항목을 끌면 선택한 것 전부, 아니면 그 항목 하나
+    private func movingIDs(for id: String) -> [String] {
+        sel.selecting && sel.ids.contains(id) ? sel.order : [id]
+    }
+
+    private func beginDrag(_ id: String) {
+        cancelReset()
+        dragIDs = movingIDs(for: id)
+        liveIDs = assets.ids
+    }
+
+    private func cancelReset() {
+        dragReset?.cancel()
+        dragReset = nil
+    }
+
+    /// 끌기가 그리드 밖에서 취소되면 잠시 뒤 원래대로
+    private func scheduleReset() {
+        dragReset?.cancel()
+        dragReset = Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            if Task.isCancelled { return }
+            withAnimation(.snappy) { dragIDs = nil; liveIDs = nil }
+        }
+    }
+
+    private func dropZone(_ title: String, systemImage: String, pos: PhotoLibrary.MovePosition) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .glassEffect(.regular.tint(.accentColor.opacity(0.35)), in: RoundedRectangle(cornerRadius: 20))
+            .padding(.horizontal, 16)
+            .onDrop(of: [.text], delegate: ZoneDrop(onEnter: cancelReset) {
+                guard let m = dragIDs, let live = liveIDs else { return }
+                let ms = Set(m)
+                let rest = live.filter { !ms.contains($0) }
+                let block = live.filter { ms.contains($0) }
+                liveIDs = pos.isFront ? block + rest : rest + block
+                commitDrag(position: pos)
+            })
+            .transition(.move(edge: pos.isFront ? .top : .bottom).combined(with: .opacity))
+    }
+
+    private func commitDrag() { commitDrag(position: nil) }
+
+    /// 놓은 순서를 저장. 앨범은 사진 앱 앨범 순서에, 그 외는 앱 안에 기억
+    private func commitDrag(position: PhotoLibrary.MovePosition?) {
+        cancelReset()
+        guard let m = dragIDs, let live = liveIDs else { return }
+        let ms = Set(m)
+        let block = live.filter { ms.contains($0) }
+        var pos = position
+        if pos == nil {
+            if let last = live.lastIndex(where: { ms.contains($0) }),
+               let anchor = live[(last + 1)...].first(where: { !ms.contains($0) }) {
+                pos = .before(anchor)
+            } else {
+                pos = .end
+            }
+        }
+        // 화면은 놓은 순서 그대로 유지
+        assets = AssetList(live.compactMap { assets.indexOf[$0].map { assets[$0] } })
+        dragIDs = nil
+        liveIDs = nil
+        let target = pos!
+        let wasCustom = prefs.sort == .custom
+        Task {
+            if let albumID = currentAlbumID {
+                await library.moveInAlbum(albumID, moving: block, to: target)
+            } else if let key = prefsKey {
+                var order = library.customOrder(key) ?? []
+                if order.isEmpty || !wasCustom {
+                    // 처음 옮길 때: 지금 보이는 정렬(필터 없이) 그대로를 기준 순서로
+                    let base = ViewPrefs(filter: GridFilter(), sort: wasCustom ? .newest : prefs.sort)
+                    let src = source, animated = library.animatedIDs, sizes = library.sizes
+                    order = await Task.detached(priority: .userInitiated) {
+                        PhotoLibrary.query(source: src, prefs: base, searchIDs: nil, albumedIDs: nil,
+                                           animatedIDs: animated, sizes: sizes).ids
+                    }.value
+                }
+                library.setCustomOrder(key, PhotoLibrary.moved(order, moving: block, to: target))
+            }
+            if !wasCustom { prefs.sort = .custom }
+        }
+    }
+
+    @ViewBuilder
+    private func newItemsMenu(_ sec: GridSection) -> some View {
+        let ids = Array(assets.ids[sec.start..<(sec.start + sec.count)])
+        Menu {
+            Button("맨 앞에 넣기", systemImage: "arrow.up.to.line") { place(ids, 0) }
+            Button("맨 뒤에 넣기", systemImage: "arrow.down.to.line") { place(ids, 1) }
+            Button("날짜 순서 자리에 넣기", systemImage: "calendar") { place(ids, 2) }
+        } label: {
+            Text("정리").font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12).padding(.vertical, 6)
+        }
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
+    private func place(_ ids: [String], _ how: Int) {
+        guard let key = prefsKey else { return }
+        Task { await library.placeNew(key, newIDs: ids, how: how) }
+    }
+
     /// 화면 좌표의 칸 찾기 (날짜 구분이 있어도 실제 칸 위치로 판단)
     private func index(at p: CGPoint) -> Int? {
         for (id, r) in viewer.frames where r.contains(p) {
@@ -441,9 +573,10 @@ struct GridContent: View {
         let albumed: Set<String>? = prefs.filter.unalbumed && !isAlbum ? library.albumedIDs : nil
         let src = source, p = prefs
         let sizes = (p.sort == .sizeDesc || p.sort == .sizeAsc) ? library.sizes : [:]
+        let order: [String]? = (p.sort == .custom && !isAlbum) ? (prefsKey.flatMap { library.customOrder($0) } ?? []) : nil
         let result = await Task.detached(priority: .userInitiated) {
             PhotoLibrary.query(source: src, prefs: p, searchIDs: searchIDs, albumedIDs: albumed,
-                               animatedIDs: animated, sizes: sizes)
+                               animatedIDs: animated, sizes: sizes, customOrder: order)
         }.value
         if Task.isCancelled { return }
         assets = result
@@ -707,4 +840,93 @@ struct SelectPan: UIGestureRecognizerRepresentable {
             break
         }
     }
+}
+
+extension PhotoLibrary.MovePosition {
+    var isFront: Bool { if case .front = self { true } else { false } }
+}
+
+/// 칸마다: 꾹 눌러 끌기 시작 + 다른 칸 위로 지나가면 그 자리로 미리 옮겨 보여주기
+private struct ReorderModifier: ViewModifier {
+    let enabled: Bool
+    let id: String
+    let asset: PHAsset
+    let count: Int
+    let begin: () -> Void
+    @Binding var live: [String]?
+    let moving: [String]?
+    let onEnter: () -> Void
+    let onExit: () -> Void
+    let perform: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .onDrag {
+                    begin()
+                    return NSItemProvider(object: id as NSString)
+                } preview: {
+                    Thumbnail(asset: asset, showsBadges: false)
+                        .frame(width: 110, height: 110)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(alignment: .topTrailing) {
+                            if count > 1 {
+                                Text("\(count)")
+                                    .font(.caption.weight(.bold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(Color.accentColor, in: .capsule)
+                                    .padding(4)
+                            }
+                        }
+                }
+                .onDrop(of: [.text], delegate: CellDrop(target: id, live: $live, moving: moving,
+                                                        onEnter: onEnter, onExit: onExit, perform: perform))
+        } else {
+            content
+        }
+    }
+}
+
+private struct CellDrop: DropDelegate {
+    let target: String
+    @Binding var live: [String]?
+    let moving: [String]?
+    let onEnter: () -> Void
+    let onExit: () -> Void
+    let perform: () -> Void
+
+    func dropEntered(info: DropInfo) {
+        onEnter()
+        guard let l = live, let m = moving, !m.contains(target),
+              let oldTarget = l.firstIndex(of: target),
+              let firstMoving = l.firstIndex(where: { m.contains($0) }) else { return }
+        let ms = Set(m)
+        let block = l.filter { ms.contains($0) }
+        var rest = l.filter { !ms.contains($0) }
+        guard let t = rest.firstIndex(of: target) else { return }
+        rest.insert(contentsOf: block, at: oldTarget > firstMoving ? t + 1 : t)
+        withAnimation(.snappy(duration: 0.25)) { live = rest }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func dropExited(info: DropInfo) { onExit() }
+    func performDrop(info: DropInfo) -> Bool { perform(); return true }
+}
+
+private struct ContainerDrop: DropDelegate {
+    let onEnter: () -> Void
+    let onExit: () -> Void
+    let perform: () -> Void
+    func dropEntered(info: DropInfo) { onEnter() }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func dropExited(info: DropInfo) { onExit() }
+    func performDrop(info: DropInfo) -> Bool { perform(); return true }
+}
+
+private struct ZoneDrop: DropDelegate {
+    let onEnter: () -> Void
+    let perform: () -> Void
+    func dropEntered(info: DropInfo) { onEnter() }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool { perform(); return true }
 }

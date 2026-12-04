@@ -529,7 +529,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     nonisolated static func query(source: Source, prefs: ViewPrefs, searchIDs: Set<String>?,
                                   albumedIDs: Set<String>?, animatedIDs: Set<String>,
-                                  sizes: [String: Int64]) -> AssetList {
+                                  sizes: [String: Int64], customOrder: [String]? = nil) -> AssetList {
         let f = prefs.filter
         let sort = prefs.sort
         let opts = PHFetchOptions()
@@ -612,6 +612,20 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         default: break
         }
 
+        // 사용자 설정 순서 (앨범은 앨범 자체 순서를 이미 따름). 순서에 없는 새 항목은 맨 위 '새 항목' 묶음으로
+        if sort == .custom, let customOrder {
+            let rank = Dictionary(customOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+            let fresh = out.filter { rank[$0.localIdentifier] == nil }
+            let ordered = out.filter { rank[$0.localIdentifier] != nil }
+                .sorted { rank[$0.localIdentifier]! < rank[$1.localIdentifier]! }
+            var list = AssetList(fresh + ordered)
+            if !fresh.isEmpty {
+                list.sections = [GridSection(id: "new", title: "새 항목 \(fresh.count)개", start: 0, count: fresh.count),
+                                 GridSection(id: "ordered", title: "", start: fresh.count, count: ordered.count)]
+            }
+            return list
+        }
+
         var list = AssetList(out)
         if sort.hasDateSections { list.sections = dateSections(out) }
         return list
@@ -650,6 +664,98 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
         close(assets.count)
         return out
+    }
+
+    // MARK: 사용자 설정 순서
+
+    enum MovePosition: Sendable { case front, end, before(String) }
+
+    private var orderCache: [String: [String]] = [:]
+
+    nonisolated private static func orderURL(_ key: String) -> URL {
+        let safe = key.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("order-\(safe).json")
+    }
+
+    func customOrder(_ key: String) -> [String]? {
+        if let c = orderCache[key] { return c }
+        guard let d = try? Data(contentsOf: Self.orderURL(key)),
+              let ids = try? JSONDecoder().decode([String].self, from: d) else { return nil }
+        orderCache[key] = ids
+        return ids
+    }
+
+    func setCustomOrder(_ key: String, _ ids: [String]) {
+        orderCache[key] = ids
+        let url = Self.orderURL(key)
+        Task.detached(priority: .utility) {
+            if let d = try? JSONEncoder().encode(ids) { try? d.write(to: url, options: .atomic) }
+        }
+        version += 1
+    }
+
+    /// 순서 목록 안에서 옮기기
+    nonisolated static func moved(_ order: [String], moving: [String], to pos: MovePosition) -> [String] {
+        let m = Set(moving)
+        let block = order.filter { m.contains($0) } + moving.filter { !order.contains($0) }
+        var rest = order.filter { !m.contains($0) }
+        let k: Int
+        switch pos {
+        case .front: k = 0
+        case .end: k = rest.count
+        case .before(let a): k = rest.firstIndex(of: a) ?? rest.count
+        }
+        rest.insert(contentsOf: block, at: k)
+        return rest
+    }
+
+    /// 앨범 안 순서 바꾸기 (사진 앱 앨범 순서에도 반영)
+    func moveInAlbum(_ albumID: String, moving: [String], to pos: MovePosition) async {
+        guard let album = Self.album(albumID) else { return }
+        let full = PHAsset.fetchAssets(in: album, options: nil)
+        var ids: [String] = []
+        full.enumerateObjects { a, _, _ in ids.append(a.localIdentifier) }
+        let m = Set(moving)
+        let idx = IndexSet(ids.indices.filter { m.contains(ids[$0]) })
+        guard !idx.isEmpty else { return }
+        let rest = ids.filter { !m.contains($0) }
+        let k: Int
+        switch pos {
+        case .front: k = 0
+        case .end: k = rest.count
+        case .before(let a): k = rest.firstIndex(of: a) ?? rest.count
+        }
+        try? await PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest(for: album, assets: full)?.moveAssets(at: idx, to: k)
+        }
+    }
+
+    /// 새 항목을 사용자 순서 안에 넣기
+    func placeNew(_ key: String, newIDs: [String], how: Int) async {
+        var order = customOrder(key) ?? []
+        switch how {
+        case 0: order = newIDs + order
+        case 1: order = order + newIDs
+        default:
+            // 날짜 자리에: 자기보다 오래된 항목 바로 앞에
+            let snapshot = order
+            order = await Task.detached(priority: .userInitiated) { () -> [String] in
+                var dates: [String: Date] = [:]
+                PHAsset.fetchAssets(withLocalIdentifiers: snapshot + newIDs, options: nil).enumerateObjects { a, _, _ in
+                    dates[a.localIdentifier] = a.creationDate ?? .distantPast
+                }
+                var result = snapshot
+                for id in newIDs.sorted(by: { (dates[$0] ?? .distantPast) > (dates[$1] ?? .distantPast) }) {
+                    let d = dates[id] ?? .distantPast
+                    let i = result.firstIndex { (dates[$0] ?? .distantPast) < d } ?? result.count
+                    result.insert(id, at: i)
+                }
+                return result
+            }.value
+        }
+        setCustomOrder(key, order)
     }
 
     // MARK: 용량 (용량 정렬을 처음 고를 때 한 번 읽어 저장)
