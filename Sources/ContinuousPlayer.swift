@@ -242,8 +242,14 @@ private struct VideoRunView: View {
     }
 
     private func build() async {
-        guard var run = await RunBuilder.build(assets, repeatToFill: loop, useVideoComposition: nil) else {
+        let avs = await RunBuilder.loadAVAssets(assets)
+        guard var run = await RunBuilder.build(avAssets: avs, repeatToFill: loop, useVideoComposition: nil) else {
             onFinish(); return
+        }
+        // 비율·방향이 다른 영상이 섞이면 하나로 합치지 않고 하나씩 대기열로 (각자 원래 비율로 재생)
+        if run.videoComposition != nil {
+            startQueue(avs, durations: run.durations)
+            return
         }
         var item = makeItem(run)
         // 합성 규칙 때문에 재생이 실패하면 규칙 없이 다시 시도
@@ -289,6 +295,30 @@ private struct VideoRunView: View {
             await p.seek(to: CMTime(seconds: bounds[startItem], preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
         if !paused { p.play() }
+    }
+
+    @State private var queue: ClipQueue?
+
+    private func startQueue(_ avs: [AVAsset], durations: [Double]) {
+        let q = ClipQueue(assets: avs, durations: durations, loop: loop, onFinish: onFinish)
+        q.player.isMuted = muted
+        q.player.automaticallyWaitsToMinimizeStalling = false
+        q.player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) { t in
+            MainActor.assumeIsolated {
+                let i = q.currentIndex
+                onProgress(i, t.seconds, durations[i])
+            }
+        }
+        handle.seekItem = { i in q.start(at: i) }
+        handle.scrub = { t in
+            let i = q.currentIndex
+            q.player.seek(to: CMTime(seconds: min(t, durations[i] - 0.05), preferredTimescale: 600),
+                          toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        q.start(at: max(0, min(startItem, avs.count - 1)))
+        queue = q
+        player = q.player
+        if !paused { q.player.play() }
     }
 
     private func makeItem(_ run: RunBuilder.Run) -> AVPlayerItem {
@@ -411,7 +441,76 @@ struct AnimSurface: UIViewRepresentable {
     }
 }
 
+/// 비율이 다른 영상을 하나씩 이어 재생하는 대기열. 다음 영상을 항상 미리 준비해 둔다.
+@MainActor
+final class ClipQueue {
+    let player = AVQueuePlayer()
+    private let assets: [AVAsset]
+    private let durations: [Double]
+    private let loop: Bool
+    private let onFinish: () -> Void
+    private var index: [ObjectIdentifier: Int] = [:]
+    private var nextClip = 0
+    private var observer: Any?
+
+    init(assets: [AVAsset], durations: [Double], loop: Bool, onFinish: @escaping () -> Void) {
+        self.assets = assets
+        self.durations = durations
+        self.loop = loop
+        self.onFinish = onFinish
+        observer = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
+                                                          object: nil, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated {
+                guard let self, let item = n.object as? AVPlayerItem,
+                      let i = self.index[ObjectIdentifier(item)] else { return }
+                self.index[ObjectIdentifier(item)] = nil
+                if !self.loop && i == self.assets.count - 1 { self.onFinish(); return }
+                self.enqueue()
+            }
+        }
+    }
+
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+
+    var currentIndex: Int {
+        player.currentItem.flatMap { index[ObjectIdentifier($0)] } ?? 0
+    }
+
+    func start(at i: Int) {
+        player.removeAllItems()
+        index = [:]
+        nextClip = i
+        enqueue()
+        enqueue()
+    }
+
+    private func enqueue() {
+        if nextClip >= assets.count {
+            guard loop else { return }
+            nextClip = 0
+        }
+        let item = AVPlayerItem(asset: assets[nextClip])
+        index[ObjectIdentifier(item)] = nextClip
+        player.insert(item, after: nil)
+        nextClip += 1
+    }
+}
+
 extension RunBuilder {
+    static func loadAVAssets(_ assets: [PHAsset]) async -> [AVAsset] {
+        var avs: [AVAsset] = []
+        for a in assets {
+            let options = PHVideoRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.deliveryMode = .highQualityFormat
+            let av: AVAsset? = await withCheckedContinuation { cont in
+                PHImageManager.default().requestAVAsset(forVideo: a, options: options) { x, _, _ in cont.resume(returning: x) }
+            }
+            if let av { avs.append(av) }
+        }
+        return avs
+    }
+
     static func build(_ assets: [PHAsset], repeatToFill: Bool, useVideoComposition: Bool?) async -> Run? {
         var avs: [AVAsset] = []
         for a in assets {

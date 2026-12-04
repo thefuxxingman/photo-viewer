@@ -47,7 +47,30 @@ final class ViewerController {
 @Observable
 final class SelectionModel {
     var selecting = false
-    var ids = Set<String>()
+    /// 선택된 항목. 바뀔 때 선택 순서(order)도 맞춘다
+    var ids = Set<String>() { didSet { syncOrder() } }
+    /// 선택한 순서 (번호 표시·연속 재생 순서)
+    private(set) var order: [String] = []
+    private(set) var rank: [String: Int] = [:]
+    @ObservationIgnored private var pendingOrder: [String] = []
+
+    /// 여러 개를 한 번에 바꿀 때, 새로 추가되는 것들의 순서를 알려준다
+    func set(_ newIDs: Set<String>, addingInOrder: [String]) {
+        pendingOrder = addingInOrder
+        ids = newIDs
+        pendingOrder = []
+    }
+
+    private func syncOrder() {
+        var kept = order.filter { ids.contains($0) }
+        var seen = Set(kept)
+        for id in pendingOrder where ids.contains(id) && !seen.contains(id) {
+            kept.append(id); seen.insert(id)
+        }
+        for id in ids where !seen.contains(id) { kept.append(id) }
+        order = kept
+        rank = Dictionary(uniqueKeysWithValues: kept.enumerated().map { ($1, $0 + 1) })
+    }
 }
 
 @MainActor

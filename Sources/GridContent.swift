@@ -201,7 +201,7 @@ struct GridContent: View {
                     if sel.ids.count == assets.count {
                         sel.ids.removeAll()
                     } else {
-                        sel.ids = Set((0..<assets.count).map { assets[$0].localIdentifier })
+                        sel.set(Set(assets.ids), addingInOrder: assets.ids)
                     }
                 }
                 Spacer()
@@ -255,10 +255,10 @@ struct GridContent: View {
         Task { await library.setFavorite(ids: ids, value); endSelection() }
     }
 
-    /// 선택한 것 중 동영상·움짤만, 그리드 순서대로
+    /// 선택한 것 중 동영상·움짤만, 선택한 순서대로
     private var playableSelection: [PHAsset] {
         guard !sel.ids.isEmpty else { return [] }
-        return sel.ids.compactMap { assets.indexOf[$0] }.sorted().compactMap { i -> PHAsset? in
+        return sel.order.compactMap { assets.indexOf[$0] }.compactMap { i -> PHAsset? in
             let a = assets[i]
             return a.mediaType == .video || library.isAnimated(a) ? a : nil
         }
@@ -331,11 +331,11 @@ struct GridContent: View {
     private func dragChanged(_ p: CGPoint) {
         guard let d = drag, d.active, let cur = index(at: p) else { return }
         var s = d.base
-        for i in min(d.start, cur)...max(d.start, cur) {
-            let id = assets.ids[i]
-            if d.adding { s.insert(id) } else { s.remove(id) }
-        }
-        if s != sel.ids { sel.ids = s }
+        // 끄는 방향대로 번호가 붙도록 시작점에서 현재 위치 쪽으로
+        let range = d.start <= cur ? Array(d.start...cur) : Array((cur...d.start).reversed())
+        let path = range.map { assets.ids[$0] }
+        for id in path { if d.adding { s.insert(id) } else { s.remove(id) } }
+        if s != sel.ids { sel.set(s, addingInOrder: path) }
     }
 
     private func reload() async {
@@ -385,6 +385,10 @@ struct Thumbnail: View {
         guard inGrid, let selection, selection.selecting else { return nil }
         return selection.ids.contains(asset.localIdentifier)
     }
+    private var selectionNumber: Int? {
+        guard selected == true else { return nil }
+        return selection?.rank[asset.localIdentifier]
+    }
     @State private var image: UIImage?
     @State private var requestID: PHImageRequestID?
 
@@ -416,12 +420,24 @@ struct Thumbnail: View {
             }
             .overlay(alignment: .topTrailing) {
                 if let selected {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, selected ? Color.accentColor : .clear)
-                        .shadow(radius: 2)
-                        .padding(5)
+                    if selected, let n = selectionNumber {
+                        Text("\(n)")
+                            .font(.system(size: n >= 100 ? 10 : 13, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .frame(minWidth: 24, minHeight: 24)
+                            .padding(.horizontal, n >= 10 ? 3 : 0)
+                            .background(Color.accentColor, in: Capsule())
+                            .overlay(Capsule().stroke(.white, lineWidth: 1.5))
+                            .shadow(radius: 2)
+                            .padding(5)
+                    } else {
+                        Image(systemName: "circle")
+                            .font(.title3)
+                            .foregroundStyle(.white)
+                            .shadow(radius: 2)
+                            .padding(5)
+                    }
                 }
             }
             .opacity(inGrid && viewer.hiddenID == asset.localIdentifier ? 0 : 1)
