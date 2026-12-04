@@ -23,7 +23,6 @@ struct AnimDiag: Equatable {
     var capacity = 0
     var jumps = 0
     var lastJumpFrame = -1
-    var freshSource = false
 }
 
 /// 움짤 재생기.
@@ -34,7 +33,6 @@ struct AnimDiag: Equatable {
 final class AnimatedImagePlayer {
     private let source: CGImageSource
     private let data: Data
-    private let freshSourceEachLoop = UserDefaults.standard.bool(forKey: "animFreshSource")
     private var diag = AnimDiag()
     private var lastTS: CFTimeInterval = 0
     private let count: Int
@@ -112,7 +110,6 @@ final class AnimatedImagePlayer {
         let bytes = max(1, w * h * 4)
         capacity = min(90, max(6, 50_000_000 / bytes))
         diag.capacity = capacity
-        diag.freshSource = freshSourceEachLoop
     }
 
     deinit {
@@ -205,7 +202,10 @@ final class AnimatedImagePlayer {
 
     private func decodeLoop(_ gen: Int) {
         let opts = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        var src = source
+        // 아이폰에서는 같은 디코더로 처음 프레임을 다시 요청하면 디코더가 초기화되면서
+        // 이미 화면에 넘긴 프레임까지 붙잡아 화면 처리가 0.9초가량 멈춘다 (실측).
+        // 그래서 바퀴가 바뀌거나 건너뛸 때마다 디코더를 새로 만든다.
+        var src = CGImageSourceCreateWithData(data as CFData, nil) ?? source
         while true {
             cond.lock()
             while !stopped && gen == generation && buffer.count >= capacity { cond.wait() }
@@ -213,8 +213,7 @@ final class AnimatedImagePlayer {
             let s = nextSeq
             nextSeq += 1
             cond.unlock()
-            // 실험 옵션: 바퀴가 바뀔 때 디코더를 새로 만든다 (처음으로 되돌아가는 비용 회피)
-            if freshSourceEachLoop && s > 0 && s % count == 0,
+            if s > 0 && s % count == 0,
                let fresh = CGImageSourceCreateWithData(data as CFData, nil) {
                 src = fresh
             }

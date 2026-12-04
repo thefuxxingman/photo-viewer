@@ -40,7 +40,6 @@ struct ViewerHost: View {
     @State private var favoriteOverrides: [String: Bool] = [:]
     @State private var sizes: [String: Int64] = [:]
     @AppStorage("showFPS") private var showFPS = false
-    @AppStorage("animFreshSource") private var animFreshSource = false
 
     init(session: ViewerSession) {
         self.session = session
@@ -214,7 +213,6 @@ struct ViewerHost: View {
                 Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
                 Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
                 Toggle(isOn: $showFPS) { Label("FPS 표시", systemImage: "speedometer") }
-                Toggle(isOn: $animFreshSource) { Label("실험: 바퀴마다 디코더 새로", systemImage: "arrow.clockwise") }
             } label: {
                 Image(systemName: "ellipsis")
             }
@@ -599,7 +597,6 @@ struct FPSBadge: View {
                     Text(String(format: "디코딩 최대 %.0fms (%d바퀴 #%d)", d.maxDecodeMs, d.maxDecodeLoop, d.maxDecodeFrame))
                     Text(String(format: "화면 멈춤 최대 %.0fms", d.maxGapMs))
                     Text("버퍼 최소 \(max(d.minBuffer, 0))/\(d.capacity) · 점프 \(d.jumps)" + (d.jumps > 0 ? " (#\(d.lastJumpFrame))" : ""))
-                    if d.freshSource { Text("실험 모드 켜짐").foregroundStyle(.orange) }
                 }
                 .foregroundStyle(.secondary)
             }
