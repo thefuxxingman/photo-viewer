@@ -37,6 +37,7 @@ struct GridContent: View {
     @State private var picker: PickerMode?
     @State private var width: CGFloat = 390
     @State private var drag: DragSelect?
+    @State private var pendingReload = false
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
@@ -78,6 +79,9 @@ struct GridContent: View {
         .onChange(of: sel.selecting) { _, v in viewer.selectionActive = v }
         .onDisappear { if sel.selecting { viewer.selectionActive = false } }
         .task(id: ReloadKey(version: library.version, filter: filter, query: query)) { await reload() }
+        .onChange(of: viewer.session == nil) { _, closed in
+            if closed && pendingReload { pendingReload = false; Task { await reload() } }
+        }
         .sheet(item: $picker) { mode in
             AlbumPicker(title: mode == .move ? "이동할 앨범" : "추가할 앨범",
                         excluding: currentAlbumID) { album in
@@ -228,6 +232,8 @@ struct GridContent: View {
     }
 
     private func reload() async {
+        // 보기 화면이 열려 있으면 뒤의 그리드는 다시 계산하지 않고 닫힐 때 한 번에 반영 (재생 끊김 방지)
+        if viewer.session != nil && loaded { pendingReload = true; return }
         let q = query.trimmingCharacters(in: .whitespaces)
         if searchMode && q.isEmpty { assets = .empty; loaded = true; return }
         if !q.isEmpty {
@@ -263,7 +269,6 @@ private struct SearchModifier: ViewModifier {
 struct Thumbnail: View {
     let asset: PHAsset
     var inGrid = false
-    @EnvironmentObject private var library: PhotoLibrary
     @Environment(ViewerController.self) private var viewer
     @Environment(SelectionModel.self) private var selection: SelectionModel?
 
@@ -306,7 +311,7 @@ struct Thumbnail: View {
             }
             .onAppear(perform: load)
             .onDisappear {
-                if let requestID { library.imageManager.cancelImageRequest(requestID) }
+                if let requestID { PhotoLibrary.sharedImageManager.cancelImageRequest(requestID) }
                 if inGrid { viewer.frames[asset.localIdentifier] = nil }
             }
     }
@@ -347,7 +352,7 @@ struct Thumbnail: View {
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = true
-        requestID = library.imageManager.requestImage(
+        requestID = PhotoLibrary.sharedImageManager.requestImage(
             for: asset,
             targetSize: CGSize(width: 300, height: 300),
             contentMode: .aspectFill,

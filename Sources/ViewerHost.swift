@@ -23,7 +23,7 @@ struct ViewerHost: View {
     @State private var shareItem: ShareItem?
     @State private var preparingShare = false
     @State private var showAlbumPicker = false
-    @EnvironmentObject private var library: PhotoLibrary
+    private var library: PhotoLibrary { PhotoLibrary.shared! }
     @Environment(ViewerController.self) private var viewer
     @State private var position: Int?
     @State private var phase: Phase = .opening
@@ -128,16 +128,8 @@ struct ViewerHost: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if showFPS, phase == .open, let st = hub.animStats, st.id == current?.localIdentifier {
-                    let warn = st.fps < st.target * 0.9 || st.dropped > 0
-                    Text(String(format: "%.0f fps · 건너뜀 %d", st.fps, st.dropped))
-                        .font(.caption2.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(warn ? Color.yellow : Color.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .glassEffect(.regular, in: .capsule)
-                        .padding(.trailing, 14)
-                        .padding(.top, chromeVisible ? 4 : 0)
+                if showFPS, phase == .open, let id = current?.localIdentifier {
+                    FPSBadge(id: id).padding(.top, chromeVisible ? 4 : 0)
                 }
             }
             .toolbar { toolbar }
@@ -241,7 +233,7 @@ struct ViewerHost: View {
             }
             if let a = current {
                 VStack(spacing: 0) {
-                    Text(metaLine1(a)).font(.caption2.weight(.semibold))
+                    MetaLine1(asset: a)
                     Text(sizes[a.localIdentifier].map { $0.formatted(.byteCount(style: .file)) } ?? " ")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
@@ -256,14 +248,6 @@ struct ViewerHost: View {
         ToolbarItem(placement: .bottomBar) {
             Button { deleteCurrent() } label: { Image(systemName: "trash") }
         }
-    }
-
-    private func metaLine1(_ a: PHAsset) -> String {
-        let label = PhotoLibrary.typeLabel(a)
-        if let st = hub.animStats, st.id == a.localIdentifier {
-            return "\(label) \(Int(st.target.rounded()))fps"
-        }
-        return label
     }
 
     private func loadSize() {
@@ -455,7 +439,7 @@ struct PhotoPage: View {
     let isCurrent: Bool
     let onTap: () -> Void
     let onZoom: (Bool) -> Void
-    @EnvironmentObject private var library: PhotoLibrary
+    private var library: PhotoLibrary { PhotoLibrary.shared! }
     @Environment(ViewerController.self) private var viewer
     @Environment(PlaybackHub.self) private var hub
     @State private var image: UIImage?
@@ -573,7 +557,7 @@ struct FilmStrip: View {
 
 struct StripThumb: View {
     let asset: PHAsset
-    @EnvironmentObject private var library: PhotoLibrary
+    private var library: PhotoLibrary { PhotoLibrary.shared! }
     @State private var image: UIImage?
 
     var body: some View {
@@ -588,10 +572,40 @@ struct StripThumb: View {
                 o.deliveryMode = .opportunistic
                 o.resizeMode = .fast
                 o.isNetworkAccessAllowed = true
-                library.imageManager.requestImage(for: asset, targetSize: CGSize(width: 120, height: 120),
+                PhotoLibrary.sharedImageManager.requestImage(for: asset, targetSize: CGSize(width: 120, height: 120),
                                                   contentMode: .aspectFill, options: o) { img, _ in
                     if let img { image = img }
                 }
             }
+    }
+}
+
+/// FPS 수치가 0.5초마다 바뀌어도 보기 화면 전체가 아니라 이 작은 표시만 다시 그려지도록 분리
+struct FPSBadge: View {
+    let id: String
+    @Environment(PlaybackHub.self) private var hub
+
+    var body: some View {
+        if let st = hub.animStats, st.id == id {
+            let warn = st.fps < st.target * 0.9 || st.dropped > 0
+            Text(String(format: "%.0f fps · 건너뜀 %d", st.fps, st.dropped))
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .foregroundStyle(warn ? Color.yellow : Color.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.trailing, 14)
+        }
+    }
+}
+
+struct MetaLine1: View {
+    let asset: PHAsset
+    @Environment(PlaybackHub.self) private var hub
+
+    var body: some View {
+        let label = PhotoLibrary.typeLabel(asset)
+        let fps = hub.animStats.flatMap { $0.id == asset.localIdentifier ? Int($0.target.rounded()) : nil }
+        Text(fps.map { "\(label) \($0)fps" } ?? label).font(.caption2.weight(.semibold))
     }
 }

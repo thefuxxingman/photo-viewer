@@ -92,7 +92,10 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private(set) var albumedIDs: Set<String> = []
     var captions: [String: String] { store.captions }
 
-    let imageManager = PHCachingImageManager()
+    /// 화면들이 보관함 변경 알림을 구독하지 않고도 쓸 수 있게 (불필요한 화면 재계산 방지)
+    static private(set) weak var shared: PhotoLibrary?
+    static let sharedImageManager = PHCachingImageManager()
+    var imageManager: PHCachingImageManager { Self.sharedImageManager }
     private var store = AnalysisStore()
     private var smartAnimated: Set<String> = []
     private var started = false
@@ -107,6 +110,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     func start() {
         guard !started else { return }
         started = true
+        Self.shared = self
         store = Self.loadStore()
         albums = Self.fetchAlbums()
         rebuildAnimated()
