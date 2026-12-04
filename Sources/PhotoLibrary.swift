@@ -8,11 +8,10 @@ enum Source: Hashable, Sendable {
     case rated(Int)   // 0: 별점 있는 전체, 1~5: 해당 별점
 }
 
-enum MediaFilter: String, CaseIterable, Hashable, Sendable {
-    case all, photo, video, screenshot, animated
+enum MediaFilter: String, CaseIterable, Hashable, Sendable, Codable {
+    case photo, video, screenshot, animated
     var title: String {
         switch self {
-        case .all: "전체"
         case .photo: "사진"
         case .video: "동영상"
         case .screenshot: "스크린샷"
@@ -21,18 +20,72 @@ enum MediaFilter: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-struct GridFilter: Hashable, Sendable {
-    var media: MediaFilter = .all
-    var unalbumed = false
-    var rating = -1          // -1: 전체, 0: 별점 있음, 1~5: 해당 별점
-    var isActive: Bool { media != .all || unalbumed || rating != -1 }
-    var summary: String {
-        var parts: [String] = []
-        if media != .all { parts.append(media.title) }
-        if rating == 0 { parts.append("별점 있음") } else if rating > 0 { parts.append("★\(rating)") }
-        if unalbumed { parts.append("앨범 미포함") }
-        return parts.joined(separator: " · ")
+/// 확장자 필터 항목 (썸네일 표시와 같은 색)
+enum ExtFilter {
+    static let all = ["GIF", "WEBP", "MOV", "MP4", "HEIC", "JPG", "PNG", "기타"]
+    static let known: Set<String> = ["GIF", "WEBP", "MOV", "MP4", "HEIC", "JPG", "PNG"]
+}
+
+enum SortMode: String, CaseIterable, Hashable, Sendable, Codable {
+    case newest, oldest, sizeDesc, sizeAsc, rating, similar, custom
+    var title: String {
+        switch self {
+        case .newest: "최신순"
+        case .oldest: "오래된순"
+        case .sizeDesc: "용량 큰 순"
+        case .sizeAsc: "용량 작은 순"
+        case .rating: "별점 높은 순"
+        case .similar: "비슷한 것끼리"
+        case .custom: "사용자 설정"
+        }
     }
+    var hasDateSections: Bool { self == .newest || self == .oldest }
+}
+
+/// 필터: 같은 종류 안에서는 "또는", 종류끼리는 "그리고"
+struct GridFilter: Hashable, Sendable, Codable {
+    var media: Set<MediaFilter> = []
+    var exts: Set<String> = []
+    var ratings: Set<Int> = []          // 0 = 별점 없음
+    var favoritesOnly = false
+    var unalbumed = false
+
+    var isActive: Bool { !media.isEmpty || !exts.isEmpty || !ratings.isEmpty || favoritesOnly || unalbumed }
+
+    /// 제목 아래 칩: (표시, 끄기)
+    var chips: [(title: String, remove: (inout GridFilter) -> Void)] {
+        var out: [(String, (inout GridFilter) -> Void)] = []
+        for m in MediaFilter.allCases where media.contains(m) { out.append((m.title, { $0.media.remove(m) })) }
+        for e in ExtFilter.all where exts.contains(e) { out.append((e, { $0.exts.remove(e) })) }
+        for r in [5, 4, 3, 2, 1, 0] where ratings.contains(r) {
+            out.append((r == 0 ? "별점 없음" : "★\(r)", { $0.ratings.remove(r) }))
+        }
+        if favoritesOnly { out.append(("즐겨찾기만", { $0.favoritesOnly = false })) }
+        if unalbumed { out.append(("앨범 미포함", { $0.unalbumed = false })) }
+        return out
+    }
+}
+
+/// 탭·앨범마다 따로 기억하는 필터와 정렬
+struct ViewPrefs: Hashable, Sendable, Codable {
+    var filter = GridFilter()
+    var sort: SortMode = .newest
+
+    static func load(_ key: String) -> ViewPrefs {
+        guard let d = UserDefaults.standard.data(forKey: "prefs." + key),
+              let p = try? JSONDecoder().decode(ViewPrefs.self, from: d) else { return ViewPrefs() }
+        return p
+    }
+    func save(_ key: String) {
+        if let d = try? JSONEncoder().encode(self) { UserDefaults.standard.set(d, forKey: "prefs." + key) }
+    }
+}
+
+struct GridSection: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let start: Int
+    let count: Int
 }
 
 /// 목록 스냅샷. 그리드는 위치(번호)가 아니라 항목 ID로 그려서, 목록이 바뀌어도 누른 썸네일과 열리는 항목이 어긋나지 않는다.
@@ -55,6 +108,7 @@ struct AssetList: @unchecked Sendable {
         indexOf = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
     }
     static let empty = AssetList([PHAsset]())
+    var sections: [GridSection] = []
     var count: Int { fetch?.count ?? array.count }
     subscript(i: Int) -> PHAsset { fetch?.object(at: i) ?? array[i] }
 }
@@ -75,6 +129,7 @@ struct AnalysisStore: Codable {
     var webpAnimated: [String: Bool] = [:]
     var captions: [String: String] = [:]
     var search: [String: String] = [:]
+    var sizes: [String: Int64]? = nil
 }
 
 private struct ChangeSummary: @unchecked Sendable {
@@ -189,6 +244,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 store.webp.remove(id)
             }
             for id in sum.deleted { store.webpAnimated[id] = nil }
+            if store.sizes != nil { for id in touched { store.sizes?[id] = nil } }
             store.captions.merge(sum.index.captions) { $1 }
             store.search.merge(sum.index.search) { $1 }
             store.webp.formUnion(sum.index.webp)
@@ -419,9 +475,12 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     /// 썸네일·정보에 표시할 확장자 (사진 목록 정보에서 바로 읽음)
-    static func typeLabel(_ asset: PHAsset) -> String {
+    nonisolated static func typeLabel(_ asset: PHAsset) -> String {
         let id = asset.localIdentifier
-        if let c = labelCache[id] { return c }
+        labelLock.lock()
+        let cached = labelCache[id]
+        labelLock.unlock()
+        if let cached { return cached }
         let sel = NSSelectorFromString("uniformTypeIdentifier")
         let uti = asset.responds(to: sel) ? asset.value(forKey: "uniformTypeIdentifier") as? String : nil
         let label: String
@@ -437,10 +496,13 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             label = uti.flatMap { UTType($0)?.preferredFilenameExtension?.uppercased() }
                 ?? (asset.mediaType == .video ? "VIDEO" : "IMG")
         }
+        labelLock.lock()
         labelCache[id] = label
+        labelLock.unlock()
         return label
     }
-    private static var labelCache: [String: String] = [:]
+    nonisolated(unsafe) private static var labelCache: [String: String] = [:]
+    nonisolated private static let labelLock = NSLock()
 
     nonisolated static func fileSize(_ asset: PHAsset) -> Int64? {
         guard let r = originalResource(asset) else { return nil }
@@ -465,13 +527,16 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return b[20] & 0x02 != 0
     }
 
-    nonisolated static func query(source: Source, filter: GridFilter, searchIDs: Set<String>?,
+    nonisolated static func query(source: Source, prefs: ViewPrefs, searchIDs: Set<String>?,
                                   albumedIDs: Set<String>?, animatedIDs: Set<String>,
-                                  excluded: Set<String> = []) -> AssetList {
+                                  sizes: [String: Int64]) -> AssetList {
+        let f = prefs.filter
+        let sort = prefs.sort
         let opts = PHFetchOptions()
-        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: sort == .oldest)]
         let image = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
         let video = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+        let screenshot = NSPredicate(format: "(mediaSubtypes & %d) != 0", PHAssetMediaSubtype.photoScreenshot.rawValue)
         var preds: [NSPredicate] = []
         switch source {
         case .favorites: preds.append(NSPredicate(format: "favorite == YES"))
@@ -479,12 +544,15 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         case .animated: preds.append(image)
         default: break
         }
-        switch filter.media {
-        case .photo: preds.append(image)
-        case .video: preds.append(video)
-        case .screenshot:
-            preds.append(NSPredicate(format: "(mediaSubtypes & %d) != 0", PHAssetMediaSubtype.photoScreenshot.rawValue))
-        default: break
+        if f.favoritesOnly { preds.append(NSPredicate(format: "favorite == YES")) }
+        // 미디어 유형: '움직이는 항목'이 없으면 조건식으로, 있으면 아래에서 직접 확인
+        let mediaInMemory = f.media.contains(.animated)
+        if !f.media.isEmpty && !mediaInMemory {
+            var ors: [NSPredicate] = []
+            if f.media.contains(.photo) { ors.append(image) }
+            if f.media.contains(.video) { ors.append(video) }
+            if f.media.contains(.screenshot) { ors.append(screenshot) }
+            preds.append(NSCompoundPredicate(orPredicateWithSubpredicates: ors))
         }
         if !preds.isEmpty { opts.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: preds) }
 
@@ -493,31 +561,137 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         case .album(let id):
             guard let c = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
             else { return .empty }
+            if sort == .custom { opts.sortDescriptors = nil }   // 앨범 자체 순서
             result = PHAsset.fetchAssets(in: c, options: opts)
         default:
             result = PHAsset.fetchAssets(with: opts)
         }
 
-        let needAnimated = filter.media == .animated || source == .animated
-        var ratingRule = filter.rating
-        if case .rated(let r) = source { ratingRule = r }
-        if !needAnimated && albumedIDs == nil && searchIDs == nil && ratingRule < 0 && excluded.isEmpty {
-            return AssetList(result)
-        }
+        var ratingSet = f.ratings
+        if case .rated(let r) = source { ratingSet = r == 0 ? [1, 2, 3, 4, 5] : [r] }
+        let needAnimatedOnly = source == .animated
         var out: [PHAsset] = []
+        out.reserveCapacity(result.count)
         result.enumerateObjects { a, _, _ in
             let id = a.localIdentifier
-            if excluded.contains(id) { return }
-            if ratingRule >= 0 {
-                let r = a.rating.rawValue
-                if ratingRule == 0 ? r == 0 : r != ratingRule { return }
+            if needAnimatedOnly && !animatedIDs.contains(id) { return }
+            if mediaInMemory {
+                var ok = false
+                if f.media.contains(.animated) && animatedIDs.contains(id) { ok = true }
+                if !ok && f.media.contains(.photo) && a.mediaType == .image { ok = true }
+                if !ok && f.media.contains(.video) && a.mediaType == .video { ok = true }
+                if !ok && f.media.contains(.screenshot) && a.mediaSubtypes.contains(.photoScreenshot) { ok = true }
+                if !ok { return }
             }
-            if needAnimated && !animatedIDs.contains(id) { return }
+            if !f.exts.isEmpty {
+                let label = typeLabel(a)
+                let key = ExtFilter.known.contains(label) ? label : "기타"
+                if !f.exts.contains(key) { return }
+            }
+            if !ratingSet.isEmpty && !ratingSet.contains(a.rating.rawValue) { return }
             if let albumedIDs, albumedIDs.contains(id) { return }
             if let searchIDs, !searchIDs.contains(id) { return }
             out.append(a)
         }
-        return AssetList(out)
+
+        switch sort {
+        case .sizeDesc, .sizeAsc:
+            // 크기를 아직 모르는 항목은 뒤로
+            let desc = sort == .sizeDesc
+            out = out.enumerated().sorted { x, y in
+                let a = sizes[x.element.localIdentifier] ?? -1, b = sizes[y.element.localIdentifier] ?? -1
+                if (a < 0) != (b < 0) { return b < 0 }
+                if a != b { return desc ? a > b : a < b }
+                return x.offset < y.offset
+            }.map(\.element)
+        case .rating:
+            out = out.enumerated().sorted { x, y in
+                let a = x.element.rating.rawValue, b = y.element.rating.rawValue
+                return a != b ? a > b : x.offset < y.offset
+            }.map(\.element)
+        default: break
+        }
+
+        var list = AssetList(out)
+        if sort.hasDateSections { list.sections = dateSections(out) }
+        return list
+    }
+
+    /// 날짜별 구분: 오늘 / 어제 / 12월 2일 화요일 / 2025년 11월 30일
+    nonisolated static func dateSections(_ assets: [PHAsset]) -> [GridSection] {
+        let cal = Calendar.current
+        let now = Date()
+        let thisYear = cal.component(.year, from: now)
+        let fmtYear = DateFormatter(); fmtYear.locale = Locale(identifier: "ko_KR"); fmtYear.dateFormat = "yyyy년 M월 d일"
+        let fmtDay = DateFormatter(); fmtDay.locale = Locale(identifier: "ko_KR"); fmtDay.dateFormat = "M월 d일 EEEE"
+        var out: [GridSection] = []
+        var start = 0
+        var currentKey: DateComponents?
+        var currentDate: Date?
+        func close(_ end: Int) {
+            guard let k = currentKey, let d = currentDate, end > start else { return }
+            let title: String
+            if cal.isDateInToday(d) { title = "오늘" }
+            else if cal.isDateInYesterday(d) { title = "어제" }
+            else if k.year == thisYear { title = fmtDay.string(from: d) }
+            else { title = fmtYear.string(from: d) }
+            out.append(GridSection(id: "\(k.year ?? 0)-\(k.month ?? 0)-\(k.day ?? 0)-\(start)", title: title,
+                                   start: start, count: end - start))
+        }
+        for (i, a) in assets.enumerated() {
+            let d = a.creationDate ?? .distantPast
+            let k = cal.dateComponents([.year, .month, .day], from: d)
+            if k != currentKey {
+                close(i)
+                start = i
+                currentKey = k
+                currentDate = d
+            }
+        }
+        close(assets.count)
+        return out
+    }
+
+    // MARK: 용량 (용량 정렬을 처음 고를 때 한 번 읽어 저장)
+
+    @Published private(set) var sizingProgress: Double?
+    private var sizing = false
+    var sizes: [String: Int64] { store.sizes ?? [:] }
+
+    func ensureSizes() {
+        guard !sizing else { return }
+        sizing = true
+        Task {
+            let known = store.sizes ?? [:]
+            let missing = await Task.detached(priority: .utility) { () -> [String] in
+                var ids: [String] = []
+                PHAsset.fetchAssets(with: nil).enumerateObjects { a, _, _ in
+                    if known[a.localIdentifier] == nil { ids.append(a.localIdentifier) }
+                }
+                return ids
+            }.value
+            if !missing.isEmpty { sizingProgress = 0 }
+            var done = 0
+            for start in stride(from: 0, to: missing.count, by: 400) {
+                let chunk = Array(missing[start..<min(start + 400, missing.count)])
+                let found = await Task.detached(priority: .utility) { () -> [String: Int64] in
+                    var out: [String: Int64] = [:]
+                    PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: nil).enumerateObjects { a, _, _ in
+                        out[a.localIdentifier] = Self.fileSize(a) ?? 0
+                    }
+                    return out
+                }.value
+                var s = store.sizes ?? [:]
+                s.merge(found) { $1 }
+                store.sizes = s
+                done += chunk.count
+                sizingProgress = Double(done) / Double(missing.count)
+                scheduleSave()
+                bump()
+            }
+            sizingProgress = nil
+            sizing = false
+        }
     }
 
     // MARK: - Changes

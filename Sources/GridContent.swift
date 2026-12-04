@@ -15,7 +15,7 @@ enum PickerMode: String, Identifiable {
 
 private struct ReloadKey: Equatable {
     let version: Int
-    let filter: GridFilter
+    let prefs: ViewPrefs
     let query: String
 }
 
@@ -33,7 +33,9 @@ struct GridContent: View {
 
     @EnvironmentObject private var library: PhotoLibrary
     @Environment(ViewerController.self) private var viewer
-    @State private var filter = GridFilter()
+    @State private var prefs = ViewPrefs()
+    @State private var prefsLoaded = false
+    @State private var showPanel = false
     @State private var assets = AssetList.empty
     @State private var loaded = false
     @State private var query = ""
@@ -55,20 +57,41 @@ struct GridContent: View {
     private var isRated: Bool { if case .rated = source { true } else { false } }
     private var showsMediaFilter: Bool { source != .videos && source != .animated }
 
+    /// 탭·앨범마다 따로 기억하는 설정의 이름 (검색 화면은 기억 안 함)
+    private var prefsKey: String? {
+        if searchMode { return nil }
+        switch source {
+        case .all: return "all"
+        case .favorites: return "favorites"
+        case .videos: return "videos"
+        case .animated: return "animated"
+        case .album(let id): return "album:" + id
+        case .rated: return "rated"
+        }
+    }
+
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: cols), spacing: spacing) {
-                ForEach(assets.ids, id: \.self) { id in
-                    if let i = assets.indexOf[id] {
-                        let asset = assets[i]
-                        Thumbnail(asset: asset, inGrid: true)
-                            .contentShape(Rectangle())
-                            .onTapGesture { tap(id) }
-                            .contextMenu {
-                                quickActions(asset)
-                            } preview: {
-                                AssetPreview(asset: asset)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: cols),
+                      spacing: spacing, pinnedViews: [.sectionHeaders]) {
+                if assets.sections.isEmpty {
+                    cells(assets.ids[...])
+                } else {
+                    ForEach(assets.sections) { sec in
+                        Section {
+                            cells(assets.ids[sec.start..<(sec.start + sec.count)])
+                        } header: {
+                            HStack {
+                                Text(sec.title)
+                                    .font(.subheadline.weight(.bold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .glassEffect(.regular, in: .capsule)
+                                Spacer()
                             }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                        }
                     }
                 }
             }
@@ -76,6 +99,17 @@ struct GridContent: View {
                                onBegan: dragBegan, onChanged: dragChanged, onEnded: { drag = nil }))
         }
         .environment(sel)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !sel.selecting && !searchMode && (prefs.filter.isActive || prefs.sort != .newest) {
+                activeChips
+            }
+        }
+        .sheet(isPresented: $showPanel) {
+            FilterPanel(prefs: $prefs, resultCount: assets.count,
+                        showMedia: showsMediaFilter, showRating: !isRated,
+                        showUnalbumed: !isAlbum, showFavorites: source != .favorites,
+                        allowCustom: isAlbum)
+        }
         .overlay(alignment: .bottom) {
             if sel.selecting, !playableSelection.isEmpty {
                 Button { startPlaylist() } label: {
@@ -109,7 +143,18 @@ struct GridContent: View {
         .onAppear { if searchMode { searchShown = true } }
         .onChange(of: sel.selecting) { _, v in viewer.selectionActive = v }
         .onDisappear { if sel.selecting { viewer.selectionActive = false } }
-        .task(id: ReloadKey(version: library.version, filter: filter, query: query)) { await reload() }
+        .task(id: ReloadKey(version: library.version, prefs: prefs, query: query)) {
+            if !prefsLoaded {
+                if let k = prefsKey { prefs = ViewPrefs.load(k) }
+                prefsLoaded = true
+                return
+            }
+            await reload()
+        }
+        .onChange(of: prefs) { _, p in
+            if let k = prefsKey { p.save(k) }
+            if p.sort == .sizeDesc || p.sort == .sizeAsc { library.ensureSizes() }
+        }
         .onChange(of: viewer.session == nil) { _, closed in
             if closed && pendingReload { pendingReload = false; Task { await reload() } }
         }
@@ -145,9 +190,11 @@ struct GridContent: View {
     private var subtitle: String {
         if sel.selecting { return "\(sel.ids.count)개 선택됨" }
         if searchMode && query.isEmpty { return "" }
-        let f = filter.summary
-        var t = f.isEmpty ? "\(assets.count)개" : "\(assets.count)개 · \(f)"
-        if library.indexing && (source == .animated || filter.media == .animated || filter.unalbumed || searchMode) {
+        var t = "\(assets.count)개"
+        if let p = library.sizingProgress, prefs.sort == .sizeDesc || prefs.sort == .sizeAsc {
+            t += " · 용량 읽는 중 \(Int(p * 100))%"
+        } else if library.indexing && (source == .animated || prefs.filter.media.contains(.animated)
+                                         || prefs.filter.unalbumed || searchMode) {
             t += " · 분석 중…"
         }
         return t
@@ -168,29 +215,18 @@ struct GridContent: View {
             if sel.selecting {
                 Button("완료") { endSelection() }
             } else {
+                // 누르면 패널, 길게 누르면 바로 해제
                 Menu {
-                    if showsMediaFilter {
-                        Picker("미디어 유형", selection: $filter.media) {
-                            ForEach(MediaFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                    }
-                    if !isRated {
-                        Picker("별점", selection: $filter.rating) {
-                            Text("별점 전체").tag(-1)
-                            Text("별점 있음").tag(0)
-                            ForEach((1...5).reversed(), id: \.self) { Text(String(repeating: "★", count: $0)).tag($0) }
-                        }
-                    }
-                    if !isAlbum {
-                        Toggle("앨범에 포함되지 않음", isOn: $filter.unalbumed)
-                    }
-                    if filter.isActive {
-                        Button("필터 해제", role: .destructive) { filter = GridFilter() }
-                    }
+                    Button("필터 모두 해제", systemImage: "xmark.circle") { prefs.filter = GridFilter() }
+                        .disabled(!prefs.filter.isActive)
+                    Button("정렬 기본값(최신순)", systemImage: "arrow.uturn.backward") { prefs.sort = .newest }
+                        .disabled(prefs.sort == .newest)
                 } label: {
-                    Image(systemName: filter.isActive
+                    Image(systemName: prefs.filter.isActive || prefs.sort != .newest
                           ? "line.3.horizontal.decrease.circle.fill"
                           : "line.3.horizontal.decrease")
+                } primaryAction: {
+                    showPanel = true
                 }
                 Button("선택") { sel.selecting = true }
             }
@@ -234,6 +270,58 @@ struct GridContent: View {
                 }
             }
         }
+    }
+
+    private func cells(_ ids: ArraySlice<String>) -> some View {
+        ForEach(ids, id: \.self) { id in
+            if let i = assets.indexOf[id] {
+                let asset = assets[i]
+                Thumbnail(asset: asset, inGrid: true)
+                    .contentShape(Rectangle())
+                    .onTapGesture { tap(id) }
+                    .contextMenu {
+                        quickActions(asset)
+                    } preview: {
+                        AssetPreview(asset: asset)
+                    }
+            }
+        }
+    }
+
+    /// 제목 아래: 지금 걸린 정렬·필터 칩. 칩의 ✕로 하나씩 끄기
+    private var activeChips: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                if prefs.sort != .newest {
+                    Button { showPanel = true } label: {
+                        Label(prefs.sort.title, systemImage: "arrow.up.arrow.down")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                ForEach(Array(prefs.filter.chips.enumerated()), id: \.offset) { _, chip in
+                    Button {
+                        chip.remove(&prefs.filter)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(chip.title)
+                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(FilterPanel.color(for: chip.title) == nil ? Color.primary : Color.white)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(FilterPanel.color(for: chip.title).map { .regular.tint($0).interactive() }
+                                 ?? .regular.interactive(), in: .capsule)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 6)
+        }
+        .scrollIndicators(.hidden)
     }
 
     private func tap(_ id: String) {
@@ -315,11 +403,12 @@ struct GridContent: View {
         Button("삭제", systemImage: "trash", role: .destructive) { deleteItems([id]) }
     }
 
+    /// 화면 좌표의 칸 찾기 (날짜 구분이 있어도 실제 칸 위치로 판단)
     private func index(at p: CGPoint) -> Int? {
-        guard p.y >= 0, p.x >= 0 else { return nil }
-        let col = min(cols - 1, Int(p.x / pitch))
-        let i = Int(p.y / pitch) * cols + col
-        return i < assets.count ? i : nil
+        for (id, r) in viewer.frames where r.contains(p) {
+            if let i = assets.indexOf[id] { return i }
+        }
+        return nil
     }
 
     private func dragBegan(_ start: CGPoint) {
@@ -349,11 +438,12 @@ struct GridContent: View {
         }
         let searchIDs: Set<String>? = q.isEmpty ? nil : library.searchIDs(q)
         let animated = library.animatedIDs
-        let albumed: Set<String>? = filter.unalbumed && !isAlbum ? library.albumedIDs : nil
-        let src = source, f = filter
+        let albumed: Set<String>? = prefs.filter.unalbumed && !isAlbum ? library.albumedIDs : nil
+        let src = source, p = prefs
+        let sizes = (p.sort == .sizeDesc || p.sort == .sizeAsc) ? library.sizes : [:]
         let result = await Task.detached(priority: .userInitiated) {
-            PhotoLibrary.query(source: src, filter: f, searchIDs: searchIDs, albumedIDs: albumed,
-                               animatedIDs: animated)
+            PhotoLibrary.query(source: src, prefs: p, searchIDs: searchIDs, albumedIDs: albumed,
+                               animatedIDs: animated, sizes: sizes)
         }.value
         if Task.isCancelled { return }
         assets = result
@@ -603,10 +693,10 @@ struct SelectPan: UIGestureRecognizerRepresentable {
     }
 
     func handleUIGestureRecognizerAction(_ g: UIPanGestureRecognizer, context: Context) {
-        let loc = context.converter.localLocation
+        let loc = g.location(in: nil)   // 창 좌표 = SwiftUI .global
         switch g.state {
         case .began:
-            let t = g.translation(in: g.view)
+            let t = g.translation(in: nil)
             onBegan(CGPoint(x: loc.x - t.x, y: loc.y - t.y))
             onChanged(loc)
         case .changed:
