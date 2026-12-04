@@ -2,27 +2,26 @@ import Foundation
 import Photos
 import ObjectiveC
 
-var count: UInt32 = 0
-guard let classes = objc_copyClassList(&count) else { exit(1) }
-for i in 0..<Int(count) {
-    let cls: AnyClass = classes[i]
-    let name = NSStringFromClass(cls)
-    guard name.contains("ImportProperties") || name.contains("PHAssetImport") else { continue }
+guard let img = class_getImageName(PHAsset.self) else { exit(1) }
+var n: UInt32 = 0
+let names = objc_copyClassNamesForImage(img, &n)
+for i in 0..<Int(n) {
+    guard let cname = names?[i] else { continue }
+    let name = String(cString: cname)
+    guard name.lowercased().contains("import") else { continue }
     print("== \(name)")
-    var c: AnyClass? = cls
-    while let k = c, k != NSObject.self {
-        var n: UInt32 = 0
-        if let list = class_copyPropertyList(k, &n) {
-            for j in 0..<Int(n) {
-                let p = list[j]
-                let attr = property_getAttributes(p).map { String(cString: $0) } ?? ""
-                print("   \(String(cString: property_getName(p)))  [\(attr.prefix(40))]")
-            }
-            free(list)
+    guard let cls = objc_getClass(cname) as? AnyClass else { continue }
+    var pc: UInt32 = 0
+    if let list = class_copyPropertyList(cls, &pc) {
+        for j in 0..<Int(pc) {
+            let attr = property_getAttributes(list[j]).map { String(cString: $0) } ?? ""
+            print("   \(String(cString: property_getName(list[j])))  [\(attr.prefix(45))]")
         }
-        c = class_getSuperclass(k)
+        free(list)
     }
 }
 if let m = class_getInstanceMethod(PHAsset.self, NSSelectorFromString("importProperties")) {
-    print("importProperties returns:", String(cString: method_copyReturnType(m)))
+    var buf = [CChar](repeating: 0, count: 256)
+    method_getReturnType(m, &buf, 256)
+    print("importProperties returns:", String(cString: buf))
 }
