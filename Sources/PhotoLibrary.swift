@@ -613,7 +613,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         // 사용자 설정 순서 (앨범은 앨범 자체 순서를 이미 따름). 순서에 없는 새 항목은 맨 위 '새 항목' 묶음으로
-        if sort == .custom, let customOrder {
+        if sort == .custom, let customOrder, !customOrder.isEmpty {
             let rank = Dictionary(customOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
             let fresh = out.filter { rank[$0.localIdentifier] == nil }
             let ordered = out.filter { rank[$0.localIdentifier] != nil }
