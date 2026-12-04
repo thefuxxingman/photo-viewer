@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import AVFoundation
 
 @MainActor @Observable
 final class PlaybackHub {
@@ -310,7 +311,7 @@ struct ViewerHost: View {
         guard let a = current else { return }
         let id = a.localIdentifier
         Task {
-            guard await library.moveToTrash(ids: [id]) else { return }
+            guard await library.delete(ids: [id]) else { return }
             var rest: [PHAsset] = []
             for i in 0..<assets.count where assets[i].localIdentifier != id { rest.append(assets[i]) }
             if rest.isEmpty { viewer.close(); return }
@@ -538,6 +539,60 @@ struct PhotoPage: View {
             image = img
             if !degraded { viewer.images.setObject(img, forKey: "f:\(id)" as NSString) }
         }
+    }
+}
+
+/// 길게 눌렀을 때 뜨는 미리보기: 사진은 크게, 움짤은 움직이게, 동영상은 소리 없이 반복 재생
+struct AssetPreview: View {
+    let asset: PHAsset
+    @State private var image: UIImage?
+    @State private var animData: Data?
+    @State private var player: AVQueuePlayer?
+    @State private var looper: AVPlayerLooper?
+
+    private var size: CGSize {
+        let w = CGFloat(max(asset.pixelWidth, 1)), h = CGFloat(max(asset.pixelHeight, 1))
+        let maxW: CGFloat = 340, maxH: CGFloat = 480
+        let s = min(maxW / w, maxH / h)
+        return CGSize(width: w * s, height: h * s)
+    }
+
+    var body: some View {
+        ZStack {
+            Color(.secondarySystemBackground)
+            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            if let player { PlayerLayerView(player: player) }
+            if let animData {
+                AnimSurface(datas: [animData], loop: true, paused: false, onItem: { _ in }, onFinish: {})
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .task {
+            let o = PHImageRequestOptions()
+            o.deliveryMode = .opportunistic
+            o.isNetworkAccessAllowed = true
+            PhotoLibrary.sharedImageManager.requestImage(for: asset, targetSize: CGSize(width: 1000, height: 1000),
+                                                         contentMode: .aspectFit, options: o) { img, _ in
+                if let img { image = img }
+            }
+            if asset.mediaType == .video {
+                let vo = PHVideoRequestOptions()
+                vo.isNetworkAccessAllowed = true
+                let av: AVAsset? = await withCheckedContinuation { cont in
+                    PHImageManager.default().requestAVAsset(forVideo: asset, options: vo) { a, _, _ in cont.resume(returning: a) }
+                }
+                if let av {
+                    let p = AVQueuePlayer()
+                    p.isMuted = true
+                    looper = AVPlayerLooper(player: p, templateItem: AVPlayerItem(asset: av))
+                    player = p
+                    p.play()
+                }
+            } else if PhotoLibrary.shared?.isAnimated(asset) == true || PhotoLibrary.mayAnimate(asset) {
+                if let d = await PhotoLibrary.originalData(asset), InfoSheet.frameCount(d) > 1 { animData = d }
+            }
+        }
+        .onDisappear { player?.pause() }
     }
 }
 

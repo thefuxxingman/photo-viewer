@@ -115,20 +115,11 @@ struct AlbumsScreen: View {
         .navigationTitle("앨범")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                NavigationLink {
-                    TrashScreen()
+                // 최근 삭제된 항목은 사진 앱에서만 열 수 있어 사진 앱으로 보낸다
+                Button {
+                    if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
                 } label: {
-                    Image(systemName: library.trashCount > 0 ? "trash.fill" : "trash")
-                        .overlay(alignment: .topTrailing) {
-                            if library.trashCount > 0 {
-                                Text("\(library.trashCount)")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 4)
-                                    .background(Color.red, in: .capsule)
-                                    .offset(x: 10, y: -8)
-                            }
-                        }
+                    Image(systemName: "trash")
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {

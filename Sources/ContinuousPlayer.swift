@@ -279,7 +279,7 @@ private struct AnimRunView: View {
     }
 }
 
-private struct AnimSurface: UIViewRepresentable {
+struct AnimSurface: UIViewRepresentable {
     let datas: [Data]
     let loop: Bool
     let paused: Bool

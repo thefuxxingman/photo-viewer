@@ -45,6 +45,7 @@ struct GridContent: View {
     @State private var pendingReload = false
     @State private var confirmDelete = false
     @State private var playlist: Playlist?
+    @State private var pickerIDs: [String]?
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
@@ -59,16 +60,38 @@ struct GridContent: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: cols), spacing: spacing) {
                 ForEach(assets.ids, id: \.self) { id in
                     if let i = assets.indexOf[id] {
-                        Thumbnail(asset: assets[i], inGrid: true)
+                        let asset = assets[i]
+                        Thumbnail(asset: asset, inGrid: true)
                             .contentShape(Rectangle())
                             .onTapGesture { tap(id) }
+                            .contextMenu {
+                                quickActions(asset)
+                            } preview: {
+                                AssetPreview(asset: asset)
+                            }
                     }
                 }
             }
-            .simultaneousGesture(dragSelect, including: sel.selecting ? .all : .subviews)
+            .gesture(SelectPan(enabled: sel.selecting,
+                               onBegan: dragBegan, onChanged: dragChanged, onEnded: { drag = nil }))
         }
         .environment(sel)
-        .scrollDisabled(drag?.active == true)
+        .overlay(alignment: .bottom) {
+            if sel.selecting, !playableSelection.isEmpty {
+                Button { startPlaylist() } label: {
+                    Label("연속 재생 · \(playableSelection.count)개", systemImage: "play.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
+                .padding(.bottom, 10)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(.spring(duration: 0.3), value: playableSelection.isEmpty)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .overlay {
             if searchMode && query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -90,16 +113,12 @@ struct GridContent: View {
         .onChange(of: viewer.session == nil) { _, closed in
             if closed && pendingReload { pendingReload = false; Task { await reload() } }
         }
-        .confirmationDialog(isAlbum ? "선택한 \(sel.ids.count)개 항목" : "선택한 \(sel.ids.count)개 항목을 휴지통으로 보낼까요?",
-                            isPresented: $confirmDelete, titleVisibility: .visible) {
-            if isAlbum {
-                Button("이 앨범에서만 제거") { removeFromAlbum() }
-            }
-            Button("휴지통으로 이동", role: .destructive) { trashSelected() }
+        .confirmationDialog("선택한 \(sel.ids.count)개 항목", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("이 앨범에서만 제거") { removeFromAlbum(Array(sel.ids)) }
+            Button("삭제", role: .destructive) { deleteItems(Array(sel.ids)) }
             Button("취소", role: .cancel) {}
         } message: {
-            Text(isAlbum ? "앨범에서만 빼면 사진은 보관함에 남아요. 휴지통으로 보내면 이 앱 목록에서 빠지고, 앨범 탭의 휴지통에서 복원하거나 완전히 삭제할 수 있어요."
-                         : "이 앱 목록에서 빠지고, 앨범 탭의 휴지통에서 복원하거나 완전히 삭제할 수 있어요. 완전히 삭제하기 전까지 사진 앱에는 그대로 있어요.")
+            Text("앨범에서만 빼면 사진은 보관함에 남아요. 삭제하면 사진 앱의 '최근 삭제된 항목'으로 가고 30일간 복구할 수 있어요.")
         }
         .fullScreenCover(item: $playlist) { pl in
             ContinuousPlayerView(assets: pl.assets)
@@ -107,11 +126,13 @@ struct GridContent: View {
         .sheet(item: $picker) { mode in
             AlbumPicker(title: mode == .move ? "이동할 앨범" : "추가할 앨범",
                         excluding: currentAlbumID) { album in
-                let ids = Array(sel.ids)
+                let single = pickerIDs != nil
+                let ids = pickerIDs ?? Array(sel.ids)
+                pickerIDs = nil
                 let from = mode == .move ? currentAlbumID.flatMap(PhotoLibrary.album) : nil
                 Task {
                     await library.add(ids: ids, to: album, moveFrom: from)
-                    endSelection()
+                    if !single { endSelection() }
                 }
             }
         }
@@ -196,15 +217,15 @@ struct GridContent: View {
                     Button("별점 지우기", systemImage: "star.slash") { rate(0) }
                 } label: { Image(systemName: "star") }
                     .disabled(sel.ids.isEmpty)
-                Button { startPlaylist() } label: { Image(systemName: "play.rectangle.on.rectangle") }
-                    .disabled(playableSelection.isEmpty)
-                Button { confirmDelete = true } label: { Image(systemName: "trash") }
+                Button {
+                    if isAlbum { confirmDelete = true } else { deleteItems(Array(sel.ids)) }
+                } label: { Image(systemName: "trash") }
                     .disabled(sel.ids.isEmpty)
                 if isAlbum {
                     Menu {
                         Button("다른 앨범으로 이동", systemImage: "arrow.right.square") { picker = .move }
                         Button("다른 앨범에도 추가", systemImage: "plus.square.on.square") { picker = .add }
-                        Button("이 앨범에서 제거", systemImage: "minus.circle", role: .destructive) { removeFromAlbum() }
+                        Button("이 앨범에서 제거", systemImage: "minus.circle", role: .destructive) { removeFromAlbum(Array(sel.ids)) }
                     } label: { Image(systemName: "rectangle.stack") }
                         .disabled(sel.ids.isEmpty)
                 } else {
@@ -237,8 +258,7 @@ struct GridContent: View {
     /// 선택한 것 중 동영상·움짤만, 그리드 순서대로
     private var playableSelection: [PHAsset] {
         guard !sel.ids.isEmpty else { return [] }
-        return assets.ids.compactMap { id -> PHAsset? in
-            guard sel.ids.contains(id), let i = assets.indexOf[id] else { return nil }
+        return sel.ids.compactMap { assets.indexOf[$0] }.sorted().compactMap { i -> PHAsset? in
             let a = assets[i]
             return a.mediaType == .video || library.isAnimated(a) ? a : nil
         }
@@ -255,15 +275,44 @@ struct GridContent: View {
         Task { await library.setRating(ids: ids, n); endSelection() }
     }
 
-    private func trashSelected() {
-        let ids = Array(sel.ids)
-        Task { _ = await library.moveToTrash(ids: ids); endSelection() }
+    /// 실제 삭제 (iOS 확인 창 → 사진 앱 '최근 삭제된 항목')
+    private func deleteItems(_ ids: [String]) {
+        Task { if await library.delete(ids: ids) { endSelection() } }
     }
 
-    private func removeFromAlbum() {
+    private func removeFromAlbum(_ ids: [String]) {
         guard let album = currentAlbumID.flatMap(PhotoLibrary.album) else { return }
-        let ids = Array(sel.ids)
         Task { await library.remove(ids: ids, from: album); endSelection() }
+    }
+
+    /// 길게 눌렀을 때 메뉴
+    @ViewBuilder
+    private func quickActions(_ asset: PHAsset) -> some View {
+        let id = asset.localIdentifier
+        Button("선택", systemImage: "checkmark.circle") {
+            sel.selecting = true
+            sel.ids.insert(id)
+        }
+        Button(asset.isFavorite ? "즐겨찾기 해제" : "즐겨찾기", systemImage: asset.isFavorite ? "heart.slash" : "heart") {
+            Task { await library.setFavorite(ids: [id], !asset.isFavorite) }
+        }
+        Menu {
+            ForEach((1...5).reversed(), id: \.self) { n in
+                Button(String(repeating: "★", count: n)) { Task { await library.setRating(ids: [id], n) } }
+            }
+            Button("별점 지우기", systemImage: "star.slash") { Task { await library.setRating(ids: [id], 0) } }
+        } label: {
+            Label("별점", systemImage: "star")
+        }
+        Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") {
+            pickerIDs = [id]
+            picker = .add
+        }
+        if isAlbum {
+            Button("이 앨범에서 제거", systemImage: "minus.circle") { removeFromAlbum([id]) }
+        }
+        Divider()
+        Button("삭제", systemImage: "trash", role: .destructive) { deleteItems([id]) }
     }
 
     private func index(at p: CGPoint) -> Int? {
@@ -273,28 +322,20 @@ struct GridContent: View {
         return i < assets.count ? i : nil
     }
 
-    private var dragSelect: some Gesture {
-        DragGesture(minimumDistance: 10)
-            .onChanged { v in
-                if drag == nil {
-                    let t = v.translation
-                    if abs(t.width) > abs(t.height), let s = index(at: v.startLocation) {
-                        drag = DragSelect(active: true, start: s,
-                                          adding: !sel.ids.contains(assets[s].localIdentifier),
-                                          base: sel.ids)
-                    } else {
-                        drag = DragSelect(active: false)
-                    }
-                }
-                guard let d = drag, d.active, let cur = index(at: v.location) else { return }
-                var s = d.base
-                for i in min(d.start, cur)...max(d.start, cur) {
-                    let id = assets[i].localIdentifier
-                    if d.adding { s.insert(id) } else { s.remove(id) }
-                }
-                if s != sel.ids { sel.ids = s }
-            }
-            .onEnded { _ in drag = nil }
+    private func dragBegan(_ start: CGPoint) {
+        guard let s = index(at: start) else { drag = DragSelect(active: false); return }
+        drag = DragSelect(active: true, start: s,
+                          adding: !sel.ids.contains(assets.ids[s]), base: sel.ids)
+    }
+
+    private func dragChanged(_ p: CGPoint) {
+        guard let d = drag, d.active, let cur = index(at: p) else { return }
+        var s = d.base
+        for i in min(d.start, cur)...max(d.start, cur) {
+            let id = assets.ids[i]
+            if d.adding { s.insert(id) } else { s.remove(id) }
+        }
+        if s != sel.ids { sel.ids = s }
     }
 
     private func reload() async {
@@ -310,10 +351,9 @@ struct GridContent: View {
         let animated = library.animatedIDs
         let albumed: Set<String>? = filter.unalbumed && !isAlbum ? library.albumedIDs : nil
         let src = source, f = filter
-        let trashed = library.trashIDs
         let result = await Task.detached(priority: .userInitiated) {
             PhotoLibrary.query(source: src, filter: f, searchIDs: searchIDs, albumedIDs: albumed,
-                               animatedIDs: animated, excluded: trashed)
+                               animatedIDs: animated)
         }.value
         if Task.isCancelled { return }
         assets = result
@@ -510,5 +550,54 @@ struct FavoritesScreen: View {
             .padding(.vertical, 7)
             .glassEffect(on ? .regular.tint(.accentColor) : .regular, in: .capsule)
             .buttonStyle(.plain)
+    }
+}
+
+/// 선택 모드의 가로 끌기 선택. 가로로 시작한 끌기만 잡고, 세로 끌기는 스크롤로 넘긴다.
+struct SelectPan: UIGestureRecognizerRepresentable {
+    var enabled: Bool
+    var onBegan: (CGPoint) -> Void
+    var onChanged: (CGPoint) -> Void
+    var onEnded: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var enabled = false
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard enabled, let p = g as? UIPanGestureRecognizer else { return false }
+            let v = p.velocity(in: p.view)
+            return abs(v.x) > abs(v.y) * 1.2
+        }
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other is UIPanGestureRecognizer && other.view is UIScrollView
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let g = UIPanGestureRecognizer()
+        g.delegate = context.coordinator
+        return g
+    }
+
+    func updateUIGestureRecognizer(_ g: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.enabled = enabled
+    }
+
+    func handleUIGestureRecognizerAction(_ g: UIPanGestureRecognizer, context: Context) {
+        let loc = context.converter.localLocation
+        switch g.state {
+        case .began:
+            let t = g.translation(in: g.view)
+            onBegan(CGPoint(x: loc.x - t.x, y: loc.y - t.y))
+            onChanged(loc)
+        case .changed:
+            onChanged(loc)
+        case .ended, .cancelled, .failed:
+            onEnded()
+        default:
+            break
+        }
     }
 }
