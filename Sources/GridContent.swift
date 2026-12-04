@@ -49,6 +49,7 @@ struct GridContent: View {
     @State private var liveIDs: [String]?      // 끄는 동안 보이는 순서
     @State private var dragReset: Task<Void, Never>?
     @State private var customNotice: SortMode?    // 사용자 설정으로 바뀌기 전 정렬 (되돌리기용)
+    @State private var hoverZone: Bool?           // true: 맨 앞 영역 위, false: 맨 뒤 영역 위
     @State private var confirmDelete = false
     @State private var playlist: Playlist?
     @State private var pickerIDs: [String]?
@@ -106,9 +107,10 @@ struct GridContent: View {
             }
             .gesture(SelectPan(enabled: sel.selecting,
                                onBegan: dragBegan, onChanged: dragChanged, onEnded: { drag = nil }))
+            // 칸 사이 빈틈에 놓아도 받도록 (맨 앞/맨 뒤 영역은 이 바깥이라 따로 받는다)
+            .onDrop(of: [.text], delegate: ContainerDrop(onEnter: cancelReset, onExit: scheduleReset, perform: commitDrag))
         }
         .environment(sel)
-        .onDrop(of: [.text], delegate: ContainerDrop(onEnter: cancelReset, onExit: scheduleReset, perform: commitDrag))
         .overlay(alignment: .top) {
             if dragIDs != nil { dropZone("맨 앞으로", systemImage: "arrow.up.to.line", pos: .front).padding(.top, 8) }
         }
@@ -338,6 +340,7 @@ struct GridContent: View {
                     }
                     .modifier(ReorderModifier(enabled: !searchMode, id: id, asset: asset,
                                               count: movingIDs(for: id).count,
+                                              stack: stackAssets(for: id),
                                               begin: { beginDrag(id) },
                                               live: $liveIDs, moving: dragIDs,
                                               onEnter: cancelReset, onExit: scheduleReset, perform: commitDrag))
@@ -506,6 +509,12 @@ struct GridContent: View {
         sel.selecting && sel.ids.contains(id) ? sel.order : [id]
     }
 
+    /// 여러 개를 끌 때 뒤에 겹쳐 보일 다른 항목 (최대 2개)
+    private func stackAssets(for id: String) -> [PHAsset] {
+        guard sel.selecting, sel.ids.contains(id), sel.ids.count > 1 else { return [] }
+        return sel.order.lazy.filter { $0 != id }.prefix(2).compactMap { assets.indexOf[$0].map { assets[$0] } }
+    }
+
     private func beginDrag(_ id: String) {
         cancelReset()
         dragIDs = movingIDs(for: id)
@@ -528,20 +537,29 @@ struct GridContent: View {
     }
 
     private func dropZone(_ title: String, systemImage: String, pos: PhotoLibrary.MovePosition) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.subheadline.weight(.semibold))
+        let hovering = hoverZone == pos.isFront
+        return Label(title, systemImage: systemImage)
+            .font(.headline)
+            .foregroundStyle(hovering ? Color.white : Color.primary)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .glassEffect(.regular.tint(.accentColor.opacity(0.35)), in: RoundedRectangle(cornerRadius: 20))
+            .padding(.vertical, 22)
+            .glassEffect(.regular.tint(.accentColor.opacity(hovering ? 0.9 : 0.3)), in: RoundedRectangle(cornerRadius: 22))
+            .contentShape(RoundedRectangle(cornerRadius: 22))
+            .scaleEffect(hovering ? 1.04 : 1)
+            .animation(.spring(duration: 0.25), value: hovering)
             .padding(.horizontal, 16)
-            .onDrop(of: [.text], delegate: ZoneDrop(onEnter: cancelReset) {
-                guard let m = dragIDs, let live = liveIDs else { return }
-                let ms = Set(m)
-                let rest = live.filter { !ms.contains($0) }
-                let block = live.filter { ms.contains($0) }
-                liveIDs = pos.isFront ? block + rest : rest + block
-                commitDrag(position: pos)
-            })
+            .onDrop(of: [.text], delegate: ZoneDrop(
+                onEnter: { cancelReset(); hoverZone = pos.isFront },
+                onExit: { if hoverZone == pos.isFront { hoverZone = nil } },
+                perform: {
+                    hoverZone = nil
+                    guard let m = dragIDs, let live = liveIDs else { return }
+                    let ms = Set(m)
+                    let rest = live.filter { !ms.contains($0) }
+                    let block = live.filter { ms.contains($0) }
+                    liveIDs = pos.isFront ? block + rest : rest + block
+                    commitDrag(position: pos)
+                }))
             .transition(.move(edge: pos.isFront ? .top : .bottom).combined(with: .opacity))
     }
 
@@ -930,6 +948,7 @@ private struct ReorderModifier: ViewModifier {
     let id: String
     let asset: PHAsset
     let count: Int
+    let stack: [PHAsset]
     let begin: () -> Void
     @Binding var live: [String]?
     let moving: [String]?
@@ -945,9 +964,24 @@ private struct ReorderModifier: ViewModifier {
                     return NSItemProvider(object: id as NSString)
                 } preview: {
                     // 끌기 미리보기는 앱 화면과 분리된 곳에서 그려져 앱 정보에 의존하지 않는 썸네일만 쓴다
-                    StripThumb(asset: asset)
-                        .frame(width: 110, height: 110)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    ZStack {
+                        // 여러 장이 겹쳐 있는 모양
+                        ForEach(Array(stack.enumerated().reversed()), id: \.offset) { i, a in
+                            StripThumb(asset: a)
+                                .frame(width: 110, height: 110)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white, lineWidth: 2))
+                                .rotationEffect(.degrees(i == 0 ? 7 : -6))
+                                .offset(x: i == 0 ? 9 : -7, y: i == 0 ? -6 : -3)
+                                .shadow(radius: 3)
+                        }
+                        StripThumb(asset: asset)
+                            .frame(width: 110, height: 110)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white, lineWidth: stack.isEmpty ? 0 : 2))
+                            .shadow(radius: stack.isEmpty ? 0 : 4)
+                    }
+                    .frame(width: 140, height: 140)
                         .overlay(alignment: .topTrailing) {
                             if count > 1 {
                                 Text("\(count)")
@@ -1004,8 +1038,11 @@ private struct ContainerDrop: DropDelegate {
 
 private struct ZoneDrop: DropDelegate {
     let onEnter: () -> Void
+    let onExit: () -> Void
     let perform: () -> Void
+    func validateDrop(info: DropInfo) -> Bool { true }
     func dropEntered(info: DropInfo) { onEnter() }
+    func dropExited(info: DropInfo) { onExit() }
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
     func performDrop(info: DropInfo) -> Bool { perform(); return true }
 }
