@@ -31,6 +31,13 @@ final class ViewerController {
     var hiddenID: String?
     var selectionActive = false
     @ObservationIgnored var frames: [String: CGRect] = [:]
+    /// 같은 항목 칸이 잠깐 두 개 겹칠 때(새 칸 등록 → 옛 칸 사라짐) 위치 정보가 지워지지 않게 개수를 센다
+    @ObservationIgnored private var frameRefs: [String: Int] = [:]
+    func cellAppeared(_ id: String) { frameRefs[id, default: 0] += 1 }
+    func cellDisappeared(_ id: String) {
+        let n = (frameRefs[id] ?? 1) - 1
+        if n <= 0 { frameRefs[id] = nil; frames[id] = nil } else { frameRefs[id] = n }
+    }
     @ObservationIgnored let images = NSCache<NSString, UIImage>()
 
     func open(_ assets: AssetList, at i: Int) {

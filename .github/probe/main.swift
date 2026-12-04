@@ -2,27 +2,27 @@ import Foundation
 import Photos
 import ObjectiveC
 
-func props(_ cls: AnyClass) -> [String] {
-    var out: [String] = []
+var count: UInt32 = 0
+guard let classes = objc_copyClassList(&count) else { exit(1) }
+for i in 0..<Int(count) {
+    let cls: AnyClass = classes[i]
+    let name = NSStringFromClass(cls)
+    guard name.contains("ImportProperties") || name.contains("PHAssetImport") else { continue }
+    print("== \(name)")
     var c: AnyClass? = cls
     while let k = c, k != NSObject.self {
         var n: UInt32 = 0
         if let list = class_copyPropertyList(k, &n) {
-            for i in 0..<Int(n) { out.append(String(cString: property_getName(list[i]))) }
+            for j in 0..<Int(n) {
+                let p = list[j]
+                let attr = property_getAttributes(p).map { String(cString: $0) } ?? ""
+                print("   \(String(cString: property_getName(p)))  [\(attr.prefix(40))]")
+            }
             free(list)
-        }
-        var m: UInt32 = 0
-        if let ml = class_copyMethodList(k, &m) {
-            for i in 0..<Int(m) { out.append("-" + NSStringFromSelector(method_getName(ml[i]))) }
-            free(ml)
         }
         c = class_getSuperclass(k)
     }
-    return out
 }
-let keys = ["import", "source", "creator", "origin", "bundle", "savedfrom", "app"]
-for cls in [PHAsset.self, PHAssetExtendedMetadata.self, PHAssetResource.self] as [AnyClass] {
-    let hits = Set(props(cls).filter { p in keys.contains { p.lowercased().contains($0) } }).sorted()
-    print("== \(cls): \(hits.count)")
-    hits.forEach { print("   \($0)") }
+if let m = class_getInstanceMethod(PHAsset.self, NSSelectorFromString("importProperties")) {
+    print("importProperties returns:", String(cString: method_copyReturnType(m)))
 }

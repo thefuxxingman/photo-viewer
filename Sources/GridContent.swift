@@ -56,6 +56,7 @@ struct GridContent: View {
     @State private var scrollPos = ScrollPosition(edge: .top)
     @State private var autoScroll: Task<Void, Never>?
     @State private var zoneFrames: [Int: CGRect] = [:]   // 0: 맨 앞, 1: 취소, 2: 맨 뒤
+    @State private var originSlots: [Int] = []           // 끌기 전 원래 자리(칸 번호) → 파란 테두리
     @State private var dragStartOffset: CGFloat?           // 취소 시 되돌릴 스크롤 위치 (날짜 구분이 사라졌을 때)
     @State private var contentFrame: CGRect = .zero      // 그리드 내용 전체의 화면 위치 (스크롤 따라 이동)
     @State private var headerH: CGFloat = 40
@@ -92,10 +93,8 @@ struct GridContent: View {
         ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: cols),
                       spacing: spacing, pinnedViews: [.sectionHeaders]) {
-                if let liveIDs {
-                    cells(liveIDs[...])
-                } else if assets.sections.isEmpty {
-                    cells(assets.ids[...])
+                if liveIDs != nil || assets.sections.isEmpty {
+                    cells((liveIDs ?? assets.ids)[...])
                 } else {
                     ForEach(assets.sections) { sec in
                         Section {
@@ -114,6 +113,18 @@ struct GridContent: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 > 0 { headerH = $0 } }
+                            }
+                        } footer: {
+                            if sec.id == "new" {
+                                // 새 항목과 기존 순서 사이를 띄워서 구분
+                                HStack(spacing: 10) {
+                                    Rectangle().fill(.secondary.opacity(0.4)).frame(height: 1)
+                                    Text("기존 순서").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                    Rectangle().fill(.secondary.opacity(0.4)).frame(height: 1)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.top, 22)
+                                .padding(.bottom, 14)
                             }
                         }
                     }
@@ -335,15 +346,20 @@ struct GridContent: View {
     }
 
     private func cells(_ ids: ArraySlice<String>) -> some View {
-        ForEach(ids, id: \.self) { id in
+        // 원래 자리에 지금 와 있는 칸들 (사진이 바뀌어도 자리는 그대로)
+        let originIDs: Set<String> = liveIDs.map { l in Set(originSlots.compactMap { l.indices.contains($0) ? l[$0] : nil }) } ?? []
+        return ForEach(ids, id: \.self) { id in
             if let i = assets.indexOf[id] {
                 let asset = assets[i]
                 Thumbnail(asset: asset, inGrid: true)
                     .opacity(dragIDs?.contains(id) == true ? 0.45 : 1)
                     .overlay {
-                        // 끌고 있는 사진의 자리: 재배치돼도 바로 찾을 수 있게
                         if dragIDs?.contains(id) == true {
-                            Rectangle().strokeBorder(Color.accentColor, lineWidth: 3)
+                            // 놓이게 될 자리
+                            Rectangle().strokeBorder(Color.red, lineWidth: 3)
+                        } else if originIDs.contains(id) {
+                            // 원래 있던 자리 (다른 사진이 채워져도 자리 표시는 그대로)
+                            Rectangle().strokeBorder(Color.blue, style: StrokeStyle(lineWidth: 3, dash: [7, 4]))
                         }
                     }
                     .contentShape(Rectangle())
@@ -579,6 +595,8 @@ struct GridContent: View {
     private func startDrag(_ id: String) {
         dragStartOffset = assets.sections.isEmpty ? nil : metrics.offsetY
         dragIDs = movingIDs(for: id)
+        let ms = Set(dragIDs ?? [])
+        originSlots = assets.ids.indices.filter { ms.contains(assets.ids[$0]) }
         lastTarget = nil
         lastReorder = nil
         guard !assets.sections.isEmpty, let idx = assets.indexOf[id], let r = viewer.frames[id] else {
@@ -739,6 +757,7 @@ struct GridContent: View {
     }
 
     private func resetDrag() {
+        originSlots = []
         dragStartOffset = nil
         pendingDragID = nil
         dragIDs = nil
@@ -995,10 +1014,13 @@ struct Thumbnail: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
                 if inGrid { viewer.frames[asset.localIdentifier] = rect }
             }
-            .onAppear(perform: load)
+            .onAppear {
+                if inGrid { viewer.cellAppeared(asset.localIdentifier) }
+                load()
+            }
             .onDisappear {
                 if let requestID { PhotoLibrary.sharedImageManager.cancelImageRequest(requestID) }
-                if inGrid { viewer.frames[asset.localIdentifier] = nil }
+                if inGrid { viewer.cellDisappeared(asset.localIdentifier) }
             }
     }
 
