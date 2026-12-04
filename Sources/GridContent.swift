@@ -363,7 +363,8 @@ struct GridContent: View {
                                               stackImages: dragImages(for: id),
                                               cellSize: (width - spacing * CGFloat(cols - 1)) / CGFloat(cols),
                                               onLift: { pendingDragID = id },
-                                              onMove: { cellDragMoved(id, $0) }))
+                                              onMove: { cellDragMoved(id, $0) },
+                                              onDrop: finishDrag))
             }
         }
     }
@@ -1149,6 +1150,7 @@ private struct ReorderModifier: ViewModifier {
     let cellSize: CGFloat
     let onLift: () -> Void
     let onMove: (CGPoint) -> Void
+    let onDrop: () -> Void
 
     func body(content: Content) -> some View {
         if !enabled {
@@ -1182,7 +1184,7 @@ private struct ReorderModifier: ViewModifier {
                             .offset(x: 6, y: -6)
                     }
                 }
-                .onDrop(of: [.text], delegate: CellDrop(onMove: onMove))
+                .onDrop(of: [.text], delegate: CellDrop(onMove: onMove, onPerform: onDrop))
         } else {
             // 한 장: 화면의 칸을 그대로 들어 올린다 (선명하고 크기 같음)
             content
@@ -1191,16 +1193,17 @@ private struct ReorderModifier: ViewModifier {
                     onLift()
                     return NSItemProvider(object: id as NSString)
                 }
-                .onDrop(of: [.text], delegate: CellDrop(onMove: onMove))
+                .onDrop(of: [.text], delegate: CellDrop(onMove: onMove, onPerform: onDrop))
         }
     }
 }
 
 private struct CellDrop: DropDelegate {
     let onMove: (CGPoint) -> Void
+    let onPerform: () -> Void
     func dropEntered(info: DropInfo) { onMove(info.location) }
     func dropUpdated(info: DropInfo) -> DropProposal? { onMove(info.location); return DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool { false }
+    func performDrop(info: DropInfo) -> Bool { onPerform(); return true }
 }
 
 /// 그리드 전체: 손가락 위치 전달, '이동'으로 표시
