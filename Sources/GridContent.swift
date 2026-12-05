@@ -83,6 +83,7 @@ struct GridContent: View {
     @State private var deletingSub: PHAssetCollection?
     @State private var subOrder: [String]?                // 칩 순서를 끌어서 바꾸는 중 (화면용)
     @State private var draggingSub: String?
+    @State private var lastSubSwap: (target: String, time: Date)?   // 방금 자리를 바꾼 칩 (떨림 방지)
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
@@ -612,12 +613,19 @@ struct GridContent: View {
     }
 
     /// 끄는 칩이 다른 칩 위로 오면 그 자리로
+    /// 자리를 바꾸면 바꾼 칩이 손가락 밑으로 다시 들어오므로, 다른 칩에 닿기 전까지 그 칩은 무시한다
     private func moveSub(onto target: String) {
-        guard let d = draggingSub, d != target, var order = subOrder,
-              let from = order.firstIndex(of: d), let to = order.firstIndex(of: target) else { return }
+        guard let d = draggingSub else { return }
+        if target == d { lastSubSwap = nil; return }    // 자기 자리로 돌아오면 다시 바꿀 수 있게
+        if let last = lastSubSwap {
+            if last.target == target { return }
+            if Date().timeIntervalSince(last.time) < 0.25 { return }
+        }
+        guard var order = subOrder, let from = order.firstIndex(of: d), let to = order.firstIndex(of: target) else { return }
         order.remove(at: from)
         order.insert(d, at: to)
-        withAnimation(.snappy(duration: 0.2)) { subOrder = order }
+        lastSubSwap = (target, Date())
+        withAnimation(.snappy(duration: 0.22)) { subOrder = order }
     }
 
     /// 놓으면 사진 앱 폴더 순서에도 저장
@@ -625,6 +633,7 @@ struct GridContent: View {
         guard draggingSub != nil else { return }
         let order = subOrder
         draggingSub = nil
+        lastSubSwap = nil
         guard let order else { return }
         Task {
             await library.reorderSubAlbums(of: albumID, order)
@@ -672,8 +681,8 @@ struct GridContent: View {
                     if isAlbum {
                         Menu {
                             recentSection
-                            Button("앨범 고르기…", systemImage: "plus.square.on.square") { picker = .add }
-                            Button("다른 앨범으로 옮기기 (여기서 빠짐)", systemImage: "arrow.right.square") { picker = .move }
+                            Button("다른 앨범에 추가", systemImage: "plus.square.on.square") { picker = .add }
+                            Button("다른 앨범으로 옮기기", systemImage: "arrow.right.square") { picker = .move }
                             ForEach(pickedSubs, id: \.localIdentifier) { k in
                                 Button("'\(k.localizedTitle ?? "")'에서 빼기", systemImage: "minus.square") {
                                     let ids = Array(sel.ids)
@@ -685,7 +694,7 @@ struct GridContent: View {
                     } else {
                         Menu {
                             recentSection
-                            Button("앨범 고르기…", systemImage: "plus.square.on.square") { picker = .add }
+                            Button("앨범에 추가", systemImage: "plus.square.on.square") { picker = .add }
                         } label: { barIcon("rectangle.stack.badge.plus") }
                     }
                     Button {
