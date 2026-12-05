@@ -197,6 +197,7 @@ struct GridContent: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                if sel.selecting { selectionBar }
                 if !sel.selecting && (hasInboxEntry || isInbox) { inboxBar }
                 if !sel.selecting && !searchMode && (prefs.filter.isActive || prefs.sort != defaultSort) {
                     activeChips
@@ -242,7 +243,7 @@ struct GridContent: View {
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
-        .toolbar(sel.selecting || dragIDs != nil ? .hidden : .visible, for: .tabBar)
+        .toolbar(sel.selecting || dragIDs != nil ? .hidden : .automatic, for: .tabBar)
         .modifier(SearchModifier(enabled: searchMode, text: $query, shown: $searchShown))
         .onAppear { if searchMode { searchShown = true } }
         .onChange(of: sel.selecting) { _, v in viewer.selectionActive = v }
@@ -335,51 +336,6 @@ struct GridContent: View {
                     showPanel = true
                 }
                 Button("선택") { sel.selecting = true }
-            }
-        }
-        if sel.selecting {
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button(sel.ids.count == assets.count && assets.count > 0 ? "전체 해제" : "전체 선택") {
-                    if sel.ids.count == assets.count {
-                        sel.ids.removeAll()
-                    } else {
-                        sel.set(Set(assets.ids), addingInOrder: assets.ids)
-                    }
-                }
-                Spacer()
-                Menu {
-                    Button("즐겨찾기에 추가", systemImage: "heart") { favorite(true) }
-                    Button("즐겨찾기 해제", systemImage: "heart.slash") { favorite(false) }
-                } label: { Image(systemName: "heart") }
-                    .disabled(sel.ids.isEmpty)
-                Menu {
-                    ForEach((1...5).reversed(), id: \.self) { n in
-                        Button(String(repeating: "★", count: n)) { rate(n) }
-                    }
-                    Button("별점 지우기", systemImage: "star.slash") { rate(0) }
-                } label: { Image(systemName: "star") }
-                    .disabled(sel.ids.isEmpty)
-                Button {
-                    if isAlbum { confirmDelete = true } else { deleteItems(Array(sel.ids)) }
-                } label: { Image(systemName: "trash") }
-                    .disabled(sel.ids.isEmpty)
-                if isInbox {
-                    Button { completeItems(Array(sel.ids)) } label: {
-                        Label("완료", systemImage: "checkmark.circle").labelStyle(.titleAndIcon)
-                    }
-                    .disabled(sel.ids.isEmpty)
-                }
-                if isAlbum {
-                    Menu {
-                        Button("다른 앨범으로 이동", systemImage: "arrow.right.square") { picker = .move }
-                        Button("다른 앨범에도 추가", systemImage: "plus.square.on.square") { picker = .add }
-                        Button("이 앨범에서 제거", systemImage: "minus.circle", role: .destructive) { removeFromAlbum(Array(sel.ids)) }
-                    } label: { Image(systemName: "rectangle.stack") }
-                        .disabled(sel.ids.isEmpty)
-                } else {
-                    Button { picker = .add } label: { Image(systemName: "rectangle.stack.badge.plus") }
-                        .disabled(sel.ids.isEmpty)
-                }
             }
         }
     }
@@ -479,6 +435,70 @@ struct GridContent: View {
     private func endSelection() {
         sel.selecting = false
         sel.ids.removeAll()
+    }
+
+    /// 선택 모드: 제목 오른쪽 아래에 처분 메뉴 (선택 → 전체 선택 → 처분이 위쪽에서 한 번에)
+    private var selectionBar: some View {
+        let none = sel.ids.isEmpty
+        let all = sel.ids.count == assets.count && assets.count > 0
+        return HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            Button(all ? "전체 해제" : "전체 선택") {
+                if all { sel.ids.removeAll() } else { sel.set(Set(assets.ids), addingInOrder: assets.ids) }
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.glass)
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 6) {
+                    Menu {
+                        Button("즐겨찾기에 추가", systemImage: "heart") { favorite(true) }
+                        Button("즐겨찾기 해제", systemImage: "heart.slash") { favorite(false) }
+                    } label: { barIcon("heart") }
+                    Menu {
+                        ForEach((1...5).reversed(), id: \.self) { n in
+                            Button(String(repeating: "★", count: n)) { rate(n) }
+                        }
+                        Button("별점 지우기", systemImage: "star.slash") { rate(0) }
+                    } label: { barIcon("star") }
+                    if isAlbum {
+                        Menu {
+                            Button("다른 앨범으로 이동", systemImage: "arrow.right.square") { picker = .move }
+                            Button("다른 앨범에도 추가", systemImage: "plus.square.on.square") { picker = .add }
+                            Button("이 앨범에서 제거", systemImage: "minus.circle", role: .destructive) { removeFromAlbum(Array(sel.ids)) }
+                        } label: { barIcon("rectangle.stack") }
+                    } else {
+                        Button { picker = .add } label: { barIcon("rectangle.stack.badge.plus") }
+                    }
+                    Button {
+                        if isAlbum { confirmDelete = true } else { deleteItems(Array(sel.ids)) }
+                    } label: { barIcon("trash", tint: .red) }
+                }
+            }
+            .disabled(none)
+            .opacity(none ? 0.5 : 1)
+            if isInbox {
+                Button { completeItems(Array(sel.ids)) } label: {
+                    Label("완료", systemImage: "checkmark")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.tint(.green).interactive(), in: .capsule)
+                .disabled(none)
+                .opacity(none ? 0.5 : 1)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+    }
+
+    private func barIcon(_ name: String, tint: Color = .primary) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 38, height: 38)
+            .glassEffect(.regular.interactive(), in: .circle)
     }
 
     /// 정리함 '완료' 처분: 사진은 그대로, 정리함에서만 뺀다 (5초 동안 되돌리기)
