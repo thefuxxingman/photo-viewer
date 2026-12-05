@@ -306,8 +306,8 @@ struct ViewerHost: View {
             Button { showInfo = true } label: { Image(systemName: "info.circle") }
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
-        if session.inbox, let a = current {
-            ToolbarItem(placement: .bottomBar) {
+        ToolbarItemGroup(placement: .bottomBar) {
+            if session.inbox, let a = current {
                 let id = a.localIdentifier
                 let pending = Inbox.shared.items[id] != nil
                 Button { toggleDone(id, pending: pending) } label: {
@@ -316,8 +316,6 @@ struct ViewerHost: View {
                         .foregroundStyle(pending ? Color.primary : Color.green)
                 }
             }
-        }
-        ToolbarItem(placement: .bottomBar) {
             Button { deleteCurrent() } label: { Image(systemName: "trash") }
         }
     }
