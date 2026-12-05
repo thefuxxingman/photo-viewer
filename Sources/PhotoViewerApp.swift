@@ -7,7 +7,7 @@ struct PhotoViewerApp: App {
     @State private var viewer = ViewerController()
 
     init() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        AudioSettings.apply(muted: true)
     }
 
     var body: some Scene {

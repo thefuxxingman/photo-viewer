@@ -85,10 +85,21 @@ final class VideoModel {
         player.defaultRate = Float(v)
         if isPlaying { player.rate = Float(v) }
     }
-    func play() { player.defaultRate = Float(speed); player.play(); isPlaying = true }
+    func play() {
+        AudioSettings.apply(muted: isMuted)
+        player.volume = AudioSettings.videoVolume
+        player.defaultRate = Float(speed)
+        player.play()
+        isPlaying = true
+    }
     func pause() { player.pause(); isPlaying = false }
     func toggle() { isPlaying ? pause() : play() }
-    func setMuted(_ m: Bool) { isMuted = m; player.isMuted = m }
+    func setMuted(_ m: Bool) {
+        isMuted = m
+        if isPlaying { AudioSettings.apply(muted: m) }
+        player.volume = AudioSettings.videoVolume
+        player.isMuted = m
+    }
     /// s: 한 바퀴 안에서의 위치
     func seek(_ s: Double) {
         time = s

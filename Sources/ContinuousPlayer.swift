@@ -233,7 +233,11 @@ private struct VideoRunView: View {
             if let player { PlayerLayerView(player: player) } else { ProgressView().tint(.white) }
         }
         .task { await build() }
-        .onChange(of: muted) { _, m in player?.isMuted = m }
+        .onChange(of: muted) { _, m in
+            AudioSettings.apply(muted: m)
+            player?.volume = AudioSettings.videoVolume
+            player?.isMuted = m
+        }
         .onChange(of: paused) { _, p in if p { player?.pause() } else { player?.play() } }
         .onDisappear {
             player?.pause()
@@ -259,6 +263,8 @@ private struct VideoRunView: View {
         }
         let p = AVQueuePlayer()
         p.isMuted = muted
+        p.volume = AudioSettings.videoVolume
+        AudioSettings.apply(muted: muted)
         p.automaticallyWaitsToMinimizeStalling = false
         if loop {
             looper = AVPlayerLooper(player: p, templateItem: item)
@@ -302,6 +308,8 @@ private struct VideoRunView: View {
     private func startQueue(_ avs: [AVAsset], durations: [Double]) {
         let q = ClipQueue(assets: avs, durations: durations, loop: loop, onFinish: onFinish)
         q.player.isMuted = muted
+        q.player.volume = AudioSettings.videoVolume
+        AudioSettings.apply(muted: muted)
         q.player.automaticallyWaitsToMinimizeStalling = false
         q.player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) { t in
             MainActor.assumeIsolated {

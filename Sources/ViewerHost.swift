@@ -42,6 +42,8 @@ struct ViewerHost: View {
     @State private var favoriteOverrides: [String: Bool] = [:]
     @State private var sizes: [String: Int64] = [:]
     @AppStorage("fpsMode") private var fpsMode = 0   // 0 끔, 1 기본, 2 상세
+    @AppStorage(AudioSettings.mixKey) private var audioMix = false
+    @AppStorage(AudioSettings.balanceKey) private var audioBalance = 0
     @State private var ratingOverrides: [String: Int] = [:]
 
     init(session: ViewerSession) {
@@ -164,6 +166,8 @@ struct ViewerHost: View {
             loadSize()
         }
         .onAppear { loadSize() }
+        .onChange(of: audioMix) { applyAudio() }
+        .onChange(of: audioBalance) { applyAudio() }
         .onAppear { open(size) }
         .sheet(isPresented: $showInfo) {
             if let current { InfoSheet(asset: current) }
@@ -244,6 +248,19 @@ struct ViewerHost: View {
             Menu {
                 Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
                 Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
+                Section("소리") {
+                    Toggle(isOn: $audioMix) { Label("다른 앱 소리와 함께 재생", systemImage: "speaker.wave.2.bubble") }
+                    if audioMix {
+                        Picker(selection: $audioBalance) {
+                            Text("둘 다 그대로").tag(0)
+                            Text("다른 앱 소리 낮추기").tag(1)
+                            Text("이 영상 소리 낮추기").tag(2)
+                        } label: {
+                            Label("소리 크기", systemImage: "slider.horizontal.below.square.filled.and.square")
+                        }
+                        .pickerStyle(.menu)
+                    }
+                }
                 Picker(selection: $fpsMode) {
                     Text("끔").tag(0)
                     Text("기본").tag(1)
@@ -287,6 +304,12 @@ struct ViewerHost: View {
         ToolbarItem(placement: .bottomBar) {
             Button { deleteCurrent() } label: { Image(systemName: "trash") }
         }
+    }
+
+    private func applyAudio() {
+        guard let m = hub.active else { return }
+        AudioSettings.apply(muted: m.isMuted)
+        m.player.volume = AudioSettings.videoVolume
     }
 
     private func loadSize() {

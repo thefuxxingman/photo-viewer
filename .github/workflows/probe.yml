@@ -1,8 +1,0 @@
-name: Probe source
-on: workflow_dispatch
-jobs:
-  probe:
-    runs-on: xcode-27
-    steps:
-      - uses: actions/checkout@v4
-      - run: swiftc .github/probe/main.swift -o p && ./p
