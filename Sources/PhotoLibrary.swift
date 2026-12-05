@@ -1058,7 +1058,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return box.id.flatMap(AlbumTree.list)
     }
 
-    static func album(_ id: String) -> PHAssetCollection? {
+    nonisolated static func album(_ id: String) -> PHAssetCollection? {
         PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
     }
 }
