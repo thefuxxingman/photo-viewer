@@ -61,8 +61,13 @@ struct AlbumTree {
         return t
     }
 
+    private static func items(_ list: PHCollectionList) -> [PHCollection] {
+        let r = PHCollection.fetchCollections(in: list, options: nil)
+        return (0..<r.count).map { r.object(at: $0) }
+    }
+
     private static func collectAlbums(in list: PHCollectionList, into set: inout Set<String>) {
-        PHCollection.fetchCollections(in: list, options: nil).enumerateObjects { c, _, _ in
+        for c in items(list) {
             if let a = c as? PHAssetCollection { set.insert(a.localIdentifier) }
             else if let l = c as? PHCollectionList { collectAlbums(in: l, into: &set) }
         }
@@ -71,15 +76,12 @@ struct AlbumTree {
     private static func walk(container: PHCollectionList, nodes: [PHAssetCollection], tree t: inout AlbumTree, depth: Int) {
         guard depth < 12 else { return }
         var folders: [String: PHCollectionList] = [:]
-        PHCollection.fetchCollections(in: container, options: nil).enumerateObjects { c, _, _ in
+        for c in items(container) {
             if let l = c as? PHCollectionList, let title = l.localizedTitle, folders[title] == nil { folders[title] = l }
         }
         for node in nodes {
             guard let title = node.localizedTitle, let f = folders[title] else { continue }
-            var kids: [PHAssetCollection] = []
-            PHCollection.fetchCollections(in: f, options: nil).enumerateObjects { c, _, _ in
-                if let a = c as? PHAssetCollection { kids.append(a) }
-            }
+            let kids = items(f).compactMap { $0 as? PHAssetCollection }
             let id = node.localIdentifier
             t.folderOf[id] = f.localIdentifier
             t.children[id] = kids
