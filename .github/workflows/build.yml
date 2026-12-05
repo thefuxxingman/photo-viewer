@@ -2,11 +2,15 @@ name: Build IPA
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      BUILD_NO: ${{ github.run_number }}
+      VERSION: 0.1.${{ github.run_number }}
+      REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - name: Generate Xcode project
@@ -18,6 +22,7 @@ jobs:
           xcodebuild -project PhotoViewer.xcodeproj -scheme PhotoViewer \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NO" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build
       - name: Package IPA
@@ -29,3 +34,55 @@ jobs:
         with:
           name: PhotoViewer-ipa
           path: PhotoViewer.ipa
+      # SideStore용: 릴리스에 IPA와 소스 정보(source.json)를 올린다
+      - name: Make SideStore source
+        run: |
+          SIZE=$(stat -f%z PhotoViewer.ipa)
+          DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          MSG=$(git log -1 --pretty=%s | sed 's/"/\\"/g')
+          cat > source.json <<JSON
+          {
+            "name": "PhotoViewer",
+            "identifier": "com.besturz.photoviewer.source",
+            "subtitle": "개인용 사진 뷰어",
+            "apps": [
+              {
+                "name": "PhotoViewer",
+                "bundleIdentifier": "com.besturz.photoviewer",
+                "developerName": "Besturz",
+                "subtitle": "개인용 사진·동영상 뷰어",
+                "localizedDescription": "개인용 사진·동영상 뷰어",
+                "iconURL": "https://raw.githubusercontent.com/$REPO/main/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+                "tintColor": "7FA8F0",
+                "category": "photo-video",
+                "versions": [
+                  {
+                    "version": "$VERSION",
+                    "buildVersion": "$BUILD_NO",
+                    "date": "$DATE",
+                    "localizedDescription": "$MSG",
+                    "downloadURL": "https://github.com/$REPO/releases/download/build-$BUILD_NO/PhotoViewer.ipa",
+                    "size": $SIZE,
+                    "minOSVersion": "27.0"
+                  }
+                ],
+                "appPermissions": {
+                  "entitlements": [],
+                  "privacy": { "NSPhotoLibraryUsageDescription": "사진과 동영상을 보여주기 위해 접근합니다." }
+                }
+              }
+            ],
+            "news": []
+          }
+          JSON
+          python3 -m json.tool source.json > /dev/null
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-$BUILD_NO" PhotoViewer.ipa source.json \
+            --repo "$REPO" --title "$VERSION" --notes "$(git log -1 --pretty=%s)" --latest
+          # 오래된 릴리스는 최근 5개만 남기고 정리
+          gh release list --repo "$REPO" --limit 100 --json tagName -q '.[].tagName' | tail -n +6 | while read t; do
+            gh release delete "$t" --repo "$REPO" --yes --cleanup-tag || true
+          done
