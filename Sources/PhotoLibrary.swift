@@ -138,7 +138,8 @@ struct AnalysisStore: Codable {
     var captions: [String: String] = [:]
     var search: [String: String] = [:]
     var sizes: [String: Int64]? = nil
-    var hashes: [String: UInt64]? = nil   // 썸네일 지문 (0 = 단색이라 비교 안 함)
+    var hashes: [String: UInt64]? = nil   // (이전 방식, 쓰지 않음)
+    var sim: [String: SimPrint]? = nil    // 비슷한 것끼리 지문
 }
 
 private struct ChangeSummary: @unchecked Sendable {
@@ -190,6 +191,11 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         Self.shared = self
         UserDefaults.standard.removeObject(forKey: "appTrash")   // 이전 앱 전용 휴지통 기록 정리 (항목은 다시 보임)
         store = Self.loadStore()
+        store.hashes = nil
+        Task.detached(priority: .utility) {
+            let v = Similarity.loadVectors()
+            await MainActor.run { self.vectors.merge(v) { a, _ in a }; self.vectorsLoaded = true; self.ensureHashes() }
+        }
         Inbox.shared.load()
         refreshAlbums()
         rebuildAnimated()
@@ -269,7 +275,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 store.search[id] = nil
                 store.webp.remove(id)
             }
-            for id in sum.deleted { store.webpAnimated[id] = nil; store.hashes?[id] = nil }
+            for id in sum.deleted { store.webpAnimated[id] = nil; store.sim?[id] = nil; vectors[id] = nil }
             if store.sizes != nil { for id in touched { store.sizes?[id] = nil } }
             store.captions.merge(sum.index.captions) { $1 }
             store.search.merge(sum.index.search) { $1 }
@@ -615,7 +621,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     nonisolated static func query(source: Source, prefs: ViewPrefs, searchIDs: Set<String>?,
                                   albumedIDs: Set<String>?, animatedIDs: Set<String>,
                                   sizes: [String: Int64], customOrder: [String]? = nil,
-                                  inboxIDs: Set<String>? = nil, hashes: [String: UInt64] = [:]) -> AssetList {
+                                  inboxIDs: Set<String>? = nil, sim: [String: SimPrint] = [:],
+                                  vectors: [String: [Float]] = [:], vision: Float = 0.55) -> AssetList {
         let f = prefs.filter
         let base = source.base
         let sort = prefs.sort
@@ -717,7 +724,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         if sort == .similar {
-            return similarList(out, hashes: hashes, threshold: prefs.loose == true ? 13 : 8,
+            return similarList(out, sim: sim, vectors: vectors, loose: prefs.loose == true, vision: vision,
                                groupsOnly: prefs.groupsOnly == true)
         }
 
@@ -764,26 +771,16 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     // MARK: 비슷한 것끼리
 
     /// 썸네일 지문이 가까운 것끼리 묶어서 앞에, 짝 없는 것은 뒤에 원래 순서대로
-    nonisolated static func similarList(_ assets: [PHAsset], hashes: [String: UInt64], threshold: Int,
-                                        groupsOnly: Bool) -> AssetList {
-        var idx: [Int] = []
-        var hs: [UInt64] = []
+    nonisolated static func similarList(_ assets: [PHAsset], sim: [String: SimPrint], vectors: [String: [Float]],
+                                        loose: Bool, vision: Float, groupsOnly: Bool) -> AssetList {
+        var items: [Similarity.Item] = []
         for (i, a) in assets.enumerated() {
-            if let h = hashes[a.localIdentifier], h != 0 { idx.append(i); hs.append(h) }
+            let id = a.localIdentifier
+            guard let p = sim[id] else { continue }
+            let aspect = Double(max(a.pixelWidth, 1)) / Double(max(a.pixelHeight, 1))
+            items.append(Similarity.Item(index: i, aspect: aspect, print: p, vector: vectors[id]))
         }
-        // 묶기: 각 묶음의 첫 항목(대표)과 비교한다. 비슷한 것의 비슷한 것으로 계속 이어 붙지 않게 (A~B, B~C라도 A와 C가 멀면 따로)
-        var reps: [UInt64] = []
-        var members: [[Int]] = []
-        for k in 0..<hs.count {
-            let h = hs[k]
-            var best = -1, bestD = threshold + 1
-            for (g, r) in reps.enumerated() {
-                let d = (h ^ r).nonzeroBitCount
-                if d < bestD { bestD = d; best = g; if d == 0 { break } }
-            }
-            if best >= 0 { members[best].append(idx[k]) } else { reps.append(h); members.append([idx[k]]) }
-        }
-        let multi = members.filter { $0.count > 1 }.sorted { $0[0] < $1[0] }
+        let multi = Similarity.groups(items, loose: loose, vision: vision).sorted { $0[0] < $1[0] }
         var ordered: [PHAsset] = []
         var sections: [GridSection] = []
         var grouped = Set<Int>()
@@ -807,14 +804,16 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     @Published private(set) var hashProgress: Double?
     private var hashing = false
-    var hashes: [String: UInt64] { store.hashes ?? [:] }
+    private(set) var vectors: [String: [Float]] = [:]
+    private var vectorsLoaded = false
+    var simPrints: [String: SimPrint] { store.sim ?? [:] }
 
-    /// 동영상·움직이는 항목의 썸네일 지문 만들기 (처음 한 번, 이후 새 항목만)
+    /// 동영상·움직이는 항목의 첫 화면 지문 만들기 (처음 한 번, 이후 새 항목만)
     func ensureHashes() {
-        guard !hashing else { return }
+        guard !hashing, vectorsLoaded else { return }
         hashing = true
         Task {
-            let known = store.hashes ?? [:]
+            let known = store.sim ?? [:]
             let animated = animatedIDs
             let missing = await Task.detached(priority: .utility) { () -> [String] in
                 var ids: [String] = []
@@ -828,15 +827,25 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             }.value
             if !missing.isEmpty { hashProgress = 0 }
             var done = 0
-            for start in stride(from: 0, to: missing.count, by: 48) {
-                let chunk = Array(missing[start..<min(start + 48, missing.count)])
-                let found = await Task.detached(priority: .utility) { Self.computeHashes(chunk) }.value
-                var h = store.hashes ?? [:]
-                h.merge(found) { $1 }
-                store.hashes = h
+            var sinceSave = 0
+            for start in stride(from: 0, to: missing.count, by: 32) {
+                let chunk = Array(missing[start..<min(start + 32, missing.count)])
+                let found = await Task.detached(priority: .utility) { Self.computeSim(chunk) }.value
+                var m = store.sim ?? [:]
+                for (id, r) in found {
+                    m[id] = r.0
+                    if let v = r.1 { vectors[id] = v }
+                }
+                store.sim = m
                 done += chunk.count
+                sinceSave += chunk.count
                 hashProgress = Double(done) / Double(missing.count)
                 scheduleSave()
+                if sinceSave >= 320 || done == missing.count {
+                    sinceSave = 0
+                    let snap = vectors
+                    await Task.detached(priority: .utility) { Similarity.saveVectors(snap) }.value
+                }
                 bump()
             }
             hashProgress = nil
@@ -844,11 +853,11 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
-    nonisolated static func computeHashes(_ ids: [String]) -> [String: UInt64] {
+    nonisolated static func computeSim(_ ids: [String]) -> [String: (SimPrint, [Float]?)] {
         var assets: [PHAsset] = []
         PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { a, _, _ in assets.append(a) }
         let lock = NSLock()
-        var out: [String: UInt64] = [:]
+        var out: [String: (SimPrint, [Float]?)] = [:]
         let opts = PHImageRequestOptions()
         opts.isSynchronous = true
         opts.deliveryMode = .highQualityFormat
@@ -857,35 +866,12 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         DispatchQueue.concurrentPerform(iterations: assets.count) { i in
             let a = assets[i]
             var img: UIImage?
-            PHImageManager.default().requestImage(for: a, targetSize: CGSize(width: 96, height: 96),
+            PHImageManager.default().requestImage(for: a, targetSize: CGSize(width: 300, height: 300),
                                                   contentMode: .aspectFit, options: opts) { im, _ in img = im }
-            let h = img.flatMap { dHash($0) } ?? 0
-            lock.lock(); out[a.localIdentifier] = h; lock.unlock()
+            guard let img, let r = Similarity.analyze(img) else { return }
+            lock.lock(); out[a.localIdentifier] = r; lock.unlock()
         }
         return out
-    }
-
-    /// 9×8 흑백으로 줄여 옆 칸과 밝기 비교 → 64비트 지문. 거의 단색(검은 첫 화면 등)이면 0
-    nonisolated static func dHash(_ image: UIImage) -> UInt64? {
-        guard let cg = image.cgImage else { return nil }
-        let w = 9, h = 8
-        var px = [UInt8](repeating: 0, count: w * h)
-        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
-        else { return nil }
-        ctx.interpolationQuality = .medium
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-        let mean = Double(px.reduce(0) { $0 + Int($1) }) / Double(px.count)
-        let variance = px.reduce(0.0) { $0 + pow(Double($1) - mean, 2) } / Double(px.count)
-        if variance < 25 { return 0 }
-        var bits: UInt64 = 0
-        for y in 0..<h {
-            for x in 0..<(w - 1) {
-                bits <<= 1
-                if px[y * w + x] > px[y * w + x + 1] { bits |= 1 }
-            }
-        }
-        return bits == 0 ? 1 : bits
     }
 
     // MARK: 사용자 설정 순서

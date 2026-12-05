@@ -19,6 +19,7 @@ private struct ReloadKey: Equatable {
     let prefs: ViewPrefs
     let query: String
     let sub: Set<String>
+    let vision: Double
 }
 
 private struct DragSelect {
@@ -86,6 +87,7 @@ struct GridContent: View {
     @State private var chipFrames: [String: CGRect] = [:]
     @State private var chipDragX: CGFloat = 0
     @State private var chipMoved = false
+    @AppStorage(Similarity.visionKey) private var simVision = Similarity.defaultVision
     @State private var chipGrab: CGFloat = 0
     @State private var chipGrabSet = false
     @State private var chipActions: PHAssetCollection?
@@ -277,7 +279,7 @@ struct GridContent: View {
         .onAppear { if searchMode { searchShown = true } }
         .onChange(of: sel.selecting) { _, v in viewer.selectionActive = v }
         .onDisappear { if sel.selecting { viewer.selectionActive = false } }
-        .task(id: ReloadKey(version: library.version, inbox: inbox.revision, prefs: prefs, query: query, sub: subSel)) {
+        .task(id: ReloadKey(version: library.version, inbox: inbox.revision, prefs: prefs, query: query, sub: subSel, vision: simVision)) {
             if !prefsLoaded {
                 prefsLoaded = true
                 if let k = prefsKey {
@@ -1336,11 +1338,14 @@ struct GridContent: View {
         let sizes = (p.sort == .sizeDesc || p.sort == .sizeAsc) ? library.sizes : [:]
         let order: [String]? = (p.sort == .custom && !isAlbum) ? (prefsKey.flatMap { library.customOrder($0) } ?? []) : nil
         let inboxIDs: Set<String>? = isInbox ? inbox.ids : nil
-        let hashes = p.sort == .similar ? library.hashes : [:]
+        let simOn = p.sort == .similar
+        let sim = simOn ? library.simPrints : [:]
+        let vectors = simOn ? library.vectors : [:]
+        let vision = Float(simVision)
         let result = await Task.detached(priority: .userInitiated) {
             PhotoLibrary.query(source: src, prefs: p, searchIDs: searchIDs, albumedIDs: albumed,
                                animatedIDs: animated, sizes: sizes, customOrder: order, inboxIDs: inboxIDs,
-                               hashes: hashes)
+                               sim: sim, vectors: vectors, vision: vision)
         }.value
         if Task.isCancelled { return }
         if hasInboxEntry {

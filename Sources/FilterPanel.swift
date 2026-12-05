@@ -41,6 +41,23 @@ struct FilterPanel: View {
                                 prefs.groupsOnly = prefs.groupsOnly == true ? nil : true
                             }
                         }
+                        if prefs.loose == true {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("비슷함 기준").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(String(format: "%.2f", simVision)).font(.footnote).monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                Slider(value: $simVision, in: 0.25...0.9, step: 0.05)
+                                HStack {
+                                    Text("엄격").font(.caption2)
+                                    Spacer()
+                                    Text("느슨").font(.caption2)
+                                }
+                                .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     if showMedia {
                         section("미디어 유형") {
@@ -95,10 +112,11 @@ struct FilterPanel: View {
     }
 
     @EnvironmentObject private var library: PhotoLibrary
+    @AppStorage(Similarity.visionKey) private var simVision = Similarity.defaultVision
 
     private var similarStatus: String {
         if let p = library.hashProgress { return "비슷한 것끼리 · 분석 중 \(Int(p * 100))%" }
-        return "비슷한 것끼리 · 분석 완료 \(library.hashes.count)개 (동영상·움직이는 항목 첫 화면)"
+        return "비슷한 것끼리 · 분석 완료 \(library.simPrints.count)개 (동영상·움직이는 항목 첫 화면)"
     }
 
     private func toggle<T: Hashable>(_ set: inout Set<T>, _ v: T) {
