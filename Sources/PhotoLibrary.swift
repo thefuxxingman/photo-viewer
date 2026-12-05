@@ -153,6 +153,15 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var version = 0
     @Published private(set) var albums: [PHAssetCollection] = []
     @Published private(set) var indexing = false
+    @Published private(set) var tree = AlbumTree()
+    /// 앨범 탭에 보일 앨범 (하위 앨범 제외)
+    var topAlbums: [PHAssetCollection] { albums.filter { !tree.classified.contains($0.localIdentifier) } }
+
+    func refreshAlbums() {
+        let all = Self.fetchAlbums()
+        albums = all
+        tree = AlbumTree.build(albums: all)
+    }
     private(set) var animatedIDs: Set<String> = []
     private(set) var albumedIDs: Set<String> = []
     var captions: [String: String] { store.captions }
@@ -179,7 +188,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         UserDefaults.standard.removeObject(forKey: "appTrash")   // 이전 앱 전용 휴지통 기록 정리 (항목은 다시 보임)
         store = Self.loadStore()
         Inbox.shared.load()
-        albums = Self.fetchAlbums()
+        refreshAlbums()
         rebuildAnimated()
         version += 1
         PHPhotoLibrary.shared().register(self)
@@ -265,7 +274,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             bump()
         }
         if sum.collections {
-            albums = Self.fetchAlbums()
+            refreshAlbums()
             albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed() }.value
             Inbox.shared.albumsChanged(albumed: albumedIDs)
             bump()
@@ -934,32 +943,119 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
     }
 
+    /// 이름 변경 (하위 앨범을 담은 분류 폴더 이름도 같이)
     func renameAlbum(_ album: PHAssetCollection, _ name: String) async {
+        let folder = tree.folderOf[album.localIdentifier].flatMap(AlbumTree.list)
         try? await PHPhotoLibrary.shared().performChanges {
             PHAssetCollectionChangeRequest(for: album)?.title = name
+            if let folder { PHCollectionListChangeRequest(for: folder)?.title = name }
         }
+        refreshAlbums()
     }
 
+    /// 앨범 삭제. 하위 앨범과 분류 폴더도 같이 지운다 (사진은 그대로)
     func deleteAlbum(_ album: PHAssetCollection) async {
-        try? await PHPhotoLibrary.shared().performChanges {
-            PHAssetCollectionChangeRequest.deleteAssetCollections([album] as NSArray)
+        let id = album.localIdentifier
+        let subtree = [id] + tree.descendants(id)
+        let albumsToDelete = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: subtree, options: nil)
+        let folderIDs = subtree.compactMap { tree.folderOf[$0] }
+        let folders = PHCollectionList.fetchCollectionLists(withLocalIdentifiers: folderIDs, options: nil)
+        // 부모의 분류 폴더가 비게 되면 그것도 정리
+        var emptyParentFolder: PHCollectionList?
+        if let p = tree.parent[id], (tree.children[p] ?? []).count <= 1, let fid = tree.folderOf[p] {
+            emptyParentFolder = AlbumTree.list(fid)
         }
+        try? await PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest.deleteAssetCollections(albumsToDelete)
+            if folders.count > 0 { PHCollectionListChangeRequest.deleteCollectionLists(folders) }
+            if let emptyParentFolder { PHCollectionListChangeRequest.deleteCollectionLists([emptyParentFolder] as NSArray) }
+        }
+        refreshAlbums()
     }
 
+    /// 앨범에 넣기. 하위 앨범에 넣으면 그 위 앨범들에도 같이 들어간다
     func add(ids: [String], to album: PHAssetCollection, moveFrom: PHAssetCollection?) async {
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        let targetID = album.localIdentifier
+        let ups = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: tree.ancestors(targetID), options: nil)
+        // 위 앨범에서 그 하위 앨범으로 옮길 때는 위 앨범에서 빼지 않는다 (하위는 위의 일부)
+        var removeFrom: [String] = []
+        if let moveFrom, !tree.ancestors(targetID).contains(moveFrom.localIdentifier) {
+            removeFrom = [moveFrom.localIdentifier] + tree.descendants(moveFrom.localIdentifier)
+            removeFrom.removeAll { $0 == targetID || tree.ancestors(targetID).contains($0) }
+        }
+        let removes = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: removeFrom, options: nil)
         try? await PHPhotoLibrary.shared().performChanges {
             PHAssetCollectionChangeRequest(for: album)?.addAssets(assets)
-            if let moveFrom { PHAssetCollectionChangeRequest(for: moveFrom)?.removeAssets(assets) }
+            ups.enumerateObjects { c, _, _ in PHAssetCollectionChangeRequest(for: c)?.addAssets(assets) }
+            removes.enumerateObjects { c, _, _ in PHAssetCollectionChangeRequest(for: c)?.removeAssets(assets) }
         }
         Inbox.shared.complete(ids)   // 앨범에 넣으면 정리함에서 빠진다
+        AlbumTree.noteRecent(targetID)
     }
 
+    /// 앨범에서 빼기. 그 아래 하위 앨범들에서도 같이 빠진다
     func remove(ids: [String], from album: PHAssetCollection) async {
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        let downs = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: tree.descendants(album.localIdentifier), options: nil)
         try? await PHPhotoLibrary.shared().performChanges {
             PHAssetCollectionChangeRequest(for: album)?.removeAssets(assets)
+            downs.enumerateObjects { c, _, _ in PHAssetCollectionChangeRequest(for: c)?.removeAssets(assets) }
         }
+    }
+
+    // MARK: 하위 앨범 (사진 앱의 'PhotoViewer 분류' 폴더 안에 실제 앨범으로 저장)
+
+    /// parent 앨범 아래에 하위 앨범 만들기
+    func createSubAlbum(_ name: String, under parent: PHAssetCollection) async -> PHAssetCollection? {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty, let folder = await ensureChildFolder(for: parent) else { return nil }
+        let box = Box()
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let ph = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: n)
+                    .placeholderForCreatedAssetCollection
+                box.id = ph.localIdentifier
+                PHCollectionListChangeRequest(for: folder)?.addChildCollections([ph] as NSArray)
+            }
+        } catch { return nil }
+        refreshAlbums()
+        return box.id.flatMap(Self.album)
+    }
+
+    /// 분류 폴더(맨 위) 찾기/만들기
+    private func ensureRoot() async -> PHCollectionList? {
+        if let r = AlbumTree.findRoot() { return r }
+        let box = Box()
+        try? await PHPhotoLibrary.shared().performChanges {
+            box.id = PHCollectionListChangeRequest.creationRequestForCollectionList(withTitle: AlbumTree.rootTitle)
+                .placeholderForCreatedCollectionList.localIdentifier
+        }
+        guard let id = box.id, let r = AlbumTree.list(id) else { return nil }
+        UserDefaults.standard.set(id, forKey: AlbumTree.rootKey)
+        return r
+    }
+
+    /// 이 앨범의 하위 앨범을 담는 폴더 찾기/만들기 (이름 = 앨범 이름)
+    private func ensureChildFolder(for album: PHAssetCollection) async -> PHCollectionList? {
+        let id = album.localIdentifier
+        if let fid = tree.folderOf[id], let f = AlbumTree.list(fid) { return f }
+        let container: PHCollectionList?
+        if let p = tree.parent[id] {
+            container = tree.folderOf[p].flatMap(AlbumTree.list)
+        } else {
+            container = await ensureRoot()
+        }
+        guard let container else { return nil }
+        let box = Box()
+        try? await PHPhotoLibrary.shared().performChanges {
+            let ph = PHCollectionListChangeRequest.creationRequestForCollectionList(withTitle: album.localizedTitle ?? "")
+                .placeholderForCreatedCollectionList
+            box.id = ph.localIdentifier
+            PHCollectionListChangeRequest(for: container)?.addChildCollections([ph] as NSArray)
+        }
+        refreshAlbums()
+        return box.id.flatMap(AlbumTree.list)
     }
 
     static func album(_ id: String) -> PHAssetCollection? {

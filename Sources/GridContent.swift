@@ -18,6 +18,7 @@ private struct ReloadKey: Equatable {
     let inbox: Int
     let prefs: ViewPrefs
     let query: String
+    let sub: Set<String>
 }
 
 private struct DragSelect {
@@ -71,6 +72,15 @@ struct GridContent: View {
     @State private var inboxScoped: [String] = []        // 이 탭 범위의 정리함 항목
     @State private var doneNotice: (ids: [String: Date], count: Int)?   // 완료 되돌리기
     @State private var doneNoticeID = UUID()
+    // 하위 앨범 (분류 칩)
+    @State private var subSel = Set<String>()            // 고른 하위 앨범 ("unc" = 미분류)
+    @State private var subCounts: [String: Int] = [:]
+    @State private var subTotal = 0
+    @State private var showNewSub = false
+    @State private var subName = ""
+    @State private var openChild: AlbumRoute?
+    @State private var renamingSub: PHAssetCollection?
+    @State private var deletingSub: PHAssetCollection?
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
@@ -197,6 +207,7 @@ struct GridContent: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                if isAlbum && !searchMode { subAlbumBar }
                 if sel.selecting { selectionBar }
                 if !sel.selecting && (hasInboxEntry || isInbox) { inboxBar }
                 if !sel.selecting && !searchMode && (prefs.filter.isActive || prefs.sort != defaultSort) {
@@ -248,7 +259,7 @@ struct GridContent: View {
         .onAppear { if searchMode { searchShown = true } }
         .onChange(of: sel.selecting) { _, v in viewer.selectionActive = v }
         .onDisappear { if sel.selecting { viewer.selectionActive = false } }
-        .task(id: ReloadKey(version: library.version, inbox: inbox.revision, prefs: prefs, query: query)) {
+        .task(id: ReloadKey(version: library.version, inbox: inbox.revision, prefs: prefs, query: query, sub: subSel)) {
             if !prefsLoaded {
                 prefsLoaded = true
                 if let k = prefsKey {
@@ -271,6 +282,40 @@ struct GridContent: View {
             Button("취소", role: .cancel) {}
         } message: {
             Text("앨범에서만 빼면 사진은 보관함에 남아요. 삭제하면 사진 앱의 '최근 삭제된 항목'으로 가고 30일간 복구할 수 있어요.")
+        }
+        .navigationDestination(item: $openChild) { r in
+            GridContent(title: r.title, source: .album(r.id))
+        }
+        .alert("새 하위 앨범", isPresented: $showNewSub) {
+            TextField("이름", text: $subName)
+            Button("만들기") {
+                let n = subName
+                guard let parent = currentAlbumID.flatMap(PhotoLibrary.album) else { return }
+                Task { _ = await library.createSubAlbum(n, under: parent) }
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("이 앨범 안에서 다시 나눠 볼 분류를 만들어요.")
+        }
+        .alert("이름 변경", isPresented: Binding(get: { renamingSub != nil }, set: { if !$0 { renamingSub = nil } })) {
+            TextField("이름", text: $subName)
+            Button("변경") {
+                if let a = renamingSub { let n = subName; Task { await library.renameAlbum(a, n) } }
+            }
+            Button("취소", role: .cancel) {}
+        }
+        .confirmationDialog("'\(deletingSub?.localizedTitle ?? "")' 하위 앨범 삭제",
+                            isPresented: Binding(get: { deletingSub != nil }, set: { if !$0 { deletingSub = nil } }),
+                            titleVisibility: .visible) {
+            Button("하위 앨범 삭제", role: .destructive) {
+                if let a = deletingSub {
+                    subSel.remove(a.localIdentifier)
+                    Task { await library.deleteAlbum(a) }
+                }
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("분류만 없어지고 사진은 이 앨범과 보관함에 그대로 남아요. 그 안의 하위 앨범도 같이 없어져요.")
         }
         .fullScreenCover(item: $playlist) { pl in
             ContinuousPlayerView(assets: pl.assets)
@@ -437,6 +482,101 @@ struct GridContent: View {
         sel.ids.removeAll()
     }
 
+    /// 앨범 위쪽: 경로 + 분류 칩 [전체] [하위 앨범들] [미분류] [+]
+    @ViewBuilder
+    private var subAlbumBar: some View {
+        if let albumID = currentAlbumID {
+            let kids = library.tree.children[albumID] ?? []
+            let path = library.tree.path(albumID)
+            VStack(alignment: .leading, spacing: 4) {
+                if path.count > 1 {
+                    Text(path.compactMap { PhotoLibrary.album($0)?.localizedTitle }.joined(separator: " › "))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal)
+                }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        if !kids.isEmpty {
+                            subChip("전체", count: subTotal, on: subSel.isEmpty) { subSel = [] }
+                            ForEach(kids, id: \.localIdentifier) { k in
+                                let id = k.localIdentifier
+                                subChip(k.localizedTitle ?? "", count: subCounts[id], on: subSel.contains(id),
+                                        hasKids: !(library.tree.children[id] ?? []).isEmpty) {
+                                    if subSel.contains(id) { subSel.remove(id) } else { subSel.insert(id) }
+                                }
+                                .contextMenu {
+                                    Button("열기", systemImage: "arrow.up.right.square") {
+                                        openChild = AlbumRoute(id: id, title: k.localizedTitle ?? "")
+                                    }
+                                    Button("이름 변경", systemImage: "pencil") {
+                                        subName = k.localizedTitle ?? ""
+                                        renamingSub = k
+                                    }
+                                    Button("하위 앨범 삭제", systemImage: "trash", role: .destructive) { deletingSub = k }
+                                }
+                            }
+                            subChip("미분류", count: subCounts["unc"], on: subSel.contains("unc")) {
+                                if subSel.contains("unc") { subSel.remove("unc") } else { subSel.insert("unc") }
+                            }
+                        }
+                        Button { subName = ""; showNewSub = true } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus")
+                                if kids.isEmpty { Text("하위 앨범") }
+                            }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10).padding(.vertical, 7)
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        // 칩 하나만 골랐으면 그 하위 앨범으로 들어가기
+                        if subSel.count == 1, let one = subSel.first, one != "unc",
+                           let k = kids.first(where: { $0.localIdentifier == one }) {
+                            Button {
+                                openChild = AlbumRoute(id: one, title: k.localizedTitle ?? "")
+                            } label: {
+                                Label("열기", systemImage: "chevron.right")
+                                    .labelStyle(.titleAndIcon)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 8).padding(.vertical, 7)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 4)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    /// 지금 칩으로 고른 하위 앨범들
+    private var pickedSubs: [PHAssetCollection] {
+        guard let id = currentAlbumID else { return [] }
+        return (library.tree.children[id] ?? []).filter { subSel.contains($0.localIdentifier) }
+    }
+
+    private func subChip(_ title: String, count: Int?, on: Bool, hasKids: Bool = false,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                if let count { Text("\(count)").monospacedDigit().opacity(0.7) }
+                if hasKids { Image(systemName: "square.stack").font(.system(size: 9, weight: .bold)).opacity(0.7) }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(on ? Color.white : Color.primary)
+            .padding(.horizontal, 11).padding(.vertical, 7)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(on ? .regular.tint(.accentColor).interactive() : .regular.interactive(), in: .capsule)
+    }
+
     /// 선택 모드: 제목 오른쪽 아래에 처분 메뉴 (선택 → 전체 선택 → 처분이 위쪽에서 한 번에)
     private var selectionBar: some View {
         let none = sel.ids.isEmpty
@@ -462,8 +602,14 @@ struct GridContent: View {
                     } label: { barIcon("star") }
                     if isAlbum {
                         Menu {
+                            Button("하위 앨범 · 다른 앨범에 넣기", systemImage: "plus.square.on.square") { picker = .add }
                             Button("다른 앨범으로 이동", systemImage: "arrow.right.square") { picker = .move }
-                            Button("다른 앨범에도 추가", systemImage: "plus.square.on.square") { picker = .add }
+                            ForEach(pickedSubs, id: \.localIdentifier) { k in
+                                Button("'\(k.localizedTitle ?? "")'에서 빼기", systemImage: "minus.square") {
+                                    let ids = Array(sel.ids)
+                                    Task { await library.remove(ids: ids, from: k); endSelection() }
+                                }
+                            }
                             Button("이 앨범에서 제거", systemImage: "minus.circle", role: .destructive) { removeFromAlbum(Array(sel.ids)) }
                         } label: { barIcon("rectangle.stack") }
                     } else {
@@ -1018,7 +1164,38 @@ struct GridContent: View {
             try? await Task.sleep(for: .milliseconds(250))
             if Task.isCancelled { return }
         }
-        let searchIDs: Set<String>? = q.isEmpty ? nil : library.searchIDs(q)
+        var searchIDs: Set<String>? = q.isEmpty ? nil : library.searchIDs(q)
+        // 하위 앨범 칩: 항목 수 계산 + 고른 분류만 남기기
+        if let albumID = currentAlbumID, !searchMode {
+            let kids = (library.tree.children[albumID] ?? []).map(\.localIdentifier)
+            let picked = subSel
+            let (counts, total, allowed) = await Task.detached(priority: .userInitiated) { () -> ([String: Int], Int, Set<String>?) in
+                func members(_ id: String) -> Set<String> {
+                    guard let c = PhotoLibrary.album(id) else { return [] }
+                    var s = Set<String>()
+                    PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in s.insert(a.localIdentifier) }
+                    return s
+                }
+                let parentIDs = members(albumID)
+                var counts: [String: Int] = [:]
+                var union = Set<String>()
+                var allowed = Set<String>()
+                for k in kids {
+                    let m = members(k).intersection(parentIDs)
+                    counts[k] = m.count
+                    union.formUnion(m)
+                    if picked.contains(k) { allowed.formUnion(m) }
+                }
+                let unclassified = parentIDs.subtracting(union)
+                counts["unc"] = unclassified.count
+                if picked.contains("unc") { allowed.formUnion(unclassified) }
+                return (counts, parentIDs.count, picked.isEmpty ? nil : allowed)
+            }.value
+            if Task.isCancelled { return }
+            subCounts = counts
+            subTotal = total
+            if let allowed { searchIDs = searchIDs.map { $0.intersection(allowed) } ?? allowed }
+        }
         let animated = library.animatedIDs
         let albumed: Set<String>? = prefs.filter.unalbumed && !isAlbum ? library.albumedIDs : nil
         let src = source, p = prefs

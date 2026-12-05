@@ -69,7 +69,7 @@ struct AlbumSettings: View {
                 }
             }
             .onAppear {
-                items = AlbumPrefs.ordered(library.albums, order: AlbumPrefs.decode(orderJSON))
+                items = AlbumPrefs.ordered(library.topAlbums, order: AlbumPrefs.decode(orderJSON))
                 hidden = Set(AlbumPrefs.decode(hiddenJSON))
             }
         }
@@ -155,7 +155,7 @@ struct AlbumsScreen: View {
 extension AlbumsScreen {
     var visibleAlbums: [PHAssetCollection] {
         let hidden = Set(AlbumPrefs.decode(hiddenJSON))
-        return AlbumPrefs.ordered(library.albums, order: AlbumPrefs.decode(orderJSON))
+        return AlbumPrefs.ordered(library.topAlbums, order: AlbumPrefs.decode(orderJSON))
             .filter { !hidden.contains($0.localIdentifier) }
     }
 }
@@ -193,7 +193,9 @@ struct AlbumCell: View {
                 VStack(alignment: .leading, spacing: 4) {
                     thumb
                     Text(album.localizedTitle ?? "").font(.subheadline.bold()).lineLimit(1)
-                    Text("\(count)개").font(.caption).foregroundStyle(.secondary)
+                    let subs = library.tree.children[album.localIdentifier]?.count ?? 0
+                    Text(subs > 0 ? "\(count)개 · 하위 앨범 \(subs)개" : "\(count)개")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -215,23 +217,57 @@ struct AlbumPicker: View {
     @EnvironmentObject private var library: PhotoLibrary
     @Environment(\.dismiss) private var dismiss
     @State private var showNew = false
+    @State private var newParent: PHAssetCollection?
     @State private var name = ""
+    @State private var expanded = Set<String>()
+
+    private struct Row: Identifiable {
+        let album: PHAssetCollection
+        let depth: Int
+        var id: String { album.localIdentifier }
+    }
+
+    /// 펼친 앨범의 하위 앨범까지 한 줄씩
+    private var rows: [Row] {
+        var out: [Row] = []
+        func add(_ a: PHAssetCollection, _ d: Int) {
+            out.append(Row(album: a, depth: d))
+            if expanded.contains(a.localIdentifier) {
+                for k in library.tree.children[a.localIdentifier] ?? [] { add(k, d + 1) }
+            }
+        }
+        for a in library.topAlbums where a.canPerform(.addContent) { add(a, 0) }
+        return out
+    }
+
+    private func pathTitle(_ id: String) -> String {
+        library.tree.path(id).compactMap { PhotoLibrary.album($0)?.localizedTitle }.joined(separator: " › ")
+    }
+
+    private var recents: [PHAssetCollection] {
+        Array(AlbumTree.recent().filter { $0 != excluding }.prefix(4).compactMap(PhotoLibrary.album))
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                Button { name = ""; showNew = true } label: {
+                Button { name = ""; newParent = nil; showNew = true } label: {
                     Label("새 앨범", systemImage: "plus")
                 }
-                ForEach(library.albums.filter { $0.localIdentifier != excluding && $0.canPerform(.addContent) },
-                        id: \.localIdentifier) { album in
-                    Button {
-                        onPick(album)
-                        dismiss()
-                    } label: {
-                        AlbumCell(album: album, compact: true)
+                if !recents.isEmpty {
+                    Section("최근 보낸 곳") {
+                        ForEach(recents, id: \.localIdentifier) { a in
+                            Button { pick(a) } label: {
+                                Label(pathTitle(a.localIdentifier), systemImage: "clock.arrow.circlepath")
+                            }
+                            .tint(.primary)
+                        }
                     }
-                    .buttonStyle(.plain)
+                }
+                Section("앨범") {
+                    ForEach(rows) { row in
+                        rowView(row)
+                    }
                 }
             }
             .navigationTitle(title)
@@ -241,19 +277,68 @@ struct AlbumPicker: View {
                     Button("취소") { dismiss() }
                 }
             }
-            .alert("새 앨범", isPresented: $showNew) {
+            .onAppear {
+                // 지금 보던 앨범의 위 앨범들은 펼쳐 둔다
+                if let ex = excluding { expanded.formUnion(library.tree.ancestors(ex)); expanded.insert(ex) }
+            }
+            .alert(newParent == nil ? "새 앨범" : "'\(newParent?.localizedTitle ?? "")' 안에 새 하위 앨범",
+                   isPresented: $showNew) {
                 TextField("이름", text: $name)
-                Button("만들기") {
-                    let n = name
-                    Task {
-                        if let album = await library.createAlbum(n) {
-                            onPick(album)
-                            dismiss()
-                        }
-                    }
-                }
+                Button("만들고 넣기") { createAndPick() }
                 Button("취소", role: .cancel) {}
             }
         }
+    }
+
+    private func rowView(_ row: Row) -> some View {
+        let id = row.id
+        let kids = library.tree.children[id] ?? []
+        return HStack(spacing: 8) {
+            Button { pick(row.album) } label: {
+                AlbumCell(album: row.album, compact: true)
+            }
+            .buttonStyle(.plain)
+            .disabled(id == excluding)
+            .opacity(id == excluding ? 0.4 : 1)
+            Button {
+                name = ""; newParent = row.album; showNew = true
+            } label: {
+                Image(systemName: "plus.circle").foregroundStyle(.secondary)
+                    .frame(minWidth: 32, minHeight: 40)
+            }
+            .buttonStyle(.plain)
+            if !kids.isEmpty {
+                Button {
+                    withAnimation {
+                        if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("\(kids.count)").font(.caption.weight(.semibold))
+                        Image(systemName: expanded.contains(id) ? "chevron.down" : "chevron.right")
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .frame(minWidth: 40, minHeight: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.leading, CGFloat(row.depth) * 22)
+    }
+
+    private func createAndPick() {
+        let n = name, parent = newParent
+        Task {
+            let made: PHAssetCollection?
+            if let parent { made = await library.createSubAlbum(n, under: parent) }
+            else { made = await library.createAlbum(n) }
+            if let made { pick(made) }
+        }
+    }
+
+    private func pick(_ a: PHAssetCollection) {
+        onPick(a)
+        dismiss()
     }
 }
