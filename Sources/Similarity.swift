@@ -18,11 +18,17 @@ enum Similarity {
     static let visionKey = "simVisionThreshold"
     static let defaultVision = 0.55
 
-    struct Item {
-        let index: Int
+    /// 한 장면의 지문 (썸네일 또는 첫 프레임)
+    struct View {
         let aspect: Double
         let print: SimPrint
         let vector: [Float]?
+    }
+
+    /// 항목 하나: 썸네일과 첫 프레임이 다르면 둘 다 가지고, 어느 쪽이든 맞으면 같은 묶음
+    struct Item {
+        let index: Int
+        let views: [View]
     }
 
     // MARK: 분석
@@ -128,7 +134,7 @@ enum Similarity {
     }
 
     /// 거의 같음: 같은 영상·움짤의 다른 파일 (크기·화질·포맷만 다름)
-    static func nearlySame(_ a: Item, _ b: Item) -> Bool {
+    static func nearlySame(_ a: View, _ b: View) -> Bool {
         guard !a.print.flat, !b.print.flat else { return false }
         guard abs(a.aspect - b.aspect) / max(a.aspect, b.aspect) < 0.04 else { return false }
         guard cDist(a.print, b.print) <= 16 else { return false }
@@ -138,7 +144,7 @@ enum Similarity {
     }
 
     /// 비슷함: 같은 캐릭터의 비슷한 구도 (한 시퀀스, 자세·구도가 살짝 바뀐 정도)
-    static func similar(_ a: Item, _ b: Item, vision: Float) -> Bool {
+    static func similar(_ a: View, _ b: View, vision: Float) -> Bool {
         guard abs(a.aspect - b.aspect) / max(a.aspect, b.aspect) < 0.2 else { return false }
         guard cDist(a.print, b.print) <= 38 else { return false }
         if let va = a.vector, let vb = b.vector {
@@ -152,13 +158,20 @@ enum Similarity {
     // MARK: 묶기
 
     /// 묶음마다 첫 항목(대표)과 비교. 비슷한 것의 비슷한 것으로 계속 이어 붙지 않게
+    static func match(_ a: Item, _ b: Item, loose: Bool, vision: Float) -> Bool {
+        for x in a.views {
+            for y in b.views where loose ? similar(x, y, vision: vision) : nearlySame(x, y) { return true }
+        }
+        return false
+    }
+
     static func groups(_ items: [Item], loose: Bool, vision: Float) -> [[Int]] {
         var reps: [Item] = []
         var members: [[Int]] = []
         for it in items {
             var found = -1
             for (g, r) in reps.enumerated() {
-                if loose ? similar(it, r, vision: vision) : nearlySame(it, r) { found = g; break }
+                if match(it, r, loose: loose, vision: vision) { found = g; break }
             }
             if found >= 0 { members[found].append(it.index) } else { reps.append(it); members.append([it.index]) }
         }

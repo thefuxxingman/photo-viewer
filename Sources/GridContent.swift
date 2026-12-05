@@ -1340,12 +1340,13 @@ struct GridContent: View {
         let inboxIDs: Set<String>? = isInbox ? inbox.ids : nil
         let simOn = p.sort == .similar
         let sim = simOn ? library.simPrints : [:]
+        let simF = simOn ? library.simFirst : [:]
         let vectors = simOn ? library.vectors : [:]
         let vision = Float(simVision)
         let result = await Task.detached(priority: .userInitiated) {
             PhotoLibrary.query(source: src, prefs: p, searchIDs: searchIDs, albumedIDs: albumed,
                                animatedIDs: animated, sizes: sizes, customOrder: order, inboxIDs: inboxIDs,
-                               sim: sim, vectors: vectors, vision: vision)
+                               sim: sim, simF: simF, vectors: vectors, vision: vision)
         }.value
         if Task.isCancelled { return }
         if hasInboxEntry {

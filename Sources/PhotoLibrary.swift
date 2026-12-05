@@ -1,4 +1,6 @@
 import Photos
+import AVFoundation
+import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
@@ -139,7 +141,9 @@ struct AnalysisStore: Codable {
     var search: [String: String] = [:]
     var sizes: [String: Int64]? = nil
     var hashes: [String: UInt64]? = nil   // (이전 방식, 쓰지 않음)
-    var sim: [String: SimPrint]? = nil    // 비슷한 것끼리 지문
+    var sim: [String: SimPrint]? = nil    // 비슷한 것끼리 지문 (썸네일)
+    var simF: [String: SimPrint]? = nil   // 첫 프레임 지문 (썸네일과 다를 때만)
+    var simFDone: Set<String>? = nil      // 첫 프레임까지 확인한 항목
 }
 
 private struct ChangeSummary: @unchecked Sendable {
@@ -275,7 +279,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 store.search[id] = nil
                 store.webp.remove(id)
             }
-            for id in sum.deleted { store.webpAnimated[id] = nil; store.sim?[id] = nil; vectors[id] = nil }
+            for id in sum.deleted { store.webpAnimated[id] = nil; store.sim?[id] = nil; store.simF?[id] = nil; store.simFDone?.remove(id); vectors[id] = nil; vectors[id + "#f"] = nil }
             if store.sizes != nil { for id in touched { store.sizes?[id] = nil } }
             store.captions.merge(sum.index.captions) { $1 }
             store.search.merge(sum.index.search) { $1 }
@@ -621,7 +625,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     nonisolated static func query(source: Source, prefs: ViewPrefs, searchIDs: Set<String>?,
                                   albumedIDs: Set<String>?, animatedIDs: Set<String>,
                                   sizes: [String: Int64], customOrder: [String]? = nil,
-                                  inboxIDs: Set<String>? = nil, sim: [String: SimPrint] = [:],
+                                  inboxIDs: Set<String>? = nil, sim: [String: SimPrint] = [:], simF: [String: SimPrint] = [:],
                                   vectors: [String: [Float]] = [:], vision: Float = 0.55) -> AssetList {
         let f = prefs.filter
         let base = source.base
@@ -724,7 +728,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         if sort == .similar {
-            return similarList(out, sim: sim, vectors: vectors, loose: prefs.loose == true, vision: vision,
+            return similarList(out, sim: sim, simF: simF, vectors: vectors, loose: prefs.loose == true, vision: vision,
                                groupsOnly: prefs.groupsOnly == true)
         }
 
@@ -771,14 +775,17 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     // MARK: 비슷한 것끼리
 
     /// 썸네일 지문이 가까운 것끼리 묶어서 앞에, 짝 없는 것은 뒤에 원래 순서대로
-    nonisolated static func similarList(_ assets: [PHAsset], sim: [String: SimPrint], vectors: [String: [Float]],
+    nonisolated static func similarList(_ assets: [PHAsset], sim: [String: SimPrint], simF: [String: SimPrint],
+                                        vectors: [String: [Float]],
                                         loose: Bool, vision: Float, groupsOnly: Bool) -> AssetList {
         var items: [Similarity.Item] = []
         for (i, a) in assets.enumerated() {
             let id = a.localIdentifier
             guard let p = sim[id] else { continue }
             let aspect = Double(max(a.pixelWidth, 1)) / Double(max(a.pixelHeight, 1))
-            items.append(Similarity.Item(index: i, aspect: aspect, print: p, vector: vectors[id]))
+            var views = [Similarity.View(aspect: aspect, print: p, vector: vectors[id])]
+            if let f = simF[id] { views.append(Similarity.View(aspect: aspect, print: f, vector: vectors[id + "#f"])) }
+            items.append(Similarity.Item(index: i, views: views))
         }
         let multi = Similarity.groups(items, loose: loose, vision: vision).sorted { $0[0] < $1[0] }
         var ordered: [PHAsset] = []
@@ -807,13 +814,16 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private(set) var vectors: [String: [Float]] = [:]
     private var vectorsLoaded = false
     var simPrints: [String: SimPrint] { store.sim ?? [:] }
+    var simFirst: [String: SimPrint] { store.simF ?? [:] }
 
     /// 동영상·움직이는 항목의 첫 화면 지문 만들기 (처음 한 번, 이후 새 항목만)
     func ensureHashes() {
         guard !hashing, vectorsLoaded else { return }
         hashing = true
         Task {
-            let known = store.sim ?? [:]
+            let thumbs = store.sim ?? [:]
+            let firstDone = store.simFDone ?? []
+            let known = thumbs.filter { firstDone.contains($0.key) }
             let animated = animatedIDs
             let missing = await Task.detached(priority: .utility) { () -> [String] in
                 var ids: [String] = []
@@ -832,11 +842,18 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 let chunk = Array(missing[start..<min(start + 32, missing.count)])
                 let found = await Task.detached(priority: .utility) { Self.computeSim(chunk) }.value
                 var m = store.sim ?? [:]
+                var mf = store.simF ?? [:]
+                var fd = store.simFDone ?? []
                 for (id, r) in found {
-                    m[id] = r.0
-                    if let v = r.1 { vectors[id] = v }
+                    m[id] = r.thumb
+                    if let v = r.thumbVec { vectors[id] = v }
+                    mf[id] = r.first
+                    vectors[id + "#f"] = r.firstVec
+                    fd.insert(id)
                 }
                 store.sim = m
+                store.simF = mf
+                store.simFDone = fd
                 done += chunk.count
                 sinceSave += chunk.count
                 hashProgress = Double(done) / Double(missing.count)
@@ -853,11 +870,18 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
-    nonisolated static func computeSim(_ ids: [String]) -> [String: (SimPrint, [Float]?)] {
+    struct SimResult: Sendable {
+        var thumb: SimPrint
+        var thumbVec: [Float]?
+        var first: SimPrint?
+        var firstVec: [Float]?
+    }
+
+    nonisolated static func computeSim(_ ids: [String]) -> [String: SimResult] {
         var assets: [PHAsset] = []
         PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { a, _, _ in assets.append(a) }
         let lock = NSLock()
-        var out: [String: (SimPrint, [Float]?)] = [:]
+        var out: [String: SimResult] = [:]
         let opts = PHImageRequestOptions()
         opts.isSynchronous = true
         opts.deliveryMode = .highQualityFormat
@@ -868,10 +892,58 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             var img: UIImage?
             PHImageManager.default().requestImage(for: a, targetSize: CGSize(width: 300, height: 300),
                                                   contentMode: .aspectFit, options: opts) { im, _ in img = im }
-            guard let img, let r = Similarity.analyze(img) else { return }
+            guard let img, let t = Similarity.analyze(img) else { return }
+            var r = SimResult(thumb: t.0, thumbVec: t.1)
+            // 실제 첫 프레임: 썸네일과 다르면 따로 저장 (어느 쪽이든 맞으면 같은 묶음)
+            if let first = firstFrame(a), let f = Similarity.analyze(first) {
+                let same = Similarity.pDist(f.0, t.0) <= 12 && Similarity.cDist(f.0, t.0) <= 8
+                if !same { r.first = f.0; r.firstVec = f.1 }
+            }
             lock.lock(); out[a.localIdentifier] = r; lock.unlock()
         }
         return out
+    }
+
+    /// 영상·움짤의 진짜 첫 프레임 (사진 앱 썸네일은 다른 장면일 수 있다)
+    nonisolated static func firstFrame(_ asset: PHAsset) -> UIImage? {
+        if asset.mediaType == .video {
+            let sem = DispatchSemaphore(value: 0)
+            var av: AVAsset?
+            let o = PHVideoRequestOptions()
+            o.isNetworkAccessAllowed = true
+            o.deliveryMode = .fastFormat
+            PHImageManager.default().requestAVAsset(forVideo: asset, options: o) { a, _, _ in av = a; sem.signal() }
+            _ = sem.wait(timeout: .now() + 20)
+            guard let av else { return nil }
+            let gen = AVAssetImageGenerator(asset: av)
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 300, height: 300)
+            gen.requestedTimeToleranceBefore = .zero
+            gen.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 30)
+            let sem2 = DispatchSemaphore(value: 0)
+            var cg: CGImage?
+            gen.generateCGImageAsynchronously(for: .zero) { c, _, _ in cg = c; sem2.signal() }
+            _ = sem2.wait(timeout: .now() + 20)
+            return cg.map { UIImage(cgImage: $0) }
+        }
+        // 움짤: 원본 파일의 0번 프레임
+        guard let r = originalResource(asset) else { return nil }
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        let sem = DispatchSemaphore(value: 0)
+        var data = Data()
+        var ok = false
+        PHAssetResourceManager.default().requestData(for: r, options: opts, dataReceivedHandler: { data.append($0) }) { err in
+            ok = err == nil
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 30)
+        guard ok, let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let thumbOpts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                          kCGImageSourceThumbnailMaxPixelSize: 300,
+                                          kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     // MARK: 사용자 설정 순서
