@@ -34,7 +34,7 @@ struct FilterPanel: View {
                         }
                     }
                     if prefs.sort == .similar {
-                        section("비슷한 것끼리 · 동영상과 움직이는 항목의 첫 화면을 비교해요") {
+                        section(similarStatus) {
                             chip("거의 같음", on: prefs.loose != true) { prefs.loose = nil }
                             chip("비슷함", on: prefs.loose == true) { prefs.loose = true }
                             chip("묶음만 보기", on: prefs.groupsOnly == true) {
@@ -92,6 +92,13 @@ struct FilterPanel: View {
         }
         .presentationDetents([.medium, .large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+    }
+
+    @EnvironmentObject private var library: PhotoLibrary
+
+    private var similarStatus: String {
+        if let p = library.hashProgress { return "비슷한 것끼리 · 분석 중 \(Int(p * 100))%" }
+        return "비슷한 것끼리 · 분석 완료 \(library.hashes.count)개 (동영상·움직이는 항목 첫 화면)"
     }
 
     private func toggle<T: Hashable>(_ set: inout Set<T>, _ v: T) {

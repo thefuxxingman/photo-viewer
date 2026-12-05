@@ -83,7 +83,10 @@ struct GridContent: View {
     @State private var deletingSub: PHAssetCollection?
     @State private var subOrder: [String]?                // 칩 순서를 끌어서 바꾸는 중 (화면용)
     @State private var draggingSub: String?
-    @State private var lastSubSwap: (target: String, time: Date)?   // 방금 자리를 바꾼 칩 (떨림 방지)
+    @State private var chipFrames: [String: CGRect] = [:]
+    @State private var chipDragX: CGFloat = 0
+    @State private var chipMoved = false
+    @State private var chipActions: PHAssetCollection?
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
@@ -331,6 +334,18 @@ struct GridContent: View {
         } message: {
             Text("분류만 없어지고 사진은 이 앨범과 보관함에 그대로 남아요. 그 안의 하위 앨범도 같이 없어져요.")
         }
+        .confirmationDialog(chipActions?.localizedTitle ?? "",
+                            isPresented: Binding(get: { chipActions != nil }, set: { if !$0 { chipActions = nil } }),
+                            titleVisibility: .visible) {
+            if let k = chipActions {
+                Button("열기") { openChild = AlbumRoute(id: k.localIdentifier, title: k.localizedTitle ?? "") }
+                Button("이름 변경") { subName = k.localizedTitle ?? ""; renamingSub = k }
+                Button("하위 앨범 삭제", role: .destructive) { deletingSub = k }
+                Button("취소", role: .cancel) {}
+            }
+        } message: {
+            Text("꾹 누른 채 옆으로 끌면 순서를 바꿀 수 있어요.")
+        }
         .fullScreenCover(item: $playlist) { pl in
             ContinuousPlayerView(assets: pl.assets)
         }
@@ -523,25 +538,40 @@ struct GridContent: View {
                                         onOpen: { openChild = AlbumRoute(id: id, title: k.localizedTitle ?? "") }) {
                                     if subSel.contains(id) { subSel.remove(id) } else { subSel.insert(id) }
                                 }
-                                .opacity(draggingSub == id ? 0.4 : 1)
-                                .onDrag {
-                                    draggingSub = id
-                                    subOrder = kids.map(\.localIdentifier)
-                                    return NSItemProvider(object: id as NSString)
-                                }
-                                .onDrop(of: [.text], delegate: ChipDrop(
-                                    onEnter: { moveSub(onto: id) },
-                                    onPerform: { commitSubOrder(albumID) }))
-                                .contextMenu {
-                                    Button("열기", systemImage: "arrow.up.right.square") {
-                                        openChild = AlbumRoute(id: id, title: k.localizedTitle ?? "")
-                                    }
-                                    Button("이름 변경", systemImage: "pencil") {
-                                        subName = k.localizedTitle ?? ""
-                                        renamingSub = k
-                                    }
-                                    Button("하위 앨범 삭제", systemImage: "trash", role: .destructive) { deletingSub = k }
-                                }
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chips")) } action: { chipFrames[id] = $0 }
+                                .scaleEffect(draggingSub == id ? 1.12 : 1)
+                                .shadow(color: .black.opacity(draggingSub == id ? 0.25 : 0), radius: 6, y: 2)
+                                .offset(x: draggingSub == id ? chipDragX - (chipFrames[id]?.midX ?? chipDragX) : 0)
+                                .zIndex(draggingSub == id ? 1 : 0)
+                                // 꾹 누른 채 움직이면 순서 바꾸기, 움직이지 않고 떼면 메뉴
+                                .highPriorityGesture(
+                                    LongPressGesture(minimumDuration: 0.35)
+                                        .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("chips")))
+                                        .onChanged { v in
+                                            guard case .second(true, let d) = v else { return }
+                                            if draggingSub == nil {
+                                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                                subOrder = kids.map(\.localIdentifier)
+                                                chipMoved = false
+                                                chipDragX = chipFrames[id]?.midX ?? 0
+                                                withAnimation(.snappy(duration: 0.15)) { draggingSub = id }
+                                            }
+                                            if let d {
+                                                if abs(d.translation.width) > 8 { chipMoved = true }
+                                                chipDragX = d.location.x
+                                                if chipMoved { reorderChip(id, at: d.location.x) }
+                                            }
+                                        }
+                                        .onEnded { _ in
+                                            if chipMoved {
+                                                commitSubOrder(albumID)
+                                            } else {
+                                                withAnimation(.snappy(duration: 0.15)) { draggingSub = nil }
+                                                subOrder = nil
+                                                chipActions = k
+                                            }
+                                        }
+                                )
                             }
                             subChip("미분류", count: subCounts["unc"], on: subSel.contains("unc")) {
                                 if subSel.contains("unc") { subSel.remove("unc") } else { subSel.insert("unc") }
@@ -560,11 +590,10 @@ struct GridContent: View {
                     }
                     .padding(.horizontal)
                     .padding(.vertical, 4)
+                    .coordinateSpace(.named("chips"))
                 }
                 .scrollIndicators(.hidden)
-                .onDragSessionUpdated { session in
-                    if case .ended = session.phase { commitSubOrder(albumID) }
-                }
+                .scrollDisabled(draggingSub != nil)
             }
             .padding(.vertical, 2)
         }
@@ -626,27 +655,26 @@ struct GridContent: View {
     }
 
     /// 끄는 칩이 다른 칩 위로 오면 그 자리로
-    /// 자리를 바꾸면 바꾼 칩이 손가락 밑으로 다시 들어오므로, 다른 칩에 닿기 전까지 그 칩은 무시한다
-    private func moveSub(onto target: String) {
-        guard let d = draggingSub else { return }
-        if target == d { lastSubSwap = nil; return }    // 자기 자리로 돌아오면 다시 바꿀 수 있게
-        if let last = lastSubSwap {
-            if last.target == target { return }
-            if Date().timeIntervalSince(last.time) < 0.25 { return }
+    /// 손가락이 옆 칩의 가운데를 넘어가면 자리를 바꾼다 (바꾼 뒤엔 그 칩이 반대편에 있어서 되돌아가지 않음)
+    private func reorderChip(_ d: String, at x: CGFloat) {
+        guard var order = subOrder, let from = order.firstIndex(of: d) else { return }
+        for (k, other) in order.enumerated() where other != d {
+            guard let f = chipFrames[other], x >= f.minX, x <= f.maxX else { continue }
+            if (k > from && x > f.midX) || (k < from && x < f.midX) {
+                order.remove(at: from)
+                order.insert(d, at: k)
+                withAnimation(.snappy(duration: 0.2)) { subOrder = order }
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+            return
         }
-        guard var order = subOrder, let from = order.firstIndex(of: d), let to = order.firstIndex(of: target) else { return }
-        order.remove(at: from)
-        order.insert(d, at: to)
-        lastSubSwap = (target, Date())
-        withAnimation(.snappy(duration: 0.22)) { subOrder = order }
     }
 
     /// 놓으면 사진 앱 폴더 순서에도 저장
     private func commitSubOrder(_ albumID: String) {
         guard draggingSub != nil else { return }
         let order = subOrder
-        draggingSub = nil
-        lastSubSwap = nil
+        withAnimation(.snappy(duration: 0.2)) { draggingSub = nil }
         guard let order else { return }
         Task {
             await library.reorderSubAlbums(of: albumID, order)
@@ -994,7 +1022,6 @@ struct GridContent: View {
     private func cellDragMoved(_ id: String, _ local: CGPoint) {
         lastDragEvent = Date()
         exitCheck?.cancel()
-        if draggingSub != nil { return }   // 하위 앨범 칩을 끄는 중
         if dragIDs == nil {
             startDrag(pendingDragID ?? id)
             return
@@ -1670,14 +1697,6 @@ private struct CellDrop: DropDelegate {
 }
 
 /// 그리드 전체: 손가락 위치 전달, '이동'으로 표시
-private struct ChipDrop: DropDelegate {
-    let onEnter: () -> Void
-    let onPerform: () -> Void
-    func dropEntered(info: DropInfo) { onEnter() }
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool { onPerform(); return true }
-}
-
 private struct GridDrop: DropDelegate {
     let onUpdate: (CGPoint) -> Void
     let onExit: () -> Void

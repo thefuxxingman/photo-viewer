@@ -717,7 +717,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         if sort == .similar {
-            return similarList(out, hashes: hashes, threshold: prefs.loose == true ? 12 : 6,
+            return similarList(out, hashes: hashes, threshold: prefs.loose == true ? 22 : 14,
                                groupsOnly: prefs.groupsOnly == true)
         }
 
