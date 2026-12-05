@@ -86,6 +86,8 @@ struct GridContent: View {
     @State private var chipFrames: [String: CGRect] = [:]
     @State private var chipDragX: CGFloat = 0
     @State private var chipMoved = false
+    @State private var chipGrab: CGFloat = 0
+    @State private var chipGrabSet = false
     @State private var chipActions: PHAssetCollection?
 
     private let spacing: CGFloat = 2
@@ -541,8 +543,10 @@ struct GridContent: View {
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chips")) } action: { chipFrames[id] = $0 }
                                 .scaleEffect(draggingSub == id ? 1.12 : 1)
                                 .shadow(color: .black.opacity(draggingSub == id ? 0.25 : 0), radius: 6, y: 2)
-                                .offset(x: draggingSub == id ? chipDragX - (chipFrames[id]?.midX ?? chipDragX) : 0)
+                                .offset(x: draggingSub == id ? chipDragX - chipGrab - (chipFrames[id]?.midX ?? chipDragX) : 0)
                                 .zIndex(draggingSub == id ? 1 : 0)
+                                // 끄는 칩은 자리가 바뀌어도 애니메이션 없이 손가락 밑에 그대로 (튕겨 나가지 않게)
+                                .transaction { t in if draggingSub == id { t.animation = nil } }
                                 // 꾹 누른 채 움직이면 순서 바꾸기, 움직이지 않고 떼면 메뉴
                                 .highPriorityGesture(
                                     LongPressGesture(minimumDuration: 0.35)
@@ -554,12 +558,19 @@ struct GridContent: View {
                                                 subOrder = kids.map(\.localIdentifier)
                                                 chipMoved = false
                                                 chipDragX = chipFrames[id]?.midX ?? 0
-                                                withAnimation(.snappy(duration: 0.15)) { draggingSub = id }
+                                                chipGrab = 0
+                                                chipGrabSet = false
+                                                draggingSub = id
                                             }
                                             if let d {
+                                                if !chipGrabSet {
+                                                    // 잡은 위치를 기억해서 칩이 손가락 쪽으로 튀지 않게
+                                                    chipGrab = d.startLocation.x - (chipFrames[id]?.midX ?? d.startLocation.x)
+                                                    chipGrabSet = true
+                                                }
                                                 if abs(d.translation.width) > 8 { chipMoved = true }
                                                 chipDragX = d.location.x
-                                                if chipMoved { reorderChip(id, at: d.location.x) }
+                                                if chipMoved { reorderChip(id, at: d.location.x - chipGrab) }
                                             }
                                         }
                                         .onEnded { _ in

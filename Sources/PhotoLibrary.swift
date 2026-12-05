@@ -717,7 +717,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         if sort == .similar {
-            return similarList(out, hashes: hashes, threshold: prefs.loose == true ? 22 : 14,
+            return similarList(out, hashes: hashes, threshold: prefs.loose == true ? 13 : 8,
                                groupsOnly: prefs.groupsOnly == true)
         }
 
@@ -771,23 +771,19 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         for (i, a) in assets.enumerated() {
             if let h = hashes[a.localIdentifier], h != 0 { idx.append(i); hs.append(h) }
         }
-        // 묶기 (union-find)
-        var parent = Array(0..<idx.count)
-        func find(_ x: Int) -> Int {
-            var x = x
-            while parent[x] != x { parent[x] = parent[parent[x]]; x = parent[x] }
-            return x
-        }
-        for i in 0..<hs.count {
-            let hi = hs[i]
-            for j in (i + 1)..<max(i + 1, hs.count) where (hi ^ hs[j]).nonzeroBitCount <= threshold {
-                let a = find(i), b = find(j)
-                if a != b { parent[max(a, b)] = min(a, b) }
+        // 묶기: 각 묶음의 첫 항목(대표)과 비교한다. 비슷한 것의 비슷한 것으로 계속 이어 붙지 않게 (A~B, B~C라도 A와 C가 멀면 따로)
+        var reps: [UInt64] = []
+        var members: [[Int]] = []
+        for k in 0..<hs.count {
+            let h = hs[k]
+            var best = -1, bestD = threshold + 1
+            for (g, r) in reps.enumerated() {
+                let d = (h ^ r).nonzeroBitCount
+                if d < bestD { bestD = d; best = g; if d == 0 { break } }
             }
+            if best >= 0 { members[best].append(idx[k]) } else { reps.append(h); members.append([idx[k]]) }
         }
-        var groups: [Int: [Int]] = [:]
-        for k in 0..<idx.count { groups[find(k), default: []].append(idx[k]) }
-        let multi = groups.values.filter { $0.count > 1 }.map { $0.sorted() }.sorted { $0[0] < $1[0] }
+        let multi = members.filter { $0.count > 1 }.sorted { $0[0] < $1[0] }
         var ordered: [PHAsset] = []
         var sections: [GridSection] = []
         var grouped = Set<Int>()
