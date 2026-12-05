@@ -25,7 +25,8 @@ struct RootView: View {
                         NavigationStack { GridContent(title: "움직이는 항목", source: .animated) }.modifier(TabSwipe(tab: $tab))
                     }
                     Tab("앨범", systemImage: "rectangle.stack", value: 4) {
-                        NavigationStack { AlbumsScreen() }.modifier(TabSwipe(tab: $tab))
+                        // 앨범은 칩을 가로로 많이 넘기므로 스와이프 탭 전환을 쓰지 않는다
+                        NavigationStack { AlbumsScreen() }
                     }
                 }
                 .onAppear { library.start() }

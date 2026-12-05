@@ -1023,6 +1023,28 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return box.id.flatMap(Self.album)
     }
 
+    /// 하위 앨범 순서 바꾸기 (사진 앱 폴더 안 순서에 저장)
+    func reorderSubAlbums(of albumID: String, _ order: [String]) async {
+        guard let fid = tree.folderOf[albumID], let folder = AlbumTree.list(fid) else { return }
+        let r = PHCollection.fetchCollections(in: folder, options: nil)
+        var cur = (0..<r.count).map { r.object(at: $0).localIdentifier }
+        // 하위 앨범은 원하는 순서대로 앞에, 하위 폴더는 뒤에 그대로
+        let wanted = order.filter { cur.contains($0) } + cur.filter { !order.contains($0) }
+        var moves: [(Int, Int)] = []
+        for (i, id) in wanted.enumerated() where cur[i] != id {
+            guard let j = cur.firstIndex(of: id) else { continue }
+            moves.append((j, i))
+            cur.remove(at: j)
+            cur.insert(id, at: i)
+        }
+        guard !moves.isEmpty else { return }
+        try? await PHPhotoLibrary.shared().performChanges {
+            guard let req = PHCollectionListChangeRequest(for: folder, childCollections: r) else { return }
+            for (from, to) in moves { req.moveChildCollections(at: IndexSet(integer: from), to: to) }
+        }
+        refreshAlbums()
+    }
+
     /// 분류 폴더(맨 위) 찾기/만들기
     private func ensureRoot() async -> PHCollectionList? {
         if let r = AlbumTree.findRoot() { return r }

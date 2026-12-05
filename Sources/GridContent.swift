@@ -81,6 +81,8 @@ struct GridContent: View {
     @State private var openChild: AlbumRoute?
     @State private var renamingSub: PHAssetCollection?
     @State private var deletingSub: PHAssetCollection?
+    @State private var subOrder: [String]?                // 칩 순서를 끌어서 바꾸는 중 (화면용)
+    @State private var draggingSub: String?
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
@@ -500,12 +502,22 @@ struct GridContent: View {
                     HStack(spacing: 6) {
                         if !kids.isEmpty {
                             subChip("전체", count: subTotal, on: subSel.isEmpty) { subSel = [] }
-                            ForEach(kids, id: \.localIdentifier) { k in
+                            ForEach(orderedKids(kids), id: \.localIdentifier) { k in
                                 let id = k.localIdentifier
                                 subChip(k.localizedTitle ?? "", count: subCounts[id], on: subSel.contains(id),
-                                        hasKids: !(library.tree.children[id] ?? []).isEmpty) {
+                                        hasKids: !(library.tree.children[id] ?? []).isEmpty,
+                                        onOpen: { openChild = AlbumRoute(id: id, title: k.localizedTitle ?? "") }) {
                                     if subSel.contains(id) { subSel.remove(id) } else { subSel.insert(id) }
                                 }
+                                .opacity(draggingSub == id ? 0.4 : 1)
+                                .onDrag {
+                                    draggingSub = id
+                                    subOrder = kids.map(\.localIdentifier)
+                                    return NSItemProvider(object: id as NSString)
+                                }
+                                .onDrop(of: [.text], delegate: ChipDrop(
+                                    onEnter: { moveSub(onto: id) },
+                                    onPerform: { commitSubOrder(albumID) }))
                                 .contextMenu {
                                     Button("열기", systemImage: "arrow.up.right.square") {
                                         openChild = AlbumRoute(id: id, title: k.localizedTitle ?? "")
@@ -531,27 +543,28 @@ struct GridContent: View {
                         }
                         .buttonStyle(.plain)
                         .glassEffect(.regular.interactive(), in: .capsule)
-                        // 칩 하나만 골랐으면 그 하위 앨범으로 들어가기
-                        if subSel.count == 1, let one = subSel.first, one != "unc",
-                           let k = kids.first(where: { $0.localIdentifier == one }) {
-                            Button {
-                                openChild = AlbumRoute(id: one, title: k.localizedTitle ?? "")
-                            } label: {
-                                Label("열기", systemImage: "chevron.right")
-                                    .labelStyle(.titleAndIcon)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                    .padding(.horizontal, 8).padding(.vertical, 7)
-                            }
-                            .buttonStyle(.plain)
-                        }
                     }
                     .padding(.horizontal)
                     .padding(.vertical, 4)
                 }
                 .scrollIndicators(.hidden)
+                .onDragSessionUpdated { session in
+                    if case .ended = session.phase { commitSubOrder(albumID) }
+                }
             }
             .padding(.vertical, 2)
+        }
+    }
+
+    @ViewBuilder
+    private var recentSection: some View {
+        let recents = recentTargets
+        if !recents.isEmpty {
+            Section("최근 넣은 곳에 바로 넣기") {
+                ForEach(recents, id: \.localIdentifier) { a in
+                    Button(pathTitle(a.localIdentifier), systemImage: "clock.arrow.circlepath") { addSelection(to: a) }
+                }
+            }
         }
     }
 
@@ -561,20 +574,76 @@ struct GridContent: View {
         return (library.tree.children[id] ?? []).filter { subSel.contains($0.localIdentifier) }
     }
 
+    /// 분류 칩. 골라진 칩에는 오른쪽에 '›'가 붙고, 그걸 누르면 그 하위 앨범으로 들어간다
     private func subChip(_ title: String, count: Int?, on: Bool, hasKids: Bool = false,
-                         action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Text(title)
-                if let count { Text("\(count)").monospacedDigit().opacity(0.7) }
-                if hasKids { Image(systemName: "square.stack").font(.system(size: 9, weight: .bold)).opacity(0.7) }
+                         onOpen: (() -> Void)? = nil, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 4) {
+                    Text(title)
+                    if let count { Text("\(count)").monospacedDigit().opacity(0.7) }
+                    if hasKids { Image(systemName: "square.stack").font(.system(size: 9, weight: .bold)).opacity(0.7) }
+                }
+                .padding(.leading, 11).padding(.trailing, on && onOpen != nil ? 6 : 11).padding(.vertical, 7)
+                .contentShape(Rectangle())
             }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(on ? Color.white : Color.primary)
-            .padding(.horizontal, 11).padding(.vertical, 7)
+            .buttonStyle(.plain)
+            if on, let onOpen {
+                Rectangle().fill(.white.opacity(0.45)).frame(width: 1, height: 14)
+                Button(action: onOpen) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .heavy))
+                        .padding(.leading, 7).padding(.trailing, 10).padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(on ? Color.white : Color.primary)
         .glassEffect(on ? .regular.tint(.accentColor).interactive() : .regular.interactive(), in: .capsule)
+        .animation(.snappy(duration: 0.2), value: on)
+    }
+
+    private func orderedKids(_ kids: [PHAssetCollection]) -> [PHAssetCollection] {
+        guard let subOrder else { return kids }
+        let rank = Dictionary(subOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return kids.sorted { (rank[$0.localIdentifier] ?? .max) < (rank[$1.localIdentifier] ?? .max) }
+    }
+
+    /// 끄는 칩이 다른 칩 위로 오면 그 자리로
+    private func moveSub(onto target: String) {
+        guard let d = draggingSub, d != target, var order = subOrder,
+              let from = order.firstIndex(of: d), let to = order.firstIndex(of: target) else { return }
+        order.remove(at: from)
+        order.insert(d, at: to)
+        withAnimation(.snappy(duration: 0.2)) { subOrder = order }
+    }
+
+    /// 놓으면 사진 앱 폴더 순서에도 저장
+    private func commitSubOrder(_ albumID: String) {
+        guard draggingSub != nil else { return }
+        let order = subOrder
+        draggingSub = nil
+        guard let order else { return }
+        Task {
+            await library.reorderSubAlbums(of: albumID, order)
+            subOrder = nil
+        }
+    }
+
+    /// 앨범 버튼 메뉴: 최근 보낸 곳 (경로 표시)
+    private var recentTargets: [PHAssetCollection] {
+        Array(AlbumTree.recent().filter { $0 != currentAlbumID }.prefix(5).compactMap(PhotoLibrary.album))
+    }
+
+    private func pathTitle(_ id: String) -> String {
+        library.tree.path(id).compactMap { PhotoLibrary.album($0)?.localizedTitle }.joined(separator: " › ")
+    }
+
+    private func addSelection(to album: PHAssetCollection) {
+        let ids = Array(sel.ids)
+        Task { await library.add(ids: ids, to: album, moveFrom: nil); endSelection() }
     }
 
     /// 선택 모드: 제목 오른쪽 아래에 처분 메뉴 (선택 → 전체 선택 → 처분이 위쪽에서 한 번에)
@@ -602,8 +671,9 @@ struct GridContent: View {
                     } label: { barIcon("star") }
                     if isAlbum {
                         Menu {
-                            Button("하위 앨범 · 다른 앨범에 넣기", systemImage: "plus.square.on.square") { picker = .add }
-                            Button("다른 앨범으로 이동", systemImage: "arrow.right.square") { picker = .move }
+                            recentSection
+                            Button("앨범 고르기…", systemImage: "plus.square.on.square") { picker = .add }
+                            Button("다른 앨범으로 옮기기 (여기서 빠짐)", systemImage: "arrow.right.square") { picker = .move }
                             ForEach(pickedSubs, id: \.localIdentifier) { k in
                                 Button("'\(k.localizedTitle ?? "")'에서 빼기", systemImage: "minus.square") {
                                     let ids = Array(sel.ids)
@@ -613,7 +683,10 @@ struct GridContent: View {
                             Button("이 앨범에서 제거", systemImage: "minus.circle", role: .destructive) { removeFromAlbum(Array(sel.ids)) }
                         } label: { barIcon("rectangle.stack") }
                     } else {
-                        Button { picker = .add } label: { barIcon("rectangle.stack.badge.plus") }
+                        Menu {
+                            recentSection
+                            Button("앨범 고르기…", systemImage: "plus.square.on.square") { picker = .add }
+                        } label: { barIcon("rectangle.stack.badge.plus") }
                     }
                     Button {
                         if isAlbum { confirmDelete = true } else { deleteItems(Array(sel.ids)) }
@@ -899,6 +972,7 @@ struct GridContent: View {
     private func cellDragMoved(_ id: String, _ local: CGPoint) {
         lastDragEvent = Date()
         exitCheck?.cancel()
+        if draggingSub != nil { return }   // 하위 앨범 칩을 끄는 중
         if dragIDs == nil {
             startDrag(pendingDragID ?? id)
             return
@@ -1572,6 +1646,14 @@ private struct CellDrop: DropDelegate {
 }
 
 /// 그리드 전체: 손가락 위치 전달, '이동'으로 표시
+private struct ChipDrop: DropDelegate {
+    let onEnter: () -> Void
+    let onPerform: () -> Void
+    func dropEntered(info: DropInfo) { onEnter() }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool { onPerform(); return true }
+}
+
 private struct GridDrop: DropDelegate {
     let onUpdate: (CGPoint) -> Void
     let onExit: () -> Void
