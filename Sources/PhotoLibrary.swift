@@ -6,6 +6,11 @@ enum Source: Hashable, Sendable {
     case all, favorites, videos, animated
     case album(String)
     case rated(Int)   // 0: 별점 있는 전체, 1~5: 해당 별점
+    indirect case inbox(Source)   // 정리함 (보관함·즐겨찾기·동영상·움직이는 항목 범위)
+
+    /// 정리함이면 그 범위, 아니면 자기 자신
+    var base: Source { if case .inbox(let b) = self { b } else { self } }
+    var isInbox: Bool { if case .inbox = self { true } else { false } }
 }
 
 enum MediaFilter: String, CaseIterable, Hashable, Sendable, Codable {
@@ -27,10 +32,11 @@ enum ExtFilter {
 }
 
 enum SortMode: String, CaseIterable, Hashable, Sendable, Codable {
-    case newest, oldest, sizeDesc, sizeAsc, rating, similar, custom
+    case newest, oldest, added, sizeDesc, sizeAsc, rating, similar, custom
     var title: String {
         switch self {
         case .newest: "최신순"
+        case .added: "최근 저장순"
         case .oldest: "오래된순"
         case .sizeDesc: "용량 큰 순"
         case .sizeAsc: "용량 작은 순"
@@ -39,7 +45,7 @@ enum SortMode: String, CaseIterable, Hashable, Sendable, Codable {
         case .custom: "사용자 설정"
         }
     }
-    var hasDateSections: Bool { self == .newest || self == .oldest }
+    var hasDateSections: Bool { self == .newest || self == .oldest || self == .added }
 }
 
 /// 필터: 같은 종류 안에서는 "또는", 종류끼리는 "그리고"
@@ -71,9 +77,9 @@ struct ViewPrefs: Hashable, Sendable, Codable {
     var filter = GridFilter()
     var sort: SortMode = .newest
 
-    static func load(_ key: String) -> ViewPrefs {
+    static func load(_ key: String, defaultSort: SortMode = .newest) -> ViewPrefs {
         guard let d = UserDefaults.standard.data(forKey: "prefs." + key),
-              let p = try? JSONDecoder().decode(ViewPrefs.self, from: d) else { return ViewPrefs() }
+              let p = try? JSONDecoder().decode(ViewPrefs.self, from: d) else { return ViewPrefs(sort: defaultSort) }
         return p
     }
     func save(_ key: String) {
@@ -139,6 +145,7 @@ private struct ChangeSummary: @unchecked Sendable {
     var index = PhotoLibrary.Index()
     var token: PHPersistentChangeToken?
     var tooMany = false
+    var inserted = Set<String>()
 }
 
 @MainActor
@@ -171,6 +178,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         Self.shared = self
         UserDefaults.standard.removeObject(forKey: "appTrash")   // 이전 앱 전용 휴지통 기록 정리 (항목은 다시 보임)
         store = Self.loadStore()
+        Inbox.shared.load()
         albums = Self.fetchAlbums()
         rebuildAnimated()
         version += 1
@@ -191,6 +199,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             await fullScan()
         }
         albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed() }.value
+        Inbox.shared.albumsChanged(albumed: albumedIDs)
+        await scanInboxFull()
         bump()
         syncing = false
         startHeaderChecks()
@@ -205,7 +215,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             repeat {
                 syncDirty = false
                 try? await Task.sleep(for: .milliseconds(500))
-                if !(await applyPersistentChanges()) { await fullScan() }
+                if !(await applyPersistentChanges()) { await fullScan(); await scanInboxFull() }
             } while syncDirty
             syncing = false
             startHeaderChecks()
@@ -236,6 +246,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }.value
         guard let sum, !sum.tooMany else { return false }
         if let t = sum.token { store.token = Self.archive(t) }
+        Inbox.shared.removeDeleted(sum.deleted)
+        if !sum.inserted.isEmpty { await checkInbox(Array(sum.inserted)) }
         let touched = sum.updated.union(sum.deleted)
         if !touched.isEmpty {
             for id in touched {
@@ -255,6 +267,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         if sum.collections {
             albums = Self.fetchAlbums()
             albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed() }.value
+            Inbox.shared.albumsChanged(albumed: albumedIDs)
             bump()
         }
         scheduleSave()
@@ -267,6 +280,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         for change in changes {
             if let d = try? change.changeDetails(for: .asset) {
                 sum.updated.formUnion(d.insertedLocalIdentifiers)
+                sum.inserted.formUnion(d.insertedLocalIdentifiers)
                 sum.updated.formUnion(d.updatedLocalIdentifiers)
                 sum.deleted.formUnion(d.deletedLocalIdentifiers)
             }
@@ -277,9 +291,66 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             sum.token = change.changeToken
         }
         sum.updated.subtract(sum.deleted)
+        sum.inserted.subtract(sum.deleted)
         if sum.updated.count > 3000 { sum.tooMany = true; return sum }
         if !sum.updated.isEmpty { sum.index = computeIndex(ids: Array(sum.updated)) }
         return sum
+    }
+
+    // MARK: 정리함
+
+    /// 켤 때 한 번: 기준 시각 뒤에 들어온 항목을 모두 찾고, 지워진 항목을 정리한다
+    private func scanInboxFull() async {
+        let inbox = Inbox.shared
+        guard let baseline = inbox.baselineDate else { return }
+        let known = inbox.knownIDs, albumed = albumedIDs
+        let (existing, found) = await Task.detached(priority: .utility) { () -> (Set<String>, [(id: String, date: Date, albumed: Bool)]) in
+            var existing = Set<String>()
+            var found: [(id: String, date: Date, albumed: Bool)] = []
+            PHAsset.fetchAssets(with: nil).enumerateObjects { a, _, _ in
+                let id = a.localIdentifier
+                existing.insert(id)
+                guard !known.contains(id), let d = a.addedDate ?? a.creationDate, d > baseline else { return }
+                found.append((id, d, albumed.contains(id)))
+            }
+            return (existing, found)
+        }.value
+        inbox.keepOnly(existing: existing)
+        inbox.add(found)
+    }
+
+    /// 새로 들어온 항목만 확인
+    private func checkInbox(_ ids: [String]) async {
+        let inbox = Inbox.shared
+        guard let baseline = inbox.baselineDate else { return }
+        let known = inbox.knownIDs
+        let found = await Task.detached(priority: .utility) { () -> [(id: String, date: Date, albumed: Bool)] in
+            var out: [(id: String, date: Date, albumed: Bool)] = []
+            PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { a, _, _ in
+                let id = a.localIdentifier
+                guard !known.contains(id), let d = a.addedDate ?? a.creationDate, d > baseline else { return }
+                let inAlbum = PHAssetCollection.fetchAssetCollectionsContaining(a, with: .album, options: nil).count > 0
+                out.append((id, d, inAlbum))
+            }
+            return out
+        }.value
+        inbox.add(found)
+    }
+
+    /// 정리함 항목 중 이 범위(동영상·움직이는 항목 등)에 드는 것
+    nonisolated static func inboxScope(_ ids: Set<String>, base: Source, animatedIDs: Set<String>) -> [String] {
+        guard !ids.isEmpty else { return [] }
+        var out: [String] = []
+        PHAsset.fetchAssets(withLocalIdentifiers: Array(ids), options: nil).enumerateObjects { a, _, _ in
+            switch base {
+            case .favorites: if !a.isFavorite { return }
+            case .videos: if a.mediaType != .video { return }
+            case .animated: if !animatedIDs.contains(a.localIdentifier) && a.playbackStyle != .imageAnimated { return }
+            default: break
+            }
+            out.append(a.localIdentifier)
+        }
+        return out
     }
 
     // MARK: animated WebP
@@ -529,8 +600,10 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     nonisolated static func query(source: Source, prefs: ViewPrefs, searchIDs: Set<String>?,
                                   albumedIDs: Set<String>?, animatedIDs: Set<String>,
-                                  sizes: [String: Int64], customOrder: [String]? = nil) -> AssetList {
+                                  sizes: [String: Int64], customOrder: [String]? = nil,
+                                  inboxIDs: Set<String>? = nil) -> AssetList {
         let f = prefs.filter
+        let base = source.base
         let sort = prefs.sort
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: sort == .oldest)]
@@ -538,7 +611,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let video = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
         let screenshot = NSPredicate(format: "(mediaSubtypes & %d) != 0", PHAssetMediaSubtype.photoScreenshot.rawValue)
         var preds: [NSPredicate] = []
-        switch source {
+        switch base {
         case .favorites: preds.append(NSPredicate(format: "favorite == YES"))
         case .videos: preds.append(video)
         case .animated: preds.append(image)
@@ -563,18 +636,20 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             else { return .empty }
             if sort == .custom { opts.sortDescriptors = nil }   // 앨범 자체 순서
             result = PHAsset.fetchAssets(in: c, options: opts)
+        case .inbox:
+            result = PHAsset.fetchAssets(withLocalIdentifiers: Array(inboxIDs ?? []), options: opts)
         default:
             result = PHAsset.fetchAssets(with: opts)
         }
 
         var ratingSet = f.ratings
-        if case .rated(let r) = source { ratingSet = r == 0 ? [1, 2, 3, 4, 5] : [r] }
-        let needAnimatedOnly = source == .animated
+        if case .rated(let r) = base { ratingSet = r == 0 ? [1, 2, 3, 4, 5] : [r] }
+        let needAnimatedOnly = base == .animated
         var out: [PHAsset] = []
         out.reserveCapacity(result.count)
         result.enumerateObjects { a, _, _ in
             let id = a.localIdentifier
-            if needAnimatedOnly && !animatedIDs.contains(id) { return }
+            if needAnimatedOnly && !animatedIDs.contains(id) && a.playbackStyle != .imageAnimated { return }
             if mediaInMemory {
                 var ok = false
                 if f.media.contains(.animated) && animatedIDs.contains(id) { ok = true }
@@ -604,6 +679,12 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 if a != b { return desc ? a > b : a < b }
                 return x.offset < y.offset
             }.map(\.element)
+        case .added:
+            out = out.enumerated().sorted { x, y in
+                let a = x.element.addedDate ?? x.element.creationDate ?? .distantPast
+                let b = y.element.addedDate ?? y.element.creationDate ?? .distantPast
+                return a != b ? a > b : x.offset < y.offset
+            }.map(\.element)
         case .rating:
             out = out.enumerated().sorted { x, y in
                 let a = x.element.rating.rawValue, b = y.element.rating.rawValue
@@ -612,27 +693,22 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         default: break
         }
 
-        // 사용자 설정 순서 (앨범은 앨범 자체 순서를 이미 따름). 순서에 없는 새 항목은 맨 위 '새 항목' 묶음으로
+        // 사용자 설정 순서 (앨범은 앨범 자체 순서를 이미 따름). 순서에 없는 새 항목은 맨 앞에 (레드닷으로 표시)
         if sort == .custom, let customOrder, !customOrder.isEmpty {
             let rank = Dictionary(customOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
             let fresh = out.filter { rank[$0.localIdentifier] == nil }
             let ordered = out.filter { rank[$0.localIdentifier] != nil }
                 .sorted { rank[$0.localIdentifier]! < rank[$1.localIdentifier]! }
-            var list = AssetList(fresh + ordered)
-            if !fresh.isEmpty {
-                list.sections = [GridSection(id: "new", title: "새 항목 \(fresh.count)개", start: 0, count: fresh.count),
-                                 GridSection(id: "ordered", title: "", start: fresh.count, count: ordered.count)]
-            }
-            return list
+            return AssetList(fresh + ordered)
         }
 
         var list = AssetList(out)
-        if sort.hasDateSections { list.sections = dateSections(out) }
+        if sort.hasDateSections { list.sections = dateSections(out, byAdded: sort == .added) }
         return list
     }
 
     /// 날짜별 구분: 오늘 / 어제 / 12월 2일 화요일 / 2025년 11월 30일
-    nonisolated static func dateSections(_ assets: [PHAsset]) -> [GridSection] {
+    nonisolated static func dateSections(_ assets: [PHAsset], byAdded: Bool = false) -> [GridSection] {
         let cal = Calendar.current
         let now = Date()
         let thisYear = cal.component(.year, from: now)
@@ -653,7 +729,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                                    start: start, count: end - start))
         }
         for (i, a) in assets.enumerated() {
-            let d = a.creationDate ?? .distantPast
+            let d = (byAdded ? a.addedDate ?? a.creationDate : a.creationDate) ?? .distantPast
             let k = cal.dateComponents([.year, .month, .day], from: d)
             if k != currentKey {
                 close(i)
@@ -755,32 +831,6 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
-    /// 새 항목을 사용자 순서 안에 넣기
-    func placeNew(_ key: String, newIDs: [String], how: Int) async {
-        var order = customOrder(key) ?? []
-        switch how {
-        case 0: order = newIDs + order
-        case 1: order = order + newIDs
-        default:
-            // 날짜 자리에: 자기보다 오래된 항목 바로 앞에
-            let snapshot = order
-            order = await Task.detached(priority: .userInitiated) { () -> [String] in
-                var dates: [String: Date] = [:]
-                PHAsset.fetchAssets(withLocalIdentifiers: snapshot + newIDs, options: nil).enumerateObjects { a, _, _ in
-                    dates[a.localIdentifier] = a.creationDate ?? .distantPast
-                }
-                var result = snapshot
-                for id in newIDs.sorted(by: { (dates[$0] ?? .distantPast) > (dates[$1] ?? .distantPast) }) {
-                    let d = dates[id] ?? .distantPast
-                    let i = result.firstIndex { (dates[$0] ?? .distantPast) < d } ?? result.count
-                    result.insert(id, at: i)
-                }
-                return result
-            }.value
-        }
-        setCustomOrder(key, order)
-    }
-
     // MARK: 용량 (용량 정렬을 처음 고를 때 한 번 읽어 저장)
 
     @Published private(set) var sizingProgress: Double?
@@ -857,6 +907,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.deleteAssets(assets)
             }
+            Inbox.shared.removeDeleted(Set(ids))
             return true
         } catch { return false }
     }
@@ -901,6 +952,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             PHAssetCollectionChangeRequest(for: album)?.addAssets(assets)
             if let moveFrom { PHAssetCollectionChangeRequest(for: moveFrom)?.removeAssets(assets) }
         }
+        Inbox.shared.complete(ids)   // 앨범에 넣으면 정리함에서 빠진다
     }
 
     func remove(ids: [String], from album: PHAssetCollection) async {

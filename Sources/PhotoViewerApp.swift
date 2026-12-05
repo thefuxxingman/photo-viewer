@@ -23,6 +23,7 @@ struct ViewerSession: Identifiable {
     let id = UUID()
     let assets: AssetList
     let start: Int
+    var inbox = false     // 정리함에서 열었는지 ('완료' 버튼 표시)
 }
 
 @MainActor @Observable
@@ -40,9 +41,9 @@ final class ViewerController {
     }
     @ObservationIgnored let images = NSCache<NSString, UIImage>()
 
-    func open(_ assets: AssetList, at i: Int) {
+    func open(_ assets: AssetList, at i: Int, inbox: Bool = false) {
         hiddenID = assets[i].localIdentifier
-        session = ViewerSession(assets: assets, start: i)
+        session = ViewerSession(assets: assets, start: i, inbox: inbox)
     }
 
     func close() {
@@ -55,7 +56,13 @@ final class ViewerController {
 final class SelectionModel {
     var selecting = false
     /// 선택된 항목. 바뀔 때 선택 순서(order)도 맞춘다
-    var ids = Set<String>() { didSet { syncOrder() } }
+    var ids = Set<String>() {
+        didSet {
+            syncOrder()
+            // 한 번이라도 선택하면 새 항목 표시(레드닷)를 끈다
+            if ids.count > oldValue.count { Inbox.shared.markRead(ids.subtracting(oldValue)) }
+        }
+    }
     /// 선택한 순서 (번호 표시·연속 재생 순서)
     private(set) var order: [String] = []
     private(set) var rank: [String: Int] = [:]

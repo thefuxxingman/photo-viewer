@@ -15,6 +15,7 @@ enum PickerMode: String, Identifiable {
 
 private struct ReloadKey: Equatable {
     let version: Int
+    let inbox: Int
     let prefs: ViewPrefs
     let query: String
 }
@@ -67,6 +68,9 @@ struct GridContent: View {
     @State private var confirmDelete = false
     @State private var playlist: Playlist?
     @State private var pickerIDs: [String]?
+    @State private var inboxScoped: [String] = []        // 이 탭 범위의 정리함 항목
+    @State private var doneNotice: (ids: [String: Date], count: Int)?   // 완료 되돌리기
+    @State private var doneNoticeID = UUID()
 
     private let spacing: CGFloat = 2
     private var cols: Int { max(3, Int(width / 100)) }
@@ -79,15 +83,32 @@ struct GridContent: View {
     /// 탭·앨범마다 따로 기억하는 설정의 이름 (검색 화면은 기억 안 함)
     private var prefsKey: String? {
         if searchMode { return nil }
-        switch source {
-        case .all: return "all"
-        case .favorites: return "favorites"
-        case .videos: return "videos"
-        case .animated: return "animated"
-        case .album(let id): return "album:" + id
-        case .rated: return "rated"
+        return Self.key(source)
+    }
+
+    private static func key(_ s: Source) -> String {
+        switch s {
+        case .all: "all"
+        case .favorites: "favorites"
+        case .videos: "videos"
+        case .animated: "animated"
+        case .album(let id): "album:" + id
+        case .rated: "rated"
+        case .inbox(let b): "inbox:" + key(b)
         }
     }
+
+    private var isInbox: Bool { source.isInbox }
+    private var defaultSort: SortMode { isInbox ? .added : .newest }
+    /// 이 탭에 정리함 입구를 보여줄지 (보관함 · 즐겨찾기 · 동영상 · 움직이는 항목)
+    private var hasInboxEntry: Bool {
+        guard !searchMode else { return false }
+        switch source {
+        case .all, .favorites, .videos, .animated: return true
+        default: return false
+        }
+    }
+    private var inbox: Inbox { Inbox.shared }
 
     var body: some View {
         ScrollView {
@@ -108,23 +129,10 @@ struct GridContent: View {
                                         .padding(.vertical, 6)
                                         .glassEffect(.regular, in: .capsule)
                                     Spacer()
-                                    if sec.id == "new" { newItemsMenu(sec) }
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 > 0 { headerH = $0 } }
-                            }
-                        } footer: {
-                            if sec.id == "new" {
-                                // 새 항목과 기존 순서 사이를 띄워서 구분
-                                HStack(spacing: 10) {
-                                    Rectangle().fill(.secondary.opacity(0.4)).frame(height: 1)
-                                    Text("기존 순서").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                    Rectangle().fill(.secondary.opacity(0.4)).frame(height: 1)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.top, 22)
-                                .padding(.bottom, 14)
                             }
                         }
                     }
@@ -170,9 +178,29 @@ struct GridContent: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .overlay(alignment: .bottom) {
+            if let n = doneNotice {
+                HStack(spacing: 12) {
+                    Label("완료 · \(n.count)개", systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Button("되돌리기") {
+                        inbox.restore(n.ids)
+                        withAnimation { doneNotice = nil }
+                    }
+                    .font(.subheadline.weight(.bold))
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !sel.selecting && !searchMode && (prefs.filter.isActive || prefs.sort != .newest) {
-                activeChips
+            VStack(spacing: 0) {
+                if !sel.selecting && (hasInboxEntry || isInbox) { inboxBar }
+                if !sel.selecting && !searchMode && (prefs.filter.isActive || prefs.sort != defaultSort) {
+                    activeChips
+                }
             }
         }
         .sheet(isPresented: $showPanel) {
@@ -203,7 +231,12 @@ struct GridContent: View {
                 ContentUnavailableView("메모 검색", systemImage: "magnifyingglass",
                                        description: Text("사진·동영상에 적은 메모로 찾아요."))
             } else if loaded && assets.count == 0 {
-                ContentUnavailableView(searchMode ? "검색 결과 없음" : "항목 없음", systemImage: "photo")
+                if isInbox && !prefs.filter.isActive {
+                    ContentUnavailableView("모두 정리했어요", systemImage: "tray",
+                                           description: Text("새로 들어온 항목이 여기에 모여요."))
+                } else {
+                    ContentUnavailableView(searchMode ? "검색 결과 없음" : "항목 없음", systemImage: "photo")
+                }
             }
         }
         .navigationTitle(title)
@@ -214,11 +247,11 @@ struct GridContent: View {
         .onAppear { if searchMode { searchShown = true } }
         .onChange(of: sel.selecting) { _, v in viewer.selectionActive = v }
         .onDisappear { if sel.selecting { viewer.selectionActive = false } }
-        .task(id: ReloadKey(version: library.version, prefs: prefs, query: query)) {
+        .task(id: ReloadKey(version: library.version, inbox: inbox.revision, prefs: prefs, query: query)) {
             if !prefsLoaded {
                 prefsLoaded = true
                 if let k = prefsKey {
-                    let saved = ViewPrefs.load(k)
+                    let saved = ViewPrefs.load(k, defaultSort: defaultSort)
                     if saved != prefs { prefs = saved; return }   // 바뀌면 이 작업이 새 설정으로 다시 실행됨
                 }
             }
@@ -286,16 +319,16 @@ struct GridContent: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if sel.selecting {
-                Button("완료") { endSelection() }
+                Button(isInbox ? "취소" : "완료") { endSelection() }
             } else {
                 // 누르면 패널, 길게 누르면 바로 해제
                 Menu {
                     Button("필터 모두 해제", systemImage: "xmark.circle") { prefs.filter = GridFilter() }
                         .disabled(!prefs.filter.isActive)
-                    Button("정렬 기본값(최신순)", systemImage: "arrow.uturn.backward") { prefs.sort = .newest }
-                        .disabled(prefs.sort == .newest)
+                    Button("정렬 기본값(\(defaultSort.title))", systemImage: "arrow.uturn.backward") { prefs.sort = defaultSort }
+                        .disabled(prefs.sort == defaultSort)
                 } label: {
-                    Image(systemName: prefs.filter.isActive || prefs.sort != .newest
+                    Image(systemName: prefs.filter.isActive || prefs.sort != defaultSort
                           ? "line.3.horizontal.decrease.circle.fill"
                           : "line.3.horizontal.decrease")
                 } primaryAction: {
@@ -330,6 +363,12 @@ struct GridContent: View {
                     if isAlbum { confirmDelete = true } else { deleteItems(Array(sel.ids)) }
                 } label: { Image(systemName: "trash") }
                     .disabled(sel.ids.isEmpty)
+                if isInbox {
+                    Button { completeItems(Array(sel.ids)) } label: {
+                        Label("완료", systemImage: "checkmark.circle").labelStyle(.titleAndIcon)
+                    }
+                    .disabled(sel.ids.isEmpty)
+                }
                 if isAlbum {
                     Menu {
                         Button("다른 앨범으로 이동", systemImage: "arrow.right.square") { picker = .move }
@@ -396,7 +435,7 @@ struct GridContent: View {
     private var activeChips: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                if prefs.sort != .newest {
+                if prefs.sort != defaultSort {
                     Button { showPanel = true } label: {
                         Label(prefs.sort.title, systemImage: "arrow.up.arrow.down")
                             .font(.caption.weight(.semibold))
@@ -433,13 +472,73 @@ struct GridContent: View {
         if sel.selecting {
             if sel.ids.contains(id) { sel.ids.remove(id) } else { sel.ids.insert(id) }
         } else {
-            viewer.open(assets, at: i)
+            viewer.open(assets, at: i, inbox: isInbox)
         }
     }
 
     private func endSelection() {
         sel.selecting = false
         sel.ids.removeAll()
+    }
+
+    /// 정리함 '완료' 처분: 사진은 그대로, 정리함에서만 뺀다 (5초 동안 되돌리기)
+    private func completeItems(_ ids: [String]) {
+        let saved = inbox.snapshot(ids)
+        guard !saved.isEmpty else { return }
+        inbox.complete(ids)
+        endSelection()
+        let token = UUID()
+        doneNoticeID = token
+        withAnimation { doneNotice = (saved, saved.count) }
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            if doneNoticeID == token { withAnimation { doneNotice = nil } }
+        }
+    }
+
+    private var inboxTitle: String {
+        switch source.base {
+        case .videos: "동영상 정리함"
+        case .animated: "움직이는 항목 정리함"
+        case .favorites: "즐겨찾기 정리함"
+        default: "정리함"
+        }
+    }
+
+    /// 제목 아래: [정리함 n ›]  모두 읽음
+    @ViewBuilder
+    private var inboxBar: some View {
+        let scope: [String] = isInbox ? assets.ids : inboxScoped
+        let unreadIDs = scope.filter { inbox.unread.contains($0) }
+        if isInbox ? !unreadIDs.isEmpty : !scope.isEmpty {
+            HStack(spacing: 12) {
+                if !isInbox {
+                    NavigationLink {
+                        GridContent(title: inboxTitle, source: .inbox(source))
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "tray.full.fill")
+                            Text("정리함")
+                            Text("\(scope.count)").monospacedDigit().foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                Spacer()
+                if !unreadIDs.isEmpty {
+                    Button("모두 읽음") { withAnimation { inbox.markRead(unreadIDs) } }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 6)
+        }
     }
 
     private func favorite(_ value: Bool) {
@@ -513,6 +612,9 @@ struct GridContent: View {
             if isAlbum {
                 Button("이 앨범에서 제거", systemImage: "minus.circle") { removeFromAlbum(ids) }
             }
+            if isInbox {
+                Button("완료", systemImage: "checkmark.circle") { completeItems(ids) }
+            }
         }
         Button("삭제", systemImage: "trash", role: .destructive) { deleteItems(ids) }
     }
@@ -541,6 +643,9 @@ struct GridContent: View {
         }
         if isAlbum {
             Button("이 앨범에서 제거", systemImage: "minus.circle") { removeFromAlbum([id]) }
+        }
+        if isInbox {
+            Button("완료", systemImage: "checkmark.circle") { completeItems([id]) }
         }
         Divider()
         Button("삭제", systemImage: "trash", role: .destructive) { deleteItems([id]) }
@@ -840,11 +945,12 @@ struct GridContent: View {
                 var order = library.customOrder(key) ?? []
                 if order.isEmpty || !wasCustom {
                     // 처음 옮길 때: 지금 보이는 정렬(필터 없이) 그대로를 기준 순서로
-                    let base = ViewPrefs(filter: GridFilter(), sort: wasCustom ? .newest : prefs.sort)
+                    let base = ViewPrefs(filter: GridFilter(), sort: wasCustom ? defaultSort : prefs.sort)
                     let src = source, animated = library.animatedIDs, sizes = library.sizes
+                    let inboxIDs: Set<String>? = isInbox ? inbox.ids : nil
                     order = await Task.detached(priority: .userInitiated) {
                         PhotoLibrary.query(source: src, prefs: base, searchIDs: nil, albumedIDs: nil,
-                                           animatedIDs: animated, sizes: sizes).ids
+                                           animatedIDs: animated, sizes: sizes, inboxIDs: inboxIDs).ids
                     }.value
                 }
                 library.setCustomOrder(key, PhotoLibrary.moved(order, moving: block, to: target))
@@ -857,25 +963,6 @@ struct GridContent: View {
                 withAnimation { if customNotice == before { customNotice = nil } }
             }
         }
-    }
-
-    @ViewBuilder
-    private func newItemsMenu(_ sec: GridSection) -> some View {
-        let ids = Array(assets.ids[sec.start..<(sec.start + sec.count)])
-        Menu {
-            Button("맨 앞에 넣기", systemImage: "arrow.up.to.line") { place(ids, 0) }
-            Button("맨 뒤에 넣기", systemImage: "arrow.down.to.line") { place(ids, 1) }
-            Button("날짜 순서 자리에 넣기", systemImage: "calendar") { place(ids, 2) }
-        } label: {
-            Text("정리").font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 12).padding(.vertical, 6)
-        }
-        .glassEffect(.regular.interactive(), in: .capsule)
-    }
-
-    private func place(_ ids: [String], _ how: Int) {
-        guard let key = prefsKey else { return }
-        Task { await library.placeNew(key, newIDs: ids, how: how) }
     }
 
     /// 화면 좌표의 칸 찾기 (날짜 구분이 있어도 실제 칸 위치로 판단)
@@ -917,11 +1004,20 @@ struct GridContent: View {
         let src = source, p = prefs
         let sizes = (p.sort == .sizeDesc || p.sort == .sizeAsc) ? library.sizes : [:]
         let order: [String]? = (p.sort == .custom && !isAlbum) ? (prefsKey.flatMap { library.customOrder($0) } ?? []) : nil
+        let inboxIDs: Set<String>? = isInbox ? inbox.ids : nil
         let result = await Task.detached(priority: .userInitiated) {
             PhotoLibrary.query(source: src, prefs: p, searchIDs: searchIDs, albumedIDs: albumed,
-                               animatedIDs: animated, sizes: sizes, customOrder: order)
+                               animatedIDs: animated, sizes: sizes, customOrder: order, inboxIDs: inboxIDs)
         }.value
         if Task.isCancelled { return }
+        if hasInboxEntry {
+            let ids = inbox.ids
+            let base = source
+            inboxScoped = await Task.detached(priority: .utility) {
+                PhotoLibrary.inboxScope(ids, base: base, animatedIDs: animated)
+            }.value
+            if Task.isCancelled { return }
+        }
         if loaded && assets.sections.isEmpty != result.sections.isEmpty {
             withAnimation(.easeInOut(duration: 0.3)) { assets = result }
         } else {
@@ -977,12 +1073,24 @@ struct Thumbnail: View {
             }
             .overlay(alignment: .topLeading) {
                 let r = asset.rating.rawValue
-                if showsBadges && r > 0 && selected == nil {
-                    Text("★\(r)")
-                        .font(.system(size: 10, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.yellow)
-                        .shadow(color: .black.opacity(0.6), radius: 2)
-                        .padding(4)
+                let unread = showsBadges && Inbox.shared.unread.contains(asset.localIdentifier)
+                if showsBadges && (unread || (r > 0 && selected == nil)) {
+                    HStack(spacing: 3) {
+                        if unread {
+                            // 새로 들어온 항목
+                            Circle().fill(Color.red)
+                                .frame(width: 9, height: 9)
+                                .overlay(Circle().stroke(.white, lineWidth: 1.2))
+                                .shadow(color: .black.opacity(0.35), radius: 1.5)
+                        }
+                        if r > 0 && selected == nil {
+                            Text("★\(r)")
+                                .font(.system(size: 10, weight: .heavy, design: .rounded))
+                                .foregroundStyle(.yellow)
+                                .shadow(color: .black.opacity(0.6), radius: 2)
+                        }
+                    }
+                    .padding(5)
                 }
             }
             .overlay {

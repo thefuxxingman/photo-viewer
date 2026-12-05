@@ -45,6 +45,7 @@ struct ViewerHost: View {
     @AppStorage(AudioSettings.mixKey) private var audioMix = false
     @AppStorage(AudioSettings.balanceKey) private var audioBalance = 0
     @State private var ratingOverrides: [String: Int] = [:]
+    @State private var undoDone: [String: Date] = [:]
 
     init(session: ViewerSession) {
         self.session = session
@@ -163,9 +164,13 @@ struct ViewerHost: View {
         .onChange(of: position) {
             zoomed = false
             viewer.hiddenID = current?.localIdentifier
+            if let id = current?.localIdentifier { Inbox.shared.markRead(id) }   // 열어 본 항목은 레드닷 끄기
             loadSize()
         }
-        .onAppear { loadSize() }
+        .onAppear {
+            if let id = current?.localIdentifier { Inbox.shared.markRead(id) }
+            loadSize()
+        }
         .onChange(of: audioMix) { applyAudio() }
         .onChange(of: audioBalance) { applyAudio() }
         .onAppear { open(size) }
@@ -301,8 +306,35 @@ struct ViewerHost: View {
             Button { showInfo = true } label: { Image(systemName: "info.circle") }
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
+        if session.inbox, let a = current {
+            ToolbarItem(placement: .bottomBar) {
+                let id = a.localIdentifier
+                let pending = Inbox.shared.items[id] != nil
+                Button { toggleDone(id, pending: pending) } label: {
+                    Label(pending ? "완료" : "완료됨", systemImage: pending ? "checkmark.circle" : "checkmark.circle.fill")
+                        .labelStyle(.titleAndIcon)
+                        .foregroundStyle(pending ? Color.primary : Color.green)
+                }
+            }
+        }
         ToolbarItem(placement: .bottomBar) {
             Button { deleteCurrent() } label: { Image(systemName: "trash") }
+        }
+    }
+
+    /// 정리함 '완료': 정리함에서 빼고 다음 항목으로. 다시 누르면 되돌린다
+    private func toggleDone(_ id: String, pending: Bool) {
+        let inbox = Inbox.shared
+        if pending {
+            let saved = inbox.snapshot([id])
+            inbox.complete([id])
+            undoDone[id] = saved[id]
+            if let p = position, p + 1 < assets.count {
+                withAnimation(.easeInOut(duration: 0.25)) { position = p + 1 }
+            }
+        } else if let d = undoDone[id] {
+            inbox.restore([id: d])
+            undoDone[id] = nil
         }
     }
 
@@ -598,6 +630,7 @@ struct AssetPreview: View {
             }
         }
         .frame(width: size.width, height: size.height)
+        .onAppear { Inbox.shared.markRead(asset.localIdentifier) }
         .task {
             let o = PHImageRequestOptions()
             o.deliveryMode = .opportunistic
