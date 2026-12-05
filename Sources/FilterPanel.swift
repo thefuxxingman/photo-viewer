@@ -21,7 +21,7 @@ struct FilterPanel: View {
     }
 
     private var sorts: [SortMode] {
-        [.newest, .oldest, .added, .sizeDesc, .sizeAsc, .rating, .custom]
+        [.newest, .oldest, .added, .sizeDesc, .sizeAsc, .rating, .similar, .custom]
     }
 
     var body: some View {
@@ -31,6 +31,15 @@ struct FilterPanel: View {
                     section("정렬") {
                         ForEach(sorts, id: \.self) { m in
                             chip(m.title, on: prefs.sort == m) { prefs.sort = m }
+                        }
+                    }
+                    if prefs.sort == .similar {
+                        section("비슷한 것끼리 · 동영상과 움직이는 항목의 첫 화면을 비교해요") {
+                            chip("거의 같음", on: prefs.loose != true) { prefs.loose = nil }
+                            chip("비슷함", on: prefs.loose == true) { prefs.loose = true }
+                            chip("묶음만 보기", on: prefs.groupsOnly == true) {
+                                prefs.groupsOnly = prefs.groupsOnly == true ? nil : true
+                            }
                         }
                     }
                     if showMedia {

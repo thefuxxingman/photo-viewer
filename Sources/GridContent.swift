@@ -142,6 +142,16 @@ struct GridContent: View {
                                         .padding(.vertical, 6)
                                         .glassEffect(.regular, in: .capsule)
                                     Spacer()
+                                    if sec.id.hasPrefix("sim-") && sec.id != "sim-rest" {
+                                        // 묶음 한 번에 선택
+                                        Button("선택") {
+                                            let ids = Array(assets.ids[sec.start..<(sec.start + sec.count)])
+                                            sel.selecting = true
+                                            sel.set(sel.ids.union(ids), addingInOrder: ids)
+                                        }
+                                        .font(.subheadline.weight(.semibold))
+                                        .buttonStyle(.glass)
+                                    }
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
@@ -275,6 +285,7 @@ struct GridContent: View {
         .onChange(of: prefs) { _, p in
             if let k = prefsKey { p.save(k) }
             if p.sort == .sizeDesc || p.sort == .sizeAsc { library.ensureSizes() }
+            if p.sort == .similar { library.ensureHashes() }
         }
         .onChange(of: viewer.session == nil) { _, closed in
             if closed && pendingReload { pendingReload = false; Task { await reload() } }
@@ -346,7 +357,9 @@ struct GridContent: View {
         if sel.selecting { return "\(sel.ids.count)개 선택됨" }
         if searchMode && query.isEmpty { return "" }
         var t = "\(assets.count)개"
-        if let p = library.sizingProgress, prefs.sort == .sizeDesc || prefs.sort == .sizeAsc {
+        if let p = library.hashProgress, prefs.sort == .similar {
+            t += " · 비슷한 항목 분석 중 \(Int(p * 100))%"
+        } else if let p = library.sizingProgress, prefs.sort == .sizeDesc || prefs.sort == .sizeAsc {
             t += " · 용량 읽는 중 \(Int(p * 100))%"
         } else if library.indexing && (source == .animated || prefs.filter.media.contains(.animated)
                                          || prefs.filter.unalbumed || searchMode) {
@@ -1285,9 +1298,11 @@ struct GridContent: View {
         let sizes = (p.sort == .sizeDesc || p.sort == .sizeAsc) ? library.sizes : [:]
         let order: [String]? = (p.sort == .custom && !isAlbum) ? (prefsKey.flatMap { library.customOrder($0) } ?? []) : nil
         let inboxIDs: Set<String>? = isInbox ? inbox.ids : nil
+        let hashes = p.sort == .similar ? library.hashes : [:]
         let result = await Task.detached(priority: .userInitiated) {
             PhotoLibrary.query(source: src, prefs: p, searchIDs: searchIDs, albumedIDs: albumed,
-                               animatedIDs: animated, sizes: sizes, customOrder: order, inboxIDs: inboxIDs)
+                               animatedIDs: animated, sizes: sizes, customOrder: order, inboxIDs: inboxIDs,
+                               hashes: hashes)
         }.value
         if Task.isCancelled { return }
         if hasInboxEntry {
