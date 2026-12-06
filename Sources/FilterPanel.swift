@@ -45,6 +45,9 @@ struct FilterPanel: View {
                             chip("묶음만 보기", on: prefs.groupsOnly == true) {
                                 prefs.groupsOnly = prefs.groupsOnly == true ? nil : true
                             }
+                            chip("줄 구분 없이 이어서", on: prefs.flow == true) {
+                                prefs.flow = prefs.flow == true ? nil : true
+                            }
                         }
                         if prefs.loose == true {
                             VStack(alignment: .leading, spacing: 4) {

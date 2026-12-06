@@ -81,6 +81,7 @@ struct ViewPrefs: Hashable, Sendable, Codable {
     var loose: Bool? = nil          // 비슷한 것끼리: 느슨하게 (기본은 거의 같음)
     var groupsOnly: Bool? = nil     // 비슷한 것끼리: 묶음만 보기
     var group: Bool? = nil          // 비슷한 것끼리 묶어 보기 (정렬과 함께)
+    var flow: Bool? = nil           // 묶어 보기: 줄 구분 없이 이어서
     var grouping: Bool { group == true || sort == .similar }
 
     static func load(_ key: String, defaultSort: SortMode = .newest) -> ViewPrefs {
@@ -123,6 +124,10 @@ struct AssetList: @unchecked Sendable {
     }
     static let empty = AssetList([PHAsset]())
     var sections: [GridSection] = []
+    /// 비슷한 것끼리 묶음: 항목 → 묶음 번호, 묶음 번호 → 크기·첫 항목
+    var cluster: [String: Int] = [:]
+    var clusterSize: [Int: Int] = [:]
+    var clusterFirst: [Int: String] = [:]
     var count: Int { fetch?.count ?? array.count }
     subscript(i: Int) -> PHAsset { fetch?.object(at: i) ?? array[i] }
 }
@@ -769,7 +774,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         // 비슷한 것끼리 묶어 보기: 정렬 순서를 따르되, 묶음은 그 안에서 가장 앞 항목 자리에 모아서
         if prefs.grouping {
             return similarList(out, sim: sim, simF: simF, vectors: vectors, loose: prefs.loose == true, vision: vision,
-                               groupsOnly: prefs.groupsOnly == true)
+                               groupsOnly: prefs.groupsOnly == true, flow: prefs.flow == true)
         }
         if isCustomOrdered { return AssetList(out) }
 
@@ -818,7 +823,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     /// 썸네일 지문이 가까운 것끼리 묶어서 앞에, 짝 없는 것은 뒤에 원래 순서대로
     nonisolated static func similarList(_ assets: [PHAsset], sim: [String: SimPrint], simF: [String: SimPrint],
                                         vectors: [String: [Float]],
-                                        loose: Bool, vision: Float, groupsOnly: Bool) -> AssetList {
+                                        loose: Bool, vision: Float, groupsOnly: Bool, flow: Bool = false) -> AssetList {
         var items: [Similarity.Item] = []
         for (i, a) in assets.enumerated() {
             let id = a.localIdentifier
@@ -853,7 +858,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 flushRun()
                 let m = multi[g]
                 sections.append(GridSection(id: "sim-" + assets[m[0]].localIdentifier,
-                                            title: "비슷한 항목 \(m.count)개", start: ordered.count, count: m.count))
+                                            title: "", start: ordered.count, count: m.count))
                 ordered += m.map { assets[$0] }
             } else {
                 run.append(i)
@@ -861,7 +866,13 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
         flushRun()
         var list = AssetList(ordered)
-        list.sections = multi.isEmpty ? [] : sections
+        // 줄 구분 모드: 묶음마다 새 줄에서 시작 / 이어서 모드: 구분 없이 쭉 (배경 카드로만 구분)
+        list.sections = multi.isEmpty || flow ? [] : sections
+        for (g, m) in multi.enumerated() {
+            for i in m { list.cluster[assets[i].localIdentifier] = g }
+            list.clusterSize[g] = m.count
+            list.clusterFirst[g] = assets[m[0]].localIdentifier
+        }
         return list
     }
 

@@ -424,10 +424,16 @@ struct GridContent: View {
     private func cells(_ ids: ArraySlice<String>) -> some View {
         // 원래 자리에 지금 와 있는 칸들 (사진이 바뀌어도 자리는 그대로)
         let originIDs: Set<String> = liveIDs.map { l in Set(originSlots.compactMap { l.indices.contains($0) ? l[$0] : nil }) } ?? []
+        let start = ids.startIndex, end = ids.endIndex
+        let showClusters = liveIDs == nil && !assets.cluster.isEmpty
         return ForEach(ids, id: \.self) { id in
             if let i = assets.indexOf[id] {
                 let asset = assets[i]
                 Thumbnail(asset: asset, inGrid: true)
+                    .modifier(ClusterCard(info: showClusters ? clusterInfo(i, start: start, end: end) : nil,
+                                          spacing: spacing,
+                                          selecting: sel.selecting,
+                                          onSelectAll: { selectCluster(of: id) }))
                     .opacity(dragIDs?.contains(id) == true ? 0.45 : 1)
                     .overlay {
                         if dragIDs?.contains(id) == true {
@@ -635,6 +641,37 @@ struct GridContent: View {
                     Button(pathTitle(a.localIdentifier), systemImage: "clock.arrow.circlepath") { addSelection(to: a) }
                 }
             }
+        }
+    }
+
+    /// 묶음 카드 모양: 같은 묶음인 이웃 쪽은 배경을 이어 붙인다
+    private func clusterInfo(_ i: Int, start: Int, end: Int) -> ClusterCard.Info? {
+        let ids = assets.ids
+        guard let g = assets.cluster[ids[i]] else { return nil }
+        let col = (i - start) % cols
+        func same(_ j: Int) -> Bool { j >= start && j < end && assets.cluster[ids[j]] == g }
+        return ClusterCard.Info(
+            tint: g % 2,
+            left: col > 0 && same(i - 1),
+            right: col < cols - 1 && same(i + 1),
+            top: same(i - cols),
+            bottom: same(i + cols),
+            count: assets.clusterFirst[g] == ids[i] ? assets.clusterSize[g] : nil)
+    }
+
+    private func clusterIDs(of id: String) -> [String] {
+        guard let g = assets.cluster[id] else { return [] }
+        return assets.ids.filter { assets.cluster[$0] == g }
+    }
+
+    private func selectCluster(of id: String) {
+        let ids = clusterIDs(of: id)
+        guard !ids.isEmpty else { return }
+        sel.selecting = true
+        if ids.allSatisfy(sel.ids.contains) {
+            sel.ids.subtract(ids)
+        } else {
+            sel.set(sel.ids.union(ids), addingInOrder: ids)
         }
     }
 
@@ -962,6 +999,9 @@ struct GridContent: View {
         }
         if isInbox {
             Button("완료", systemImage: "checkmark.circle") { completeItems([id]) }
+        }
+        if let g = assets.cluster[id], let n = assets.clusterSize[g] {
+            Button("비슷한 항목 모두 선택 (\(n))", systemImage: "square.on.square") { selectCluster(of: id) }
         }
         Divider()
         Button("삭제", systemImage: "trash", role: .destructive) { deleteItems([id]) }
@@ -1764,4 +1804,63 @@ struct ScrollMetrics: Equatable {
     var insetBottom: CGFloat = 0
     var contentH: CGFloat = 0
     var containerH: CGFloat = 0
+}
+
+
+/// 비슷한 것끼리 묶음을 연한 배경 카드로 감싼다 (머리글 없이)
+private struct ClusterCard: ViewModifier {
+    struct Info {
+        let tint: Int
+        let left, right, top, bottom: Bool
+        let count: Int?          // 묶음 첫 칸에만
+    }
+    let info: Info?
+    let spacing: CGFloat
+    let selecting: Bool
+    let onSelectAll: () -> Void
+
+    private static let inset: CGFloat = 3
+    private static let radius: CGFloat = 9
+
+    func body(content: Content) -> some View {
+        if let info {
+            let color = info.tint == 0 ? Color.accentColor.opacity(0.28) : Color.purple.opacity(0.28)
+            let r = Self.radius
+            content
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .padding(Self.inset)
+                .background {
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: info.left || info.top ? 0 : r,
+                        bottomLeadingRadius: info.left || info.bottom ? 0 : r,
+                        bottomTrailingRadius: info.right || info.bottom ? 0 : r,
+                        topTrailingRadius: info.right || info.top ? 0 : r)
+                    .fill(color)
+                    // 같은 묶음 이웃 쪽으로는 칸 사이 틈까지 채워 이어 보이게
+                    .padding(.leading, info.left ? -spacing / 2 - 0.5 : 0)
+                    .padding(.trailing, info.right ? -spacing / 2 - 0.5 : 0)
+                    .padding(.top, info.top ? -spacing / 2 - 0.5 : 0)
+                    .padding(.bottom, info.bottom ? -spacing / 2 - 0.5 : 0)
+                }
+                .overlay(alignment: selecting ? .top : .topTrailing) {
+                    if let n = info.count {
+                        Button(action: onSelectAll) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "square.on.square").font(.system(size: 8, weight: .bold))
+                                Text(selecting ? "\(n) 전체" : "\(n)")
+                            }
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(info.tint == 0 ? Color.accentColor : Color.purple, in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(selecting ? 6 : 7)
+                        .allowsHitTesting(selecting)
+                    }
+                }
+        } else {
+            content
+        }
+    }
 }
