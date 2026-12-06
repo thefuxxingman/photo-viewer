@@ -650,13 +650,21 @@ struct GridContent: View {
         guard let g = assets.cluster[ids[i]] else { return nil }
         let col = (i - start) % cols
         func same(_ j: Int) -> Bool { j >= start && j < end && assets.cluster[ids[j]] == g }
+        let n = assets.clusterSize[g] ?? 0
+        // 개수 배지: 상자 첫 줄의 오른쪽 끝 칸
+        var badgeAt = -1
+        if let f = assets.clusterFirst[g], let fi = assets.indexOf[f] {
+            let fcol = (fi - start) % cols
+            badgeAt = min(fi + (cols - fcol) - 1, fi + n - 1)
+        }
         return ClusterCard.Info(
             tint: g % 2,
             left: col > 0 && same(i - 1),
             right: col < cols - 1 && same(i + 1),
             top: same(i - cols),
             bottom: same(i + cols),
-            count: assets.clusterFirst[g] == ids[i] ? assets.clusterSize[g] : nil)
+            badge: i == badgeAt ? n : nil,
+            selectBadge: assets.clusterFirst[g] == ids[i] ? n : nil)
     }
 
     private func clusterIDs(of id: String) -> [String] {
@@ -1807,60 +1815,93 @@ struct ScrollMetrics: Equatable {
 }
 
 
-/// 비슷한 것끼리 묶음을 연한 배경 카드로 감싼다 (머리글 없이)
+/// 비슷한 것끼리 묶음을 하나의 테두리 상자로 감싼다.
+/// 칸마다 바깥쪽 변에만 선을 긋고, 같은 묶음 이웃 쪽으로는 선을 칸 사이 틈까지 이어서 한 덩어리로 보이게
 private struct ClusterCard: ViewModifier {
     struct Info {
         let tint: Int
         let left, right, top, bottom: Bool
-        let count: Int?          // 묶음 첫 칸에만
+        let badge: Int?          // 상자 오른쪽 위 칸에만 (묶음 개수)
+        let selectBadge: Int?    // 선택 모드: 묶음 첫 칸에
     }
     let info: Info?
     let spacing: CGFloat
     let selecting: Bool
     let onSelectAll: () -> Void
 
-    private static let inset: CGFloat = 3
-    private static let radius: CGFloat = 9
+    private static let line: CGFloat = 3
+    private static let radius: CGFloat = 10
 
     func body(content: Content) -> some View {
         if let info {
-            let color = info.tint == 0 ? Color.accentColor.opacity(0.28) : Color.purple.opacity(0.28)
+            let color = info.tint == 0 ? Color.accentColor : Color.purple
             let r = Self.radius
+            let corners = RectangleCornerRadii(
+                topLeading: info.left || info.top ? 0 : r,
+                bottomLeading: info.left || info.bottom ? 0 : r,
+                bottomTrailing: info.right || info.bottom ? 0 : r,
+                topTrailing: info.right || info.top ? 0 : r)
+            let gap = spacing / 2 + 0.5
             content
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-                .padding(Self.inset)
-                .background {
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: info.left || info.top ? 0 : r,
-                        bottomLeadingRadius: info.left || info.bottom ? 0 : r,
-                        bottomTrailingRadius: info.right || info.bottom ? 0 : r,
-                        topTrailingRadius: info.right || info.top ? 0 : r)
-                    .fill(color)
-                    // 같은 묶음 이웃 쪽으로는 칸 사이 틈까지 채워 이어 보이게
-                    .padding(.leading, info.left ? -spacing / 2 - 0.5 : 0)
-                    .padding(.trailing, info.right ? -spacing / 2 - 0.5 : 0)
-                    .padding(.top, info.top ? -spacing / 2 - 0.5 : 0)
-                    .padding(.bottom, info.bottom ? -spacing / 2 - 0.5 : 0)
+                .clipShape(UnevenRoundedRectangle(cornerRadii: corners))
+                .overlay {
+                    EdgeBorder(top: !info.top, left: !info.left, bottom: !info.bottom, right: !info.right,
+                               corners: corners, width: Self.line)
+                        .fill(color)
+                        // 이웃 쪽으로는 틈까지 늘려서 위아래 선이 끊기지 않게
+                        .padding(.leading, info.left ? -gap : 0)
+                        .padding(.trailing, info.right ? -gap : 0)
+                        .padding(.top, info.top ? -gap : 0)
+                        .padding(.bottom, info.bottom ? -gap : 0)
+                        .allowsHitTesting(false)
                 }
-                .overlay(alignment: selecting ? .top : .topTrailing) {
-                    if let n = info.count {
-                        Button(action: onSelectAll) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "square.on.square").font(.system(size: 8, weight: .bold))
-                                Text(selecting ? "\(n) 전체" : "\(n)")
-                            }
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(info.tint == 0 ? Color.accentColor : Color.purple, in: .capsule)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(selecting ? 6 : 7)
-                        .allowsHitTesting(selecting)
+                .overlay(alignment: .topTrailing) {
+                    if !selecting, let n = info.badge { badge(n, color: color) .padding(6) }
+                }
+                .overlay(alignment: .topLeading) {
+                    if selecting, let n = info.selectBadge {
+                        Button(action: onSelectAll) { badge(n, color: color, all: true) }
+                            .buttonStyle(.plain)
+                            .padding(6)
                     }
                 }
         } else {
             content
         }
+    }
+
+    private func badge(_ n: Int, color: Color, all: Bool = false) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "square.on.square").font(.system(size: 9, weight: .bold))
+            Text(all ? "\(n) 전체" : "\(n)")
+        }
+        .font(.system(size: 12, weight: .heavy, design: .rounded))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7).padding(.vertical, 4)
+        .background(color, in: .capsule)
+        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+    }
+}
+
+/// 원하는 변에만 선을 긋는 테두리 (둥근 모서리는 양쪽 변이 다 바깥일 때만)
+private struct EdgeBorder: Shape {
+    let top, left, bottom, right: Bool
+    let corners: RectangleCornerRadii
+    let width: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        // 바깥 둥근 사각형에서 안쪽 둥근 사각형을 빼되, 이어지는 쪽은 안쪽 사각형을 바깥까지 넓혀서 선이 안 생기게
+        let outer = UnevenRoundedRectangle(cornerRadii: corners).path(in: rect)
+        var inner = rect
+        if left { inner.origin.x += width; inner.size.width -= width } else { inner.origin.x -= 1; inner.size.width += 1 }
+        if right { inner.size.width -= width } else { inner.size.width += 1 }
+        if top { inner.origin.y += width; inner.size.height -= width } else { inner.origin.y -= 1; inner.size.height += 1 }
+        if bottom { inner.size.height -= width } else { inner.size.height += 1 }
+        let ir = RectangleCornerRadii(topLeading: max(0, corners.topLeading - width),
+                                      bottomLeading: max(0, corners.bottomLeading - width),
+                                      bottomTrailing: max(0, corners.bottomTrailing - width),
+                                      topTrailing: max(0, corners.topTrailing - width))
+        let innerPath = UnevenRoundedRectangle(cornerRadii: ir).path(in: inner)
+        return outer.subtracting(innerPath)
     }
 }
