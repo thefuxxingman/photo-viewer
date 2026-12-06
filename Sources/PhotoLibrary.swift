@@ -209,7 +209,24 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
-        Task { @MainActor in self.requestSync() }
+        Task { @MainActor in
+            // 화면은 바로 다시 그린다 (목록은 사진 앱에서 바로 읽으므로 새 항목이 즉시 보임).
+            // 메모·형식·정리함 같은 부가 정보는 그 뒤에 따로 맞춘다
+            self.quickBump()
+            self.requestSync()
+        }
+    }
+
+    private var quickPending = false
+    /// 사진 앱 변경 직후 짧게 모아서 한 번 갱신
+    private func quickBump() {
+        guard !quickPending else { return }
+        quickPending = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            version += 1
+            quickPending = false
+        }
     }
 
     private func initialSync() async {
@@ -237,7 +254,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         Task {
             repeat {
                 syncDirty = false
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .milliseconds(200))
                 if !(await applyPersistentChanges()) { await fullScan(); await scanInboxFull() }
             } while syncDirty
             syncing = false
@@ -271,7 +288,10 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         guard let sum, !sum.tooMany else { return false }
         if let t = sum.token { store.token = Self.archive(t) }
         Inbox.shared.removeDeleted(sum.deleted)
-        if !sum.inserted.isEmpty { await checkInbox(Array(sum.inserted)) }
+        if !sum.inserted.isEmpty {
+            await checkInbox(Array(sum.inserted))
+            quickBump()
+        }
         let touched = sum.updated.union(sum.deleted)
         if !touched.isEmpty {
             for id in touched {
