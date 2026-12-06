@@ -186,6 +186,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private var checking = false
     private var bumpPending = false
     private var savePending = false
+    private var storeLoaded = false
 
     // MARK: lifecycle
 
@@ -194,18 +195,28 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         started = true
         Self.shared = self
         UserDefaults.standard.removeObject(forKey: "appTrash")   // 이전 앱 전용 휴지통 기록 정리 (항목은 다시 보임)
-        store = Self.loadStore()
-        store.hashes = nil
-        Task.detached(priority: .utility) {
-            let v = Similarity.loadVectors()
-            await MainActor.run { self.vectors.merge(v) { a, _ in a }; self.vectorsLoaded = true; self.ensureHashes() }
-        }
         Inbox.shared.load()
         refreshAlbums()
-        rebuildAnimated()
-        version += 1
+        syncing = true          // 분석 기록을 읽기 전에 들어온 변경 알림은 읽은 뒤 처리
+        version += 1            // 목록은 사진 앱에서 바로 읽으므로 기록을 기다리지 않고 먼저 그린다
         PHPhotoLibrary.shared().register(self)
-        Task { await initialSync() }
+        Task {
+            // 분석 기록(메모·형식 등)은 커서 화면을 막지 않게 뒤에서 읽는다
+            var s = await Task.detached(priority: .userInitiated) { Self.loadStore() }.value
+            s.hashes = nil
+            // 읽는 동안 직접 열어서 확인한 결과가 있으면 합친다
+            s.webp.formUnion(store.webp)
+            s.webpAnimated.merge(store.webpAnimated) { _, b in b }
+            store = s
+            storeLoaded = true
+            rebuildAnimated()
+            bump()
+            Task.detached(priority: .utility) {
+                let v = Similarity.loadVectors()
+                await MainActor.run { self.vectors.merge(v) { a, _ in a }; self.vectorsLoaded = true; self.ensureHashes() }
+            }
+            await initialSync()
+        }
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
@@ -462,7 +473,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func scheduleSave() {
-        guard !savePending else { return }
+        guard storeLoaded, !savePending else { return }
         savePending = true
         Task {
             try? await Task.sleep(for: .seconds(2))
@@ -646,7 +657,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                                   albumedIDs: Set<String>?, animatedIDs: Set<String>,
                                   sizes: [String: Int64], customOrder: [String]? = nil,
                                   inboxIDs: Set<String>? = nil, sim: [String: SimPrint] = [:], simF: [String: SimPrint] = [:],
-                                  vectors: [String: [Float]] = [:], vision: Float = 0.55) -> AssetList {
+                                  vectors: [String: [Float]] = [:], vision: Float = 0.55,
+                                  limit: Int? = nil) -> AssetList {
         let f = prefs.filter
         let base = source.base
         let sort = prefs.sort
@@ -673,6 +685,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             preds.append(NSCompoundPredicate(orPredicateWithSubpredicates: ors))
         }
         if !preds.isEmpty { opts.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: preds) }
+        if let limit { opts.fetchLimit = limit }
 
         let result: PHFetchResult<PHAsset>
         switch source {

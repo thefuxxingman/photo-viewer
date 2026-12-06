@@ -375,6 +375,7 @@ struct GridContent: View {
     private var subtitle: String {
         if sel.selecting { return "\(sel.ids.count)개 선택됨" }
         if searchMode && query.isEmpty { return "" }
+        if !loaded { return assets.count > 0 ? "불러오는 중…" : "" }
         var t = "\(assets.count)개"
         if let p = library.hashProgress, prefs.sort == .similar {
             t += " · 비슷한 항목 분석 중 \(Int(p * 100))%"
@@ -1343,26 +1344,36 @@ struct GridContent: View {
         let simF = simOn ? library.simFirst : [:]
         let vectors = simOn ? library.vectors : [:]
         let vision = Float(simVision)
+        // 처음 열 때: 화면을 채울 만큼 먼저 보여주고, 전체는 이어서 (최신순·오래된순일 때만 순서가 같음)
+        if !loaded && assets.count == 0 && (p.sort == .newest || p.sort == .oldest) && !isInbox && searchIDs == nil {
+            let preview = await Task.detached(priority: .userInitiated) {
+                PhotoLibrary.query(source: src, prefs: p, searchIDs: nil, albumedIDs: albumed,
+                                   animatedIDs: animated, sizes: [:], limit: 240)
+            }.value
+            if Task.isCancelled { return }
+            if assets.count == 0 { assets = preview }
+        }
         let result = await Task.detached(priority: .userInitiated) {
             PhotoLibrary.query(source: src, prefs: p, searchIDs: searchIDs, albumedIDs: albumed,
                                animatedIDs: animated, sizes: sizes, customOrder: order, inboxIDs: inboxIDs,
                                sim: sim, simF: simF, vectors: vectors, vision: vision)
         }.value
         if Task.isCancelled { return }
-        if hasInboxEntry {
-            let ids = inbox.ids
-            let base = source
-            inboxScoped = await Task.detached(priority: .utility) {
-                PhotoLibrary.inboxScope(ids, base: base, animatedIDs: animated)
-            }.value
-            if Task.isCancelled { return }
-        }
         if loaded && assets.sections.isEmpty != result.sections.isEmpty {
             withAnimation(.easeInOut(duration: 0.3)) { assets = result }
         } else {
             assets = result
         }
         loaded = true
+        if hasInboxEntry {
+            let ids = inbox.ids
+            let base = source
+            let scoped = await Task.detached(priority: .utility) {
+                PhotoLibrary.inboxScope(ids, base: base, animatedIDs: animated)
+            }.value
+            if Task.isCancelled { return }
+            inboxScoped = scoped
+        }
     }
 }
 
