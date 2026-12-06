@@ -230,7 +230,7 @@ struct GridContent: View {
                 if isAlbum && !searchMode { subAlbumBar }
                 if sel.selecting { selectionBar }
                 if !sel.selecting && (hasInboxEntry || isInbox) { inboxBar }
-                if !sel.selecting && !searchMode && (prefs.filter.isActive || prefs.sort != defaultSort) {
+                if !sel.selecting && !searchMode && (prefs.filter.isActive || prefs.sort != defaultSort || prefs.grouping) {
                     activeChips
                 }
             }
@@ -292,7 +292,7 @@ struct GridContent: View {
         .onChange(of: prefs) { _, p in
             if let k = prefsKey { p.save(k) }
             if p.sort == .sizeDesc || p.sort == .sizeAsc { library.ensureSizes() }
-            if p.sort == .similar { library.ensureHashes() }
+            if p.grouping { library.ensureHashes() }
         }
         .onChange(of: viewer.session == nil) { _, closed in
             if closed && pendingReload { pendingReload = false; Task { await reload() } }
@@ -377,7 +377,7 @@ struct GridContent: View {
         if searchMode && query.isEmpty { return "" }
         if !loaded { return assets.count > 0 ? "불러오는 중…" : "" }
         var t = "\(assets.count)개"
-        if let p = library.hashProgress, prefs.sort == .similar {
+        if let p = library.hashProgress, prefs.grouping {
             t += " · 비슷한 항목 분석 중 \(Int(p * 100))%"
         } else if let p = library.sizingProgress, prefs.sort == .sizeDesc || prefs.sort == .sizeAsc {
             t += " · 용량 읽는 중 \(Int(p * 100))%"
@@ -410,7 +410,7 @@ struct GridContent: View {
                     Button("정렬 기본값(\(defaultSort.title))", systemImage: "arrow.uturn.backward") { prefs.sort = defaultSort }
                         .disabled(prefs.sort == defaultSort)
                 } label: {
-                    Image(systemName: prefs.filter.isActive || prefs.sort != defaultSort
+                    Image(systemName: prefs.filter.isActive || prefs.sort != defaultSort || prefs.grouping
                           ? "line.3.horizontal.decrease.circle.fill"
                           : "line.3.horizontal.decrease")
                 } primaryAction: {
@@ -477,6 +477,19 @@ struct GridContent: View {
                         Label(prefs.sort.title, systemImage: "arrow.up.arrow.down")
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                if prefs.grouping {
+                    Button { prefs.group = nil } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.on.square")
+                            Text(prefs.loose == true ? "비슷한 것끼리" : "거의 같은 것끼리")
+                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .capsule)
@@ -1339,7 +1352,7 @@ struct GridContent: View {
         let sizes = (p.sort == .sizeDesc || p.sort == .sizeAsc) ? library.sizes : [:]
         let order: [String]? = (p.sort == .custom && !isAlbum) ? (prefsKey.flatMap { library.customOrder($0) } ?? []) : nil
         let inboxIDs: Set<String>? = isInbox ? inbox.ids : nil
-        let simOn = p.sort == .similar
+        let simOn = p.grouping
         let sim = simOn ? library.simPrints : [:]
         let simF = simOn ? library.simFirst : [:]
         let vectors = simOn ? library.vectors : [:]

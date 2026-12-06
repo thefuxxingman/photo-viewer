@@ -80,10 +80,14 @@ struct ViewPrefs: Hashable, Sendable, Codable {
     var sort: SortMode = .newest
     var loose: Bool? = nil          // 비슷한 것끼리: 느슨하게 (기본은 거의 같음)
     var groupsOnly: Bool? = nil     // 비슷한 것끼리: 묶음만 보기
+    var group: Bool? = nil          // 비슷한 것끼리 묶어 보기 (정렬과 함께)
+    var grouping: Bool { group == true || sort == .similar }
 
     static func load(_ key: String, defaultSort: SortMode = .newest) -> ViewPrefs {
         guard let d = UserDefaults.standard.data(forKey: "prefs." + key),
-              let p = try? JSONDecoder().decode(ViewPrefs.self, from: d) else { return ViewPrefs(sort: defaultSort) }
+              var p = try? JSONDecoder().decode(ViewPrefs.self, from: d) else { return ViewPrefs(sort: defaultSort) }
+        // 예전 '비슷한 것끼리' 정렬 → 최신순 + 묶어 보기
+        if p.sort == .similar { p.sort = .newest; p.group = true }
         return p
     }
     func save(_ key: String) {
@@ -752,18 +756,22 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         // 사용자 설정 순서 (앨범은 앨범 자체 순서를 이미 따름). 순서에 없는 새 항목은 맨 앞에 (레드닷으로 표시)
+        var isCustomOrdered = false
         if sort == .custom, let customOrder, !customOrder.isEmpty {
             let rank = Dictionary(customOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
             let fresh = out.filter { rank[$0.localIdentifier] == nil }
             let ordered = out.filter { rank[$0.localIdentifier] != nil }
                 .sorted { rank[$0.localIdentifier]! < rank[$1.localIdentifier]! }
-            return AssetList(fresh + ordered)
+            out = fresh + ordered
+            isCustomOrdered = true
         }
 
-        if sort == .similar {
+        // 비슷한 것끼리 묶어 보기: 정렬 순서를 따르되, 묶음은 그 안에서 가장 앞 항목 자리에 모아서
+        if prefs.grouping {
             return similarList(out, sim: sim, simF: simF, vectors: vectors, loose: prefs.loose == true, vision: vision,
                                groupsOnly: prefs.groupsOnly == true)
         }
+        if isCustomOrdered { return AssetList(out) }
 
         var list = AssetList(out)
         if sort.hasDateSections { list.sections = dateSections(out, byAdded: sort == .added) }
@@ -820,23 +828,38 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             if let f = simF[id] { views.append(Similarity.View(aspect: aspect, print: f, vector: vectors[id + "#f"])) }
             items.append(Similarity.Item(index: i, views: views))
         }
-        let multi = Similarity.groups(items, loose: loose, vision: vision).sorted { $0[0] < $1[0] }
+        let multi = Similarity.groups(items, loose: loose, vision: vision).map { $0.sorted() }
+        var groupOf: [Int: Int] = [:]
+        for (g, m) in multi.enumerated() { for i in m { groupOf[i] = g } }
+        // 정렬 순서대로 지나가다가 묶음의 첫 항목을 만나면 묶음 전체를 그 자리에.
+        // 짝 없는 항목들은 다음 묶음이 나올 때까지 한 덩어리로
         var ordered: [PHAsset] = []
         var sections: [GridSection] = []
-        var grouped = Set<Int>()
-        for g in multi {
-            sections.append(GridSection(id: "sim-" + assets[g[0]].localIdentifier,
-                                        title: "비슷한 항목 \(g.count)개", start: ordered.count, count: g.count))
-            for i in g { ordered.append(assets[i]); grouped.insert(i) }
+        var run: [Int] = []
+        var emitted = Set<Int>()
+        func flushRun() {
+            guard !run.isEmpty else { return }
+            if !groupsOnly {
+                sections.append(GridSection(id: "run-" + assets[run[0]].localIdentifier, title: "",
+                                            start: ordered.count, count: run.count))
+                ordered += run.map { assets[$0] }
+            }
+            run.removeAll()
         }
-        if !groupsOnly {
-            let rest = assets.indices.filter { !grouped.contains($0) }
-            if !rest.isEmpty {
-                sections.append(GridSection(id: "sim-rest", title: multi.isEmpty ? "" : "그 외 \(rest.count)개",
-                                            start: ordered.count, count: rest.count))
-                ordered += rest.map { assets[$0] }
+        for i in assets.indices {
+            if let g = groupOf[i] {
+                guard !emitted.contains(g) else { continue }
+                emitted.insert(g)
+                flushRun()
+                let m = multi[g]
+                sections.append(GridSection(id: "sim-" + assets[m[0]].localIdentifier,
+                                            title: "비슷한 항목 \(m.count)개", start: ordered.count, count: m.count))
+                ordered += m.map { assets[$0] }
+            } else {
+                run.append(i)
             }
         }
+        flushRun()
         var list = AssetList(ordered)
         list.sections = multi.isEmpty ? [] : sections
         return list

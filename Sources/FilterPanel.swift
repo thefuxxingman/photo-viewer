@@ -21,7 +21,7 @@ struct FilterPanel: View {
     }
 
     private var sorts: [SortMode] {
-        [.newest, .oldest, .added, .sizeDesc, .sizeAsc, .rating, .similar, .custom]
+        [.newest, .oldest, .added, .sizeDesc, .sizeAsc, .rating, .custom]
     }
 
     var body: some View {
@@ -33,7 +33,12 @@ struct FilterPanel: View {
                             chip(m.title, on: prefs.sort == m) { prefs.sort = m }
                         }
                     }
-                    if prefs.sort == .similar {
+                    section("묶어 보기") {
+                        chip("비슷한 것끼리 묶기", on: prefs.grouping) {
+                            prefs.group = prefs.grouping ? nil : true
+                        }
+                    }
+                    if prefs.grouping {
                         section(similarStatus) {
                             chip("거의 같음", on: prefs.loose != true) { prefs.loose = nil }
                             chip("비슷함", on: prefs.loose == true) { prefs.loose = true }
@@ -100,7 +105,7 @@ struct FilterPanel: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("모두 해제") { prefs = ViewPrefs() }
-                        .disabled(!prefs.filter.isActive && prefs.sort == .newest)
+                        .disabled(!prefs.filter.isActive && prefs.sort == .newest && !prefs.grouping)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("완료") { dismiss() }
