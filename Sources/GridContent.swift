@@ -87,6 +87,8 @@ struct GridContent: View {
     @State private var chipFrames: [String: CGRect] = [:]
     @State private var chipDragX: CGFloat = 0
     @State private var chipMoved = false
+    @State private var selPoint: CGPoint = .zero
+    @State private var selScroll: Task<Void, Never>?
     @AppStorage(Similarity.visionKey) private var simVision = Similarity.defaultVision
     @State private var chipGrab: CGFloat = 0
     @State private var chipGrabSet = false
@@ -169,7 +171,8 @@ struct GridContent: View {
                 }
             }
             .gesture(SelectPan(enabled: sel.selecting,
-                               onBegan: dragBegan, onChanged: dragChanged, onEnded: { drag = nil }))
+                               onBegan: dragBegan, onChanged: dragChanged,
+                               onEnded: { drag = nil; selScroll?.cancel(); selScroll = nil }))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { contentFrame = $0 }
             // 끄는 동안 손가락 위치를 계속 받는다 (이동으로 표시)
             .onDrop(of: [.text], delegate: GridDrop(onUpdate: gridDragMoved, onExit: gridDragExited,
@@ -1159,6 +1162,34 @@ struct GridContent: View {
         scrollPos.scrollTo(y: min(max(y, minY), maxY) + metrics.insetTop)
     }
 
+    /// 끌어서 선택하다 위·아래 끝에 닿으면 자동으로 스크롤하면서 계속 선택
+    private func selEdgeSpeed(_ p: CGPoint) -> CGFloat {
+        let top = gridFrame.minY + metrics.insetTop
+        let bottom = gridFrame.maxY - metrics.insetBottom
+        let band: CGFloat = 90
+        if p.y < top + band { return -max(2, min(1, (top + band - p.y) / band) * 14) }
+        if p.y > bottom - band { return max(2, min(1, (p.y - (bottom - band)) / band) * 14) }
+        return 0
+    }
+
+    private func runSelectScroll() {
+        guard selScroll == nil else { return }
+        selScroll = Task {
+            while !Task.isCancelled, drag?.active == true {
+                let v = selEdgeSpeed(selPoint)
+                if v == 0 { break }
+                let minY = -metrics.insetTop
+                let maxY = max(minY, metrics.contentH - metrics.containerH + metrics.insetBottom)
+                let y = min(max(metrics.offsetY + v, minY), maxY)
+                if abs(y - metrics.offsetY) < 0.5 { break }
+                setContentOffset(y)
+                try? await Task.sleep(for: .milliseconds(16))
+                applySelection(at: selPoint)   // 손가락 밑으로 새로 들어온 칸까지 선택
+            }
+            selScroll = nil
+        }
+    }
+
     /// 위·아래 가장자리에 가까울수록 빠르게 스크롤
     private func edgeSpeed(_ p: CGPoint) -> CGFloat {
         let top = gridFrame.minY + metrics.insetTop
@@ -1344,6 +1375,12 @@ struct GridContent: View {
     }
 
     private func dragChanged(_ p: CGPoint) {
+        selPoint = p
+        if selEdgeSpeed(p) != 0 { runSelectScroll() }
+        applySelection(at: p)
+    }
+
+    private func applySelection(at p: CGPoint) {
         guard let d = drag, d.active, let cur = index(at: p) else { return }
         var s = d.base
         // 끄는 방향대로 번호가 붙도록 시작점에서 현재 위치 쪽으로

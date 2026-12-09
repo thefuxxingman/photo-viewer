@@ -27,6 +27,9 @@ struct ContinuousPlayerView: View {
     @State private var paused = false
     @State private var dragY: CGFloat = 0
     @State private var handle = RunHandle()
+    @State private var repeatOne = false        // 지금 항목만 반복
+    @State private var repeatTarget = 0
+    @State private var navUntil = Date.distantPast
 
     private let segments: [Segment]
 
@@ -67,10 +70,10 @@ struct ContinuousPlayerView: View {
                     switch segments[segIndex] {
                     case .video(let list):
                         VideoRunView(assets: list, loop: loopSegment, startItem: startItem, muted: muted,
-                                     paused: paused, handle: handle, onProgress: progress, onFinish: nextSegment)
+                                     paused: paused, handle: handle, onProgress: progress, onFinish: segmentFinished)
                     case .anim(let list):
                         AnimRunView(assets: list, loop: loopSegment, startItem: startItem, paused: paused,
-                                    handle: handle, onProgress: progress, onFinish: nextSegment)
+                                    handle: handle, onProgress: progress, onFinish: segmentFinished)
                     }
                 }
                 .id(segIndex)
@@ -155,7 +158,16 @@ struct ContinuousPlayerView: View {
             }
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.white.opacity(0.7))
-            HStack(spacing: 34) {
+            HStack(spacing: 30) {
+                Button {
+                    repeatOne.toggle()
+                    repeatTarget = itemInSeg
+                } label: {
+                    Image(systemName: "repeat.1").font(.body.weight(.semibold))
+                        .foregroundStyle(repeatOne ? Color.black : Color.white)
+                        .padding(7)
+                        .background(repeatOne ? Color.white : Color.clear, in: .circle)
+                }
                 Button { previous() } label: { Image(systemName: "backward.end.fill").font(.title3) }
                 Button { paused.toggle() } label: {
                     Image(systemName: paused ? "play.fill" : "pause.fill").font(.title)
@@ -181,13 +193,35 @@ struct ContinuousPlayerView: View {
     }
 
     private func progress(_ item: Int, _ t: Double, _ d: Double) {
+        if repeatOne {
+            if Date() < navUntil {
+                repeatTarget = item          // 이전/다음 버튼으로 옮긴 항목을 새로 반복
+            } else if item != repeatTarget {
+                handle.seekItem?(repeatTarget)   // 다음 항목으로 넘어가려 하면 처음으로 되돌림
+                return
+            } else if d > 0, !scrubbing, t >= d - endMargin {
+                handle.seekItem?(repeatTarget)
+                return
+            }
+        }
         itemInSeg = item
         if !scrubbing { itemTime = t }
         itemDur = d
     }
 
+    /// 동영상은 진행 알림 간격이 있어서 끝나기 조금 전에 되돌린다 (다음 영상이 비치지 않게)
+    private var endMargin: Double {
+        if case .video = segments[segIndex] { return 0.12 }
+        return 0
+    }
+
+    private func segmentFinished() {
+        if repeatOne { handle.seekItem?(repeatTarget) } else { nextSegment() }
+    }
+
     /// 음악 앱처럼: 1.5초 이상 재생했으면 지금 항목 처음으로, 아니면 이전 항목으로
     private func previous() {
+        navUntil = Date().addingTimeInterval(0.6)
         if itemTime > 1.5 { handle.seekItem?(itemInSeg); return }
         if itemInSeg > 0 { handle.seekItem?(itemInSeg - 1); return }
         if segments.count > 1 {
@@ -201,6 +235,7 @@ struct ContinuousPlayerView: View {
     }
 
     private func next() {
+        navUntil = Date().addingTimeInterval(0.6)
         if itemInSeg < segCount - 1 { handle.seekItem?(itemInSeg + 1); return }
         if segments.count > 1 { nextSegment() } else { handle.seekItem?(0) }
     }
