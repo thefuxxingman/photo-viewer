@@ -82,6 +82,8 @@ struct ViewPrefs: Hashable, Sendable, Codable {
     var groupsOnly: Bool? = nil     // 비슷한 것끼리: 묶음만 보기
     var group: Bool? = nil          // 비슷한 것끼리 묶어 보기 (정렬과 함께)
     var flow: Bool? = nil           // 묶어 보기: 줄 구분 없이 이어서
+    var dates: Bool? = nil          // 날짜별로 나누기 (nil = 정렬 기본값: 최근 저장순은 안 나눔)
+    var showsDates: Bool { sort.hasDateSections && (dates ?? (sort != .added)) }
     var grouping: Bool { group == true || sort == .similar }
 
     static func load(_ key: String, defaultSort: SortMode = .newest) -> ViewPrefs {
@@ -779,7 +781,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         if isCustomOrdered { return AssetList(out) }
 
         var list = AssetList(out)
-        if sort.hasDateSections { list.sections = dateSections(out, byAdded: sort == .added) }
+        if prefs.showsDates { list.sections = dateSections(out, byAdded: sort == .added) }
         return list
     }
 
