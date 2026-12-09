@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 enum Source: Hashable, Sendable {
     case all, favorites, videos, animated
     case album(String)
-    case rated(Int)   // 0: 별점 있는 전체, 1~5: 해당 별점
+    case rated(Int)   // 0: 별점 있는 전체, 1~5: 해당 별점, 6: 💎
     indirect case inbox(Source)   // 정리함 (보관함·즐겨찾기·동영상·움직이는 항목 범위)
 
     /// 정리함이면 그 범위, 아니면 자기 자신
@@ -65,8 +65,8 @@ struct GridFilter: Hashable, Sendable, Codable {
         var out: [(String, (inout GridFilter) -> Void)] = []
         for m in MediaFilter.allCases where media.contains(m) { out.append((m.title, { $0.media.remove(m) })) }
         for e in ExtFilter.all where exts.contains(e) { out.append((e, { $0.exts.remove(e) })) }
-        for r in [5, 4, 3, 2, 1, 0] where ratings.contains(r) {
-            out.append((r == 0 ? "별점 없음" : "★\(r)", { $0.ratings.remove(r) }))
+        for r in [6, 5, 4, 3, 2, 1, 0] where ratings.contains(r) {
+            out.append((r == 0 ? "별점 없음" : r == 6 ? "💎" : "★\(r)", { $0.ratings.remove(r) }))
         }
         if favoritesOnly { out.append(("즐겨찾기만", { $0.favoritesOnly = false })) }
         if unalbumed { out.append(("앨범 미포함", { $0.unalbumed = false })) }
@@ -178,6 +178,16 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let all = Self.fetchAlbums()
         albums = all
         tree = AlbumTree.build(albums: all)
+        refreshDiamonds()
+    }
+
+    /// 💎 항목 목록 다시 읽기
+    func refreshDiamonds() {
+        var s = Set<String>()
+        if let id = tree.diamondID, let c = Self.album(id) {
+            PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in s.insert(a.localIdentifier) }
+        }
+        if s != Diamonds.shared.ids { Diamonds.shared.ids = s }
     }
     private(set) var animatedIDs: Set<String> = []
     private(set) var albumedIDs: Set<String> = []
@@ -257,7 +267,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         if !(await applyPersistentChanges()) {
             await fullScan()
         }
-        albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed() }.value
+        albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed(excluding: diamondExcl) }.value
         Inbox.shared.albumsChanged(albumed: albumedIDs)
         await scanInboxFull()
         bump()
@@ -330,7 +340,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
         if sum.collections {
             refreshAlbums()
-            albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed() }.value
+            albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed(excluding: diamondExcl) }.value
             Inbox.shared.albumsChanged(albumed: albumedIDs)
             bump()
         }
@@ -541,13 +551,17 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return s
     }
 
-    nonisolated static func computeAlbumed() -> Set<String> {
+    /// 앨범에 들어 있는 항목 (💎 앨범은 별점이라 빼고)
+    nonisolated static func computeAlbumed(excluding: String?) -> Set<String> {
         var s = Set<String>()
         PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).enumerateObjects { c, _, _ in
+            if c.localIdentifier == excluding { return }
             PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in s.insert(a.localIdentifier) }
         }
         return s
     }
+
+    private var diamondExcl: String? { tree.diamondID }
 
     struct Index: Sendable {
         var captions: [String: String] = [:]
@@ -667,7 +681,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                                   sizes: [String: Int64], customOrder: [String]? = nil,
                                   inboxIDs: Set<String>? = nil, sim: [String: SimPrint] = [:], simF: [String: SimPrint] = [:],
                                   vectors: [String: [Float]] = [:], vision: Float = 0.55,
-                                  limit: Int? = nil) -> AssetList {
+                                  limit: Int? = nil, diamonds: Set<String> = []) -> AssetList {
         let f = prefs.filter
         let base = source.base
         let sort = prefs.sort
@@ -710,7 +724,9 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         var ratingSet = f.ratings
-        if case .rated(let r) = base { ratingSet = r == 0 ? [1, 2, 3, 4, 5] : [r] }
+        if case .rated(let r) = base { ratingSet = r == 0 ? [1, 2, 3, 4, 5, 6] : [r] }
+        // 💎는 5점 위의 6점처럼
+        func level(_ a: PHAsset) -> Int { diamonds.contains(a.localIdentifier) ? 6 : a.rating.rawValue }
         let needAnimatedOnly = base == .animated
         var out: [PHAsset] = []
         out.reserveCapacity(result.count)
@@ -730,7 +746,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 let key = ExtFilter.known.contains(label) ? label : "기타"
                 if !f.exts.contains(key) { return }
             }
-            if !ratingSet.isEmpty && !ratingSet.contains(a.rating.rawValue) { return }
+            if !ratingSet.isEmpty && !ratingSet.contains(level(a)) { return }
             if let albumedIDs, albumedIDs.contains(id) { return }
             if let searchIDs, !searchIDs.contains(id) { return }
             out.append(a)
@@ -754,7 +770,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             }.map(\.element)
         case .rating:
             out = out.enumerated().sorted { x, y in
-                let a = x.element.rating.rawValue, b = y.element.rating.rawValue
+                let a = level(x.element), b = level(y.element)
                 return a != b ? a > b : x.offset < y.offset
             }.map(\.element)
         default: break
@@ -1161,12 +1177,34 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
+    /// 별점 매기기. 6 = 💎 (사진 앱 별점은 5점 + 💎 앨범에 넣기). 6 미만이면 💎에서 뺀다
     func setRating(ids: [String], _ value: Int) async {
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
-        let r = PHAsset.Rating(rawValue: value) ?? .unset
+        let r = PHAsset.Rating(rawValue: min(value, 5)) ?? .unset
+        var diamond: PHAssetCollection? = tree.diamondID.flatMap(Self.album)
+        if value == 6 && diamond == nil { diamond = await ensureDiamondAlbum() }
+        // 화면은 바로 반영
+        if value == 6 { Diamonds.shared.ids.formUnion(ids) } else { Diamonds.shared.ids.subtract(ids) }
         try? await PHPhotoLibrary.shared().performChanges {
             assets.enumerateObjects { a, _, _ in PHAssetChangeRequest(for: a).rating = r }
+            if let diamond {
+                if value == 6 { PHAssetCollectionChangeRequest(for: diamond)?.addAssets(assets) }
+                else { PHAssetCollectionChangeRequest(for: diamond)?.removeAssets(assets) }
+            }
         }
+    }
+
+    private func ensureDiamondAlbum() async -> PHAssetCollection? {
+        guard let root = await ensureRoot() else { return nil }
+        let box = Box()
+        try? await PHPhotoLibrary.shared().performChanges {
+            let ph = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: AlbumTree.diamondTitle)
+                .placeholderForCreatedAssetCollection
+            box.id = ph.localIdentifier
+            PHCollectionListChangeRequest(for: root)?.addChildCollections([ph] as NSArray)
+        }
+        refreshAlbums()
+        return box.id.flatMap(Self.album)
     }
 
     // MARK: 삭제

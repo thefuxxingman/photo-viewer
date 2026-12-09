@@ -141,7 +141,7 @@ struct ViewerHost: View {
             .overlay(alignment: .topTrailing) {
                 if chromeVisible, let a = current {
                     let id = a.localIdentifier
-                    RatingControl(rating: ratingOverrides[id] ?? a.rating.rawValue) { n in
+                    RatingControl(rating: ratingOverrides[id] ?? Diamonds.shared.level(a)) { n in
                         ratingOverrides[id] = n
                         Task { await library.setRating(ids: [id], n) }
                     }
@@ -780,7 +780,7 @@ struct RatingControl: View {
             if expanded {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("별점 설정").font(.footnote).foregroundStyle(.secondary)
-                    HStack(spacing: 18) {
+                    HStack(spacing: 16) {
                         ForEach(1...5, id: \.self) { i in
                             Button {
                                 onSet(i == rating ? 0 : i)
@@ -792,6 +792,17 @@ struct RatingControl: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        // 5점 위: 💎
+                        Button {
+                            onSet(rating == 6 ? 5 : 6)
+                            withAnimation(.spring(duration: 0.3)) { expanded = false }
+                        } label: {
+                            Text("💎")
+                                .font(.title2)
+                                .opacity(rating == 6 ? 1 : 0.35)
+                                .grayscale(rating == 6 ? 0 : 1)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -803,7 +814,9 @@ struct RatingControl: View {
                     withAnimation(.spring(duration: 0.3)) { expanded = true }
                 } label: {
                     HStack(spacing: 5) {
-                        if rating > 0 {
+                        if rating == 6 {
+                            Text("💎")
+                        } else if rating > 0 {
                             Image(systemName: "star.fill").foregroundStyle(.yellow)
                             Text("\(rating)").fontWeight(.semibold)
                         } else {

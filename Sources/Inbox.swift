@@ -162,3 +162,12 @@ final class Inbox {
         }
     }
 }
+
+
+/// 💎 (별점 5점 위) 항목. 사진 앱 'PhotoViewer 분류/💎' 앨범과 같다
+@Observable
+final class Diamonds {
+    static let shared = Diamonds()
+    var ids: Set<String> = []
+    func level(_ a: PHAsset) -> Int { ids.contains(a.localIdentifier) ? 6 : a.rating.rawValue }
+}

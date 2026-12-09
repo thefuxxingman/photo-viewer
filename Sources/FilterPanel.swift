@@ -83,6 +83,7 @@ struct FilterPanel: View {
                     }
                     if showRating {
                         section("별점") {
+                            chip("💎", on: prefs.filter.ratings.contains(6)) { toggle(&prefs.filter.ratings, 6) }
                             ForEach([5, 4, 3, 2, 1], id: \.self) { r in
                                 chip("★\(r)", on: prefs.filter.ratings.contains(r)) { toggle(&prefs.filter.ratings, r) }
                             }

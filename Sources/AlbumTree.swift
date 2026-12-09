@@ -16,6 +16,8 @@ struct AlbumTree {
     var parent: [String: String] = [:]                    // 하위 앨범 → 위 앨범
     var folderOf: [String: String] = [:]                  // 앨범 → 하위 앨범을 담은 폴더
     var classified: Set<String> = []                      // 분류 폴더 안의 앨범 전부
+    var diamondID: String?                                 // 💎 (별점 5점 위) 앨범
+    static let diamondTitle = "💎"
 
     func ancestors(_ id: String) -> [String] {
         var out: [String] = []
@@ -56,6 +58,7 @@ struct AlbumTree {
         var t = AlbumTree()
         guard let root = findRoot() else { return t }
         collectAlbums(in: root, into: &t.classified)
+        t.diamondID = items(root).first { ($0 as? PHAssetCollection)?.localizedTitle == diamondTitle }?.localIdentifier
         let top = albums.filter { !t.classified.contains($0.localIdentifier) }
         walk(container: root, nodes: top, tree: &t, depth: 0)
         return t

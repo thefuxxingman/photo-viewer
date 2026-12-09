@@ -20,6 +20,7 @@ private struct ReloadKey: Equatable {
     let query: String
     let sub: Set<String>
     let vision: Double
+    let diamonds: Int
 }
 
 private struct DragSelect {
@@ -282,7 +283,7 @@ struct GridContent: View {
         .onAppear { if searchMode { searchShown = true } }
         .onChange(of: sel.selecting) { _, v in viewer.selectionActive = v }
         .onDisappear { if sel.selecting { viewer.selectionActive = false } }
-        .task(id: ReloadKey(version: library.version, inbox: inbox.revision, prefs: prefs, query: query, sub: subSel, vision: simVision)) {
+        .task(id: ReloadKey(version: library.version, inbox: inbox.revision, prefs: prefs, query: query, sub: subSel, vision: simVision, diamonds: Diamonds.shared.ids.hashValue)) {
             if !prefsLoaded {
                 prefsLoaded = true
                 if let k = prefsKey {
@@ -789,6 +790,7 @@ struct GridContent: View {
                         Button("즐겨찾기 해제", systemImage: "heart.slash") { favorite(false) }
                     } label: { barIcon("heart") }
                     Menu {
+                        Button("💎") { rate(6) }
                         ForEach((1...5).reversed(), id: \.self) { n in
                             Button(String(repeating: "★", count: n)) { rate(n) }
                         }
@@ -962,8 +964,8 @@ struct GridContent: View {
             Button("즐겨찾기에 추가", systemImage: "heart") { Task { await library.setFavorite(ids: ids, true) } }
             Button("즐겨찾기 해제", systemImage: "heart.slash") { Task { await library.setFavorite(ids: ids, false) } }
             Menu {
-                ForEach((1...5).reversed(), id: \.self) { n in
-                    Button(String(repeating: "★", count: n)) { Task { await library.setRating(ids: ids, n) } }
+                ForEach([6, 5, 4, 3, 2, 1], id: \.self) { n in
+                    Button(n == 6 ? "💎" : String(repeating: "★", count: n)) { Task { await library.setRating(ids: ids, n) } }
                 }
                 Button("별점 지우기", systemImage: "star.slash") { Task { await library.setRating(ids: ids, 0) } }
             } label: {
@@ -994,8 +996,8 @@ struct GridContent: View {
             Task { await library.setFavorite(ids: [id], !asset.isFavorite) }
         }
         Menu {
-            ForEach((1...5).reversed(), id: \.self) { n in
-                Button(String(repeating: "★", count: n)) { Task { await library.setRating(ids: [id], n) } }
+            ForEach([6, 5, 4, 3, 2, 1], id: \.self) { n in
+                Button(n == 6 ? "💎" : String(repeating: "★", count: n)) { Task { await library.setRating(ids: [id], n) } }
             }
             Button("별점 지우기", systemImage: "star.slash") { Task { await library.setRating(ids: [id], 0) } }
         } label: {
@@ -1442,6 +1444,7 @@ struct GridContent: View {
         let simF = simOn ? library.simFirst : [:]
         let vectors = simOn ? library.vectors : [:]
         let vision = Float(simVision)
+        let diamonds = Diamonds.shared.ids
         // 처음 열 때: 화면을 채울 만큼 먼저 보여주고, 전체는 이어서 (최신순·오래된순일 때만 순서가 같음)
         if !loaded && assets.count == 0 && (p.sort == .newest || p.sort == .oldest) && !isInbox && searchIDs == nil {
             let preview = await Task.detached(priority: .userInitiated) {
@@ -1454,7 +1457,7 @@ struct GridContent: View {
         let result = await Task.detached(priority: .userInitiated) {
             PhotoLibrary.query(source: src, prefs: p, searchIDs: searchIDs, albumedIDs: albumed,
                                animatedIDs: animated, sizes: sizes, customOrder: order, inboxIDs: inboxIDs,
-                               sim: sim, simF: simF, vectors: vectors, vision: vision)
+                               sim: sim, simF: simF, vectors: vectors, vision: vision, diamonds: diamonds)
         }.value
         if Task.isCancelled { return }
         if loaded && assets.sections.isEmpty != result.sections.isEmpty {
@@ -1520,7 +1523,7 @@ struct Thumbnail: View {
                 if showsBadges && asset.isFavorite { badge(Text(Image(systemName: "heart.fill"))) }
             }
             .overlay(alignment: .topLeading) {
-                let r = asset.rating.rawValue
+                let r = Diamonds.shared.level(asset)
                 let unread = showsBadges && Inbox.shared.unread.contains(asset.localIdentifier)
                 if showsBadges && (unread || (r > 0 && selected == nil)) {
                     HStack(spacing: 3) {
@@ -1532,7 +1535,7 @@ struct Thumbnail: View {
                                 .shadow(color: .black.opacity(0.35), radius: 1.5)
                         }
                         if r > 0 && selected == nil {
-                            Text("★\(r)")
+                            Text(r == 6 ? "💎" : "★\(r)")
                                 .font(.system(size: 10, weight: .heavy, design: .rounded))
                                 .foregroundStyle(.yellow)
                                 .shadow(color: .black.opacity(0.6), radius: 2)
@@ -1654,6 +1657,7 @@ struct FavoritesScreen: View {
                         ScrollView(.horizontal) {
                             HStack(spacing: 8) {
                                 chip("전체", 0)
+                                chip("💎", 6)
                                 ForEach((1...5).reversed(), id: \.self) { chip("★\($0)", $0) }
                             }
                             .padding(.horizontal, 2)
