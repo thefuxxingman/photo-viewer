@@ -33,13 +33,6 @@ struct FilterPanel: View {
                             chip(m.title, on: prefs.sort == m) { prefs.sort = m }
                         }
                     }
-                    if prefs.sort.hasDateSections && !prefs.grouping {
-                        section("날짜") {
-                            chip("날짜별로 나누기", on: prefs.showsDates) {
-                                prefs.dates = !prefs.showsDates
-                            }
-                        }
-                    }
                     section("묶어 보기") {
                         chip("비슷한 것끼리 묶기", on: prefs.grouping) {
                             prefs.group = prefs.grouping ? nil : true
