@@ -267,7 +267,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         if !(await applyPersistentChanges()) {
             await fullScan()
         }
-        albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed(excluding: diamondExcl) }.value
+        let excl = tree.diamondID
+        albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed(excluding: excl) }.value
         Inbox.shared.albumsChanged(albumed: albumedIDs)
         await scanInboxFull()
         bump()
@@ -340,7 +341,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
         if sum.collections {
             refreshAlbums()
-            albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed(excluding: diamondExcl) }.value
+            let excl = tree.diamondID
+        albumedIDs = await Task.detached(priority: .utility) { Self.computeAlbumed(excluding: excl) }.value
             Inbox.shared.albumsChanged(albumed: albumedIDs)
             bump()
         }
