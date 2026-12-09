@@ -11,6 +11,9 @@ import AVFoundation
 final class RunHandle {
     var seekItem: ((Int) -> Void)?
     var scrub: ((Double) -> Void)?     // 현재 항목 안에서의 시각(초)
+    /// 한 항목만 끊김 없이 반복 (nil = 반복 끄고 이어서 재생)
+    var setRepeat: ((Int?) -> Void)?
+    var repeatOn = false               // 구간이 바뀌어 새 재생기가 만들어질 때 이어받기
 }
 
 struct ContinuousPlayerView: View {
@@ -28,8 +31,6 @@ struct ContinuousPlayerView: View {
     @State private var dragY: CGFloat = 0
     @State private var handle = RunHandle()
     @State private var repeatOne = false        // 지금 항목만 반복
-    @State private var repeatTarget = 0
-    @State private var navUntil = Date.distantPast
 
     private let segments: [Segment]
 
@@ -161,7 +162,8 @@ struct ContinuousPlayerView: View {
             HStack(spacing: 30) {
                 Button {
                     repeatOne.toggle()
-                    repeatTarget = itemInSeg
+                    handle.repeatOn = repeatOne
+                    handle.setRepeat?(repeatOne ? itemInSeg : nil)
                 } label: {
                     Image(systemName: "repeat.1").font(.body.weight(.semibold))
                         .foregroundStyle(repeatOne ? Color.black : Color.white)
@@ -193,35 +195,17 @@ struct ContinuousPlayerView: View {
     }
 
     private func progress(_ item: Int, _ t: Double, _ d: Double) {
-        if repeatOne {
-            if Date() < navUntil {
-                repeatTarget = item          // 이전/다음 버튼으로 옮긴 항목을 새로 반복
-            } else if item != repeatTarget {
-                handle.seekItem?(repeatTarget)   // 다음 항목으로 넘어가려 하면 처음으로 되돌림
-                return
-            } else if d > 0, !scrubbing, t >= d - endMargin {
-                handle.seekItem?(repeatTarget)
-                return
-            }
-        }
         itemInSeg = item
         if !scrubbing { itemTime = t }
         itemDur = d
     }
 
-    /// 동영상은 진행 알림 간격이 있어서 끝나기 조금 전에 되돌린다 (다음 영상이 비치지 않게)
-    private var endMargin: Double {
-        if case .video = segments[segIndex] { return 0.12 }
-        return 0
-    }
-
     private func segmentFinished() {
-        if repeatOne { handle.seekItem?(repeatTarget) } else { nextSegment() }
+        if repeatOne { handle.seekItem?(itemInSeg) } else { nextSegment() }
     }
 
     /// 음악 앱처럼: 1.5초 이상 재생했으면 지금 항목 처음으로, 아니면 이전 항목으로
     private func previous() {
-        navUntil = Date().addingTimeInterval(0.6)
         if itemTime > 1.5 { handle.seekItem?(itemInSeg); return }
         if itemInSeg > 0 { handle.seekItem?(itemInSeg - 1); return }
         if segments.count > 1 {
@@ -235,7 +219,6 @@ struct ContinuousPlayerView: View {
     }
 
     private func next() {
-        navUntil = Date().addingTimeInterval(0.6)
         if itemInSeg < segCount - 1 { handle.seekItem?(itemInSeg + 1); return }
         if segments.count > 1 { nextSegment() } else { handle.seekItem?(0) }
     }
@@ -277,6 +260,8 @@ private struct VideoRunView: View {
         .onDisappear {
             player?.pause()
             observers.forEach { NotificationCenter.default.removeObserver($0) }
+            if let o = ctlBox?.endObserver { NotificationCenter.default.removeObserver(o) }
+            ctlBox?.looper?.disableLooping()
         }
     }
 
@@ -301,14 +286,34 @@ private struct VideoRunView: View {
         p.volume = AudioSettings.videoVolume
         AudioSettings.apply(muted: muted)
         p.automaticallyWaitsToMinimizeStalling = false
-        if loop {
-            looper = AVPlayerLooper(player: p, templateItem: item)
-        } else {
-            p.insert(item, after: nil)
-            let o = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
-                                                           object: item, queue: .main) { _ in onFinish() }
-            observers.append(o)
+        let ctl = Ctl()
+        let finalRun = run
+        let isLoop = loop
+        let finish = onFinish
+        /// 보통 재생: 전체를 이어서 (반복 구간이면 끊김 없이 한 바퀴씩)
+        func configureNormal() {
+            ctl.looper?.disableLooping(); ctl.looper = nil
+            if let o = ctl.endObserver { NotificationCenter.default.removeObserver(o); ctl.endObserver = nil }
+            p.removeAllItems()
+            let it = makeItem(finalRun)
+            if isLoop {
+                ctl.looper = AVPlayerLooper(player: p, templateItem: it)
+            } else {
+                p.insert(it, after: nil)
+                ctl.endObserver = NotificationCenter.default.addObserver(
+                    forName: AVPlayerItem.didPlayToEndTimeNotification, object: it, queue: .main) { _ in finish() }
+            }
         }
+        /// 한 항목만: 그 항목 구간을 AVPlayerLooper로 끊김 없이 반복 (단일 영상 반복과 같은 방식)
+        func configureRepeat(_ i: Int) {
+            ctl.looper?.disableLooping(); ctl.looper = nil
+            if let o = ctl.endObserver { NotificationCenter.default.removeObserver(o); ctl.endObserver = nil }
+            p.removeAllItems()
+            let range = CMTimeRange(start: CMTime(seconds: finalRun.bounds[i], preferredTimescale: 600),
+                                    duration: CMTime(seconds: finalRun.durations[i], preferredTimescale: 600))
+            ctl.looper = AVPlayerLooper(player: p, templateItem: makeItem(finalRun), timeRange: range)
+        }
+        configureNormal()
         let bounds = run.bounds, durs = run.durations, length = run.length
         p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) { t in
             MainActor.assumeIsolated {
@@ -322,21 +327,58 @@ private struct VideoRunView: View {
             let loopStart = (p.currentTime().seconds / length).rounded(.down) * length
             p.seek(to: CMTime(seconds: loopStart + base, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
-        handle.seekItem = { i in
-            guard bounds.indices.contains(i) else { return }
-            seek(bounds[i])
-        }
-        handle.scrub = { t in
+        func currentItemAndOffset() -> (Int, Double) {
             let x = p.currentTime().seconds.truncatingRemainder(dividingBy: length)
             let i = max(0, bounds.lastIndex { $0 <= x + 0.001 } ?? 0)
-            seek(bounds[i] + min(t, durs[i] - 0.05))
+            return (i, max(0, x - bounds[i]))
+        }
+        func setRepeat(_ item: Int?, offset: Double) {
+            let wasPlaying = p.rate > 0
+            if let item {
+                ctl.repeating = item
+                configureRepeat(item)
+                p.seek(to: CMTime(seconds: bounds[item] + min(offset, durs[item] - 0.05), preferredTimescale: 600),
+                       toleranceBefore: .zero, toleranceAfter: .zero)
+            } else if let r = ctl.repeating {
+                ctl.repeating = nil
+                configureNormal()
+                p.seek(to: CMTime(seconds: bounds[r] + min(offset, durs[r] - 0.05), preferredTimescale: 600),
+                       toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            if wasPlaying || !paused { p.play() }
+        }
+        handle.seekItem = { i in
+            guard bounds.indices.contains(i) else { return }
+            if ctl.repeating != nil { setRepeat(i, offset: 0) } else { seek(bounds[i]) }
+        }
+        handle.scrub = { t in
+            let (i, _) = currentItemAndOffset()
+            if ctl.repeating != nil {
+                p.seek(to: CMTime(seconds: bounds[i] + min(t, durs[i] - 0.05), preferredTimescale: 600),
+                       toleranceBefore: .zero, toleranceAfter: .zero)
+            } else {
+                seek(bounds[i] + min(t, durs[i] - 0.05))
+            }
+        }
+        handle.setRepeat = { item in
+            let (cur, off) = currentItemAndOffset()
+            setRepeat(item == nil ? nil : (item ?? cur), offset: item == cur || item == nil ? off : 0)
         }
         player = p
+        ctlBox = ctl
         if startItem > 0, bounds.indices.contains(startItem) {
             await p.seek(to: CMTime(seconds: bounds[startItem], preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
+        if handle.repeatOn { handle.setRepeat?(startItem) }
         if !paused { p.play() }
     }
+
+    final class Ctl {
+        var looper: AVPlayerLooper?
+        var endObserver: Any?
+        var repeating: Int?
+    }
+    @State private var ctlBox: Ctl?
 
     @State private var queue: ClipQueue?
 
@@ -352,13 +394,21 @@ private struct VideoRunView: View {
                 onProgress(i, t.seconds, durations[i])
             }
         }
-        handle.seekItem = { i in q.start(at: i) }
+        handle.seekItem = { i in
+            if q.repeating != nil { q.setRepeat(i, offset: 0) } else { q.start(at: i) }
+        }
+        handle.setRepeat = { item in
+            let off = q.player.currentTime().seconds
+            q.setRepeat(item, offset: item == nil || item == q.currentIndex ? off : 0)
+            if !paused { q.player.play() }
+        }
         handle.scrub = { t in
             let i = q.currentIndex
             q.player.seek(to: CMTime(seconds: min(t, durations[i] - 0.05), preferredTimescale: 600),
                           toleranceBefore: .zero, toleranceAfter: .zero)
         }
         q.start(at: max(0, min(startItem, avs.count - 1)))
+        if handle.repeatOn { q.setRepeat(max(0, min(startItem, avs.count - 1)), offset: 0) }
         queue = q
         player = q.player
         if !paused { q.player.play() }
@@ -457,12 +507,14 @@ struct AnimSurface: UIViewRepresentable {
             p.onFinish = onFinish
             context.coordinator.player = p
             handle?.seekItem = { [weak p] i in p?.seek(item: i) }
+            handle?.setRepeat = { [weak p] item in p?.setRepeat(item: item) }
             handle?.scrub = { [weak p] t in
                 guard let p else { return }
                 p.seek(item: p.currentItem, offset: t)
             }
             p.start()
             if startItem > 0 { p.seek(item: startItem) }
+            if handle?.repeatOn == true { p.setRepeat(item: startItem) }
             if paused { p.pause() }
         } else {
             DispatchQueue.main.async { onFinish() }
@@ -516,7 +568,28 @@ final class ClipQueue {
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 
     var currentIndex: Int {
-        player.currentItem.flatMap { index[ObjectIdentifier($0)] } ?? 0
+        if let r = repeating { return r }
+        return player.currentItem.flatMap { index[ObjectIdentifier($0)] } ?? 0
+    }
+
+    private(set) var repeating: Int?
+    private var looper: AVPlayerLooper?
+
+    /// 한 클립만 끊김 없이 반복 (nil = 끄고 그 클립부터 이어서)
+    func setRepeat(_ i: Int?, offset: Double) {
+        looper?.disableLooping(); looper = nil
+        if let i, assets.indices.contains(i) {
+            repeating = i
+            player.removeAllItems()
+            index = [:]
+            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(asset: assets[i]))
+        } else if let r = repeating {
+            repeating = nil
+            start(at: r)
+        } else { return }
+        let i = i ?? currentIndex
+        player.seek(to: CMTime(seconds: min(offset, max(0, durations[i] - 0.05)), preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func start(at i: Int) {

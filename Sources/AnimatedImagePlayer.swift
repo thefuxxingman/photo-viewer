@@ -70,6 +70,9 @@ final class AnimatedImagePlayer {
     /// 연속 재생용: (항목 번호, 항목 안에서의 시각, 항목 길이) — 초당 약 15번
     var onProgress: ((Int, Double, Double) -> Void)?
     private var lastProgress: CFTimeInterval = 0
+    /// 한 항목만 반복할 때 그 항목의 프레임 범위 [lo, hi) — 재생 순서 번호를 이 범위 안으로 돌린다 (끊김 없이)
+    private var range: (lo: Int, hi: Int, item: Int)?
+    private(set) var repeatingItem: Int?
     private(set) var currentItem = 0
     private var shownItem = -1
     private var finished = false
@@ -153,6 +156,46 @@ final class AnimatedImagePlayer {
         return time(ofFrame: end) - time(ofFrame: starts[i])
     }
 
+    /// 재생 순서 번호 → 실제 프레임
+    private func frame(ofSeq s: Int) -> Int {
+        if let r = range { return r.lo + s % (r.hi - r.lo) }
+        return s % count
+    }
+    /// 지금 돌고 있는 한 바퀴 길이 (반복 중이면 그 항목 길이)
+    private var cycleLength: Double {
+        if let r = range { return time(ofFrame: r.hi) - time(ofFrame: r.lo) }
+        return loopLength
+    }
+
+    /// 한 항목만 반복 켜기/끄기. 지금 보고 있는 위치는 그대로
+    func setRepeat(item i: Int?, offset: Double? = nil) {
+        if let i, starts.indices.contains(i) {
+            let lo = starts[i], hi = i + 1 < starts.count ? starts[i + 1] : count
+            let o = offset ?? currentOffset(in: i)
+            range = (lo, hi, i)
+            repeatingItem = i
+            currentItem = i
+            let len = time(ofFrame: hi) - time(ofFrame: lo)
+            let t = min(max(0, o), max(0, len - 0.001))
+            let target = seq(at: t)
+            pausedElapsed = t; lastElapsed = t; anchor = nil
+            shownSeq = target - 1
+            finished = false
+            restartDecoder(at: target)
+        } else if let r = range {
+            let o = offset ?? currentOffset(in: r.item)
+            range = nil
+            repeatingItem = nil
+            seek(to: itemStart(r.item) + o)
+        }
+    }
+
+    private func currentOffset(in i: Int) -> Double {
+        let m = lastElapsed.truncatingRemainder(dividingBy: max(cycleLength, 0.001))
+        if range != nil { return m }
+        return max(0, m - itemStart(i))
+    }
+
     /// 한 바퀴 안의 시각 m으로 이동
     func seek(to m: Double) {
         let t = min(max(0, m), max(0, loopLength - 0.001))
@@ -167,6 +210,8 @@ final class AnimatedImagePlayer {
 
     func seek(item i: Int, offset: Double = 0) {
         guard starts.indices.contains(i) else { return }
+        // 반복 중이면 옮겨 간 항목을 새로 반복
+        if range != nil { setRepeat(item: i, offset: offset); return }
         currentItem = i
         seek(to: itemStart(i) + offset)
     }
@@ -314,7 +359,7 @@ final class AnimatedImagePlayer {
             let s = nextSeq
             nextSeq += 1
             cond.unlock()
-            let g = s % count
+            let g = frame(ofSeq: s)
             let it = item(of: g)
             if it != srcItem || g == starts[it],
                let fresh = CGImageSourceCreateWithData(datas[it] as CFData, nil) {
@@ -342,14 +387,18 @@ final class AnimatedImagePlayer {
             // 화면 갱신 시각이 프레임 경계에 걸려 흔들리지 않도록 1/4 프레임 여유를 둔다
             return Int((elapsed * f + 0.25).rounded(.down))
         }
-        let loops = Int(elapsed / total)
-        let within = elapsed - Double(loops) * total
-        var lo = 0, hi = count - 1
+        let base = range?.lo ?? 0
+        let n = range.map { $0.hi - $0.lo } ?? count
+        let t0 = time(ofFrame: base)
+        let len = range != nil ? cycleLength : total
+        let loops = Int(elapsed / max(len, 0.001))
+        let within = elapsed - Double(loops) * len
+        var lo = 0, hi = n - 1
         while lo < hi {
             let mid = (lo + hi) / 2
-            if ends[mid] > within { hi = mid } else { lo = mid + 1 }
+            if ends[base + mid] - t0 > within { hi = mid } else { lo = mid + 1 }
         }
-        return loops * count + lo
+        return loops * n + lo
     }
 
     #if canImport(UIKit)
@@ -364,7 +413,7 @@ final class AnimatedImagePlayer {
         if lastTS > 0 { diag.maxGapMs = max(diag.maxGapMs, (ts - lastTS) * 1000) }
         lastTS = ts
         let target = seq(at: elapsed)
-        if !loops && target >= count {
+        if range == nil && !loops && target >= count {
             if !finished {
                 finished = true
                 stop()
@@ -391,23 +440,28 @@ final class AnimatedImagePlayer {
 
         if needJump {
             diag.jumps += 1
-            diag.lastJumpFrame = target % count
+            diag.lastJumpFrame = frame(ofSeq: target)
             if shownSeq >= 0 { dropped += target - shownSeq - 1 }
             shownSeq = target - 1
             restartDecoder(at: target)
         }
         if let onProgress, ts - lastProgress > 0.066 {
             lastProgress = ts
-            let m = elapsed.truncatingRemainder(dividingBy: max(loopLength, 0.001))
-            let it = item(of: min(count - 1, seq(at: m)))
-            currentItem = it
-            onProgress(it, m - itemStart(it), itemDuration(it))
+            let m = elapsed.truncatingRemainder(dividingBy: max(cycleLength, 0.001))
+            if let r = range {
+                currentItem = r.item
+                onProgress(r.item, m, itemDuration(r.item))
+            } else {
+                let it = item(of: min(count - 1, seq(at: m)))
+                currentItem = it
+                onProgress(it, m - itemStart(it), itemDuration(it))
+            }
         }
         if let pick, pick.seq != shownSeq {
             if shownSeq >= 0 && pick.seq > shownSeq + 1 { dropped += pick.seq - shownSeq - 1 }
             shownSeq = pick.seq
             onFrame?(pick.image)
-            let it = item(of: pick.seq % count)
+            let it = item(of: frame(ofSeq: pick.seq))
             if it != shownItem { shownItem = it; onItem?(it) }
             frameTimes.append(ts)
         }
