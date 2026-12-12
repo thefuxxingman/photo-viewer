@@ -314,6 +314,18 @@ final class PlayerEngine: ObservableObject {
         seek(to: sub.cues[ni].start + subtitleOffset)
     }
 
+    /// 이전 자막 줄로 (지금 줄이 시작된 지 2초가 넘었으면 지금 줄 처음으로)
+    func seekToPreviousSubtitle() {
+        guard let sub = subtitle else { return }
+        guard let li = lyricIndex else {
+            if let last = sub.cues.lastIndex(where: { $0.start + subtitleOffset < currentTime }) { seek(to: sub.cues[last].start + subtitleOffset) }
+            return
+        }
+        let start = sub.cues[li].start + subtitleOffset
+        if currentTime - start > 2 || li == 0 { seek(to: start) }
+        else { seek(to: sub.cues[li - 1].start + subtitleOffset) }
+    }
+
     func seek(by delta: Double) { seek(to: (seekTarget ?? currentTime) + delta) }
 
     private func tick(_ t: Double) {

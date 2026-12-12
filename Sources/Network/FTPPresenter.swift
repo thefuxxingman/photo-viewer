@@ -327,19 +327,32 @@ let islandRoomHeight: CGFloat = 32
 
 struct NowPlayingIsland: View {
     @EnvironmentObject private var engine: PlayerEngine
+    @State private var dragX: CGFloat = 0
 
     var body: some View {
         let sub = engine.subtitleText.replacingOccurrences(of: "\n", with: " ")
-        let text = sub.isEmpty ? engine.metaTitle : sub
+        let hasLyrics = engine.subtitle != nil
         HStack(spacing: 6) {
             Image(systemName: engine.isPlaying ? "waveform" : "pause.fill")
                 .font(.system(size: 10, weight: .bold))
                 .symbolEffect(.variableColor.iterative, isActive: engine.isPlaying)
                 .foregroundStyle(.tint)
-            Text(text)
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1)
-                .truncationMode(.tail)
+            if hasLyrics {
+                Text(sub.isEmpty ? engine.metaTitle : sub)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else {
+                // 가사 없는 파일: 이름 + 0:00 / 3:00
+                Text(engine.metaTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("\(formatTime(engine.currentTime)) / \(formatTime(engine.duration))")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.6))
+                    .layoutPriority(1)
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: 26)
@@ -347,23 +360,58 @@ struct NowPlayingIsland: View {
         .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))   // 검은 화면 위에서도 보이게
         .foregroundStyle(.white)
         .contentShape(Capsule())
+        .offset(x: dragX * 0.35)
         // 탭 = 미니 플레이어, 두 번 탭 = 재생/일시정지
         .onTapGesture(count: 2) { engine.togglePlay() }
         .onTapGesture { FTPPresenter.shared.minimize() }
+        // 좌우로 밀기 = 다음/이전 가사 줄, 아래로 당기기 = 재생 화면
+        .gesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { v in if abs(v.translation.width) > abs(v.translation.height) { dragX = v.translation.width } }
+                .onEnded { v in
+                    let t = v.translation
+                    withAnimation(.snappy(duration: 0.2)) { dragX = 0 }
+                    if abs(t.width) > abs(t.height) {
+                        guard abs(t.width) > 30 else { return }
+                        if hasLyrics {
+                            if t.width < 0 { engine.seekToNextSubtitle() } else { engine.seekToPreviousSubtitle() }
+                        } else {
+                            engine.seek(by: t.width < 0 ? 10 : -10)
+                        }
+                    } else if t.height > 24 {
+                        FTPPresenter.shared.showFull()
+                    }
+                }
+        )
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { PassthroughWindow.islandRect = $0 }
         .padding(.horizontal, 20)
         .padding(.top, (islandRoomHeight - 26) / 2)
     }
 }
 
-/// 한 줄 표시가 떠 있을 때 위쪽에 자리를 비워 둔다 (내비게이션 막대가 그만큼 아래로)
+/// 한 줄 표시가 떠 있을 때 앱 화면 위쪽에 자리를 비워 둔다.
+/// SwiftUI 안쪽 여백으로는 탭·내비게이션 막대가 내려가지 않아서, 화면(뷰 컨트롤러) 단위로 위쪽 안전 영역을 넓힌다
+enum IslandInsets {
+    static func apply(animated: Bool = true) {
+        let on = FTPPresenter.shared.mode == .hidden
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        for win in scene.windows where !(win is PassthroughWindow) {
+            var vc = win.rootViewController
+            var changed = false
+            while let v = vc {
+                let top: CGFloat = on ? islandRoomHeight : 0
+                if v.additionalSafeAreaInsets.top != top { v.additionalSafeAreaInsets.top = top; changed = true }
+                vc = v.presentedViewController
+            }
+            if changed && animated { UIView.animate(withDuration: 0.25) { win.layoutIfNeeded() } }
+        }
+    }
+}
+
+/// 새로 뜨는 전체 화면(연속재생 등)에도 자리 비우기를 적용
 struct IslandRoom: ViewModifier {
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .top, spacing: 0) {
-            if FTPPresenter.shared.mode == .hidden {
-                Color.clear.frame(height: islandRoomHeight).allowsHitTesting(false)
-            }
-        }
+        content.onAppear { DispatchQueue.main.async { IslandInsets.apply(animated: false) } }
     }
 }
 
@@ -552,6 +600,7 @@ final class MiniWindow {
     private var window: PassthroughWindow?
 
     func update() {
+        IslandInsets.apply()
         let mode = FTPPresenter.shared.mode
         let show = mode == .mini || mode == .hidden
         if show {
