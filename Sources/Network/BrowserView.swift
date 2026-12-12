@@ -34,6 +34,7 @@ struct BrowserView: View {
                     Button("다시 시도") { Task { await load() } }
                 }
             }
+            Section {
             ForEach(shown) { item in
                 if item.isDirectory {
                     NavigationLink(value: BrowseTarget(server: target.server, pathData: item.pathData, title: item.name)) {
@@ -46,9 +47,12 @@ struct BrowserView: View {
                     .foregroundStyle(.primary)
                 }
             }
+            } header: {
+                // 경로 표시줄: 목록 맨 위에 붙어 있고 스크롤해도 위에 고정
+                pathBar.listRowInsets(EdgeInsets())
+            }
         }
         .listStyle(.plain)
-        .safeAreaInset(edge: .top, spacing: 0) { pathBar }
         .overlay { if loading && items.isEmpty { ProgressView() } }
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic))
         .navigationTitle(target.title)
@@ -101,6 +105,7 @@ struct BrowserView: View {
             }
             .scrollIndicators(.hidden)
             .background(.bar)
+            .textCase(nil)
             .onAppear { proxy.scrollTo(crumbs.count - 1, anchor: .trailing) }
         }
     }
