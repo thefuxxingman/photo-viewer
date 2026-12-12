@@ -22,8 +22,14 @@ final class LyricPiPController: NSObject, ObservableObject {
     private var pip: AVPictureInPictureController?
     private var possibleObs: NSKeyValueObservation?
     private var timebase: CMTimebase?
-    /// 가로로 길고 납작한 띠 (3:1) → PIP 창도 이 모양으로 뜬다
-    private let size = CGSize(width: 1200, height: 400)
+    /// 가로로 길고 납작한 띠 → PIP 창도 이 모양으로 뜬다. 비율(가로÷세로)은 설정에서 (기본 3:1)
+    static let aspectKey = "pipAspect"
+    static let fontKey = "pipFont"
+    static var aspect: Double { UserDefaults.standard.object(forKey: aspectKey) as? Double ?? 3.0 }
+    private var size: CGSize { CGSize(width: 1200, height: (1200 / Self.aspect).rounded()) }
+
+    /// 글씨 크기·높이를 바꿨을 때 다시 그린다
+    func redraw() { render(current: lastCurrent, next: lastNext, previous: lastPrev, force: true) }
     private var lastKey = ""
     private var lastCurrent = ""
     private var lastNext = ""
@@ -98,25 +104,30 @@ final class LyricPiPController: NSObject, ObservableObject {
         fmt.scale = 1
         fmt.opaque = true
         let rect = CGRect(origin: .zero, size: size)
-        let fontPt = CGFloat(UserDefaults.standard.object(forKey: "pipFont") as? Double ?? 64)
+        let size = self.size
+        let fontPt = CGFloat(UserDefaults.standard.object(forKey: Self.fontKey) as? Double ?? 64)
+        // 위아래 여백을 높이에 맞춰 줄이고, 작은 줄(이전·다음) 글씨는 그 칸 높이를 넘지 않게
+        let pad = max(8, size.height * 0.05)
+        let smallH = size.height * 0.22
+        let smallFont = min(fontPt * 0.62, smallH * 0.78)
         let image = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
             UIColor.black.setFill()
             UIRectFill(rect)
             // 자막 빈 구간: 첫 줄에 바로 앞 줄을 작고 흐리게 (다음 줄과 같은 모양)
             if current.isEmpty && !previous.isEmpty {
                 drawText(previous.replacingOccurrences(of: "\n", with: " "),
-                         in: CGRect(x: 36, y: 20, width: size.width - 72, height: size.height * 0.22),
-                         font: .systemFont(ofSize: fontPt * 0.62, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
+                         in: CGRect(x: 36, y: pad, width: size.width - 72, height: smallH),
+                         font: .systemFont(ofSize: smallFont, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
             }
             // 위 두 줄분: 지금 자막 (한 줄이면 가운데, 길면 두 줄 + 자동 축소)
             drawText(current.replacingOccurrences(of: "\n", with: " "),
-                     in: CGRect(x: 36, y: 20, width: size.width - 72, height: size.height * 0.60),
+                     in: CGRect(x: 36, y: pad, width: size.width - 72, height: size.height * 0.655 - pad),
                      font: .systemFont(ofSize: fontPt, weight: .bold), color: .white, maxLines: 2, shrink: true)
             // 아래 한 줄분: 다음 자막 (길면 … 생략)
             if !next.isEmpty {
                 drawText(next.replacingOccurrences(of: "\n", with: " "),
-                         in: CGRect(x: 36, y: size.height * 0.655, width: size.width - 72, height: size.height * 0.22),
-                         font: .systemFont(ofSize: fontPt * 0.62, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
+                         in: CGRect(x: 36, y: size.height * 0.67, width: size.width - 72, height: smallH),
+                         font: .systemFont(ofSize: smallFont, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
             }
         }
         DispatchQueue.main.async { self.preview = image }
@@ -156,7 +167,7 @@ final class LyricPiPController: NSObject, ObservableObject {
         var bounds = measure()
         if shrink {
             // 정해진 줄 수(두 줄) 안에 다 들어갈 때까지 글씨를 줄인다 → … 생략 없이
-            while bounds.height > limit(maxLines) && f.pointSize > 20 {
+            while bounds.height > limit(maxLines) && f.pointSize > 16 {
                 f = f.withSize(f.pointSize - 2)
                 attrs[.font] = f
                 bounds = measure()

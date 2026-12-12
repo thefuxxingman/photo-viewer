@@ -243,6 +243,8 @@ struct VideoPlayerScreen: View {
 struct AudioPlayerScreen: View {
     @EnvironmentObject var engine: PlayerEngine
     @State private var recenter = 0
+    @State private var showPiPSettings = false
+    @AppStorage(LyricPiPController.aspectKey) private var pipAspect = 3.0
     @ObservedObject private var pip = PlayerEngine.shared.lyricPiP
 
     var body: some View {
@@ -265,8 +267,18 @@ struct AudioPlayerScreen: View {
 
             if let sub = engine.subtitle {
                 LyricPreview(controller: engine.lyricPiP)
-                    .aspectRatio(3.0, contentMode: .fit)
+                    .aspectRatio(pipAspect, contentMode: .fit)
                     .modifier(MiniDismissDrag())
+                    .overlay(alignment: .bottomLeading) {
+                        // PIP 글씨 크기·높이 설정 (위 미리보기가 그대로 PIP 모습)
+                        Button { withAnimation(.snappy(duration: 0.22)) { showPiPSettings.toggle() } } label: {
+                            Image(systemName: showPiPSettings ? "textformat.size.larger" : "textformat.size")
+                                .font(.footnote.weight(.semibold))
+                                .padding(7).background(.ultraThinMaterial, in: Circle())
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                     .overlay(alignment: .bottomTrailing) {
                         // 오른쪽 아래: 지금 가사(위 두 줄)를 가리지 않게. 아래 다음 가사 줄은 작아서 거의 안 겹침
                         if pip.isPossible {
@@ -280,6 +292,7 @@ struct AudioPlayerScreen: View {
                         }
                     }
                     .padding(.horizontal)
+                if showPiPSettings { PiPSettingsPanel(controller: engine.lyricPiP).transition(.move(edge: .top).combined(with: .opacity)) }
                 LyricList(track: sub, recenter: recenter)
             } else {
                 Spacer()
@@ -328,6 +341,38 @@ struct AudioPlayerScreen: View {
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .padding(.horizontal, 40)
         .shadow(radius: 20)
+    }
+}
+
+/// 음악 자막 PIP 설정: 글씨 크기, 높이(납작한 정도). 바꾸면 위 미리보기와 떠 있는 PIP에 바로 반영
+struct PiPSettingsPanel: View {
+    let controller: LyricPiPController
+    @AppStorage(LyricPiPController.fontKey) private var font = 64.0
+    @AppStorage(LyricPiPController.aspectKey) private var aspect = 3.0
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("PIP 글씨").font(.subheadline.weight(.semibold)).frame(width: 70, alignment: .leading)
+                Button { font = max(40, font - 4) } label: { Image(systemName: "minus").frame(width: 40, height: 32).contentShape(Rectangle()) }
+                Text("\(Int(font))").font(.subheadline.monospacedDigit()).frame(width: 34)
+                Button { font = min(100, font + 4) } label: { Image(systemName: "plus").frame(width: 40, height: 32).contentShape(Rectangle()) }
+                Spacer()
+            }
+            HStack {
+                Text("PIP 높이").font(.subheadline.weight(.semibold)).frame(width: 70, alignment: .leading)
+                Picker("PIP 높이", selection: $aspect) {
+                    Text("보통").tag(3.0); Text("낮게").tag(3.6); Text("더 낮게").tag(4.3); Text("최저").tag(5.2)
+                }
+                .pickerStyle(.segmented)
+            }
+        }
+        .buttonStyle(.bordered)
+        .padding(12)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal)
+        .onChange(of: font) { controller.redraw() }
+        .onChange(of: aspect) { controller.redraw() }
     }
 }
 
