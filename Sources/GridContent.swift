@@ -1476,8 +1476,9 @@ struct GridContent: View {
         }
         loaded = true
         fromSnapshot = false
-        // 다음에 켤 때 바로 보여줄 화면 저장
+        // 다음에 켤 때 바로 보여줄 화면 저장 (목록 + 첫 화면 썸네일)
         if let key = prefsKey, searchIDs == nil {
+            ThumbCache.note(key: key, ids: result.ids)
             let snapList = result
             Task.detached(priority: .utility) { GridSnapshot.save(snapList, prefs: p, key: key) }
         }
@@ -1630,6 +1631,9 @@ struct Thumbnail: View {
 
     private func load() {
         guard image == nil else { return }
+        let id = asset.localIdentifier
+        // 앱을 켠 직후: 저장해 둔 첫 화면 썸네일을 먼저 보여주고, 사진 앱 그림이 오면 바꾼다
+        if let cached = viewer.images.object(forKey: id as NSString) ?? ThumbCache.read(id) { image = cached }
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
@@ -1639,10 +1643,11 @@ struct Thumbnail: View {
             targetSize: CGSize(width: 300, height: 300),
             contentMode: .aspectFill,
             options: options
-        ) { img, _ in
+        ) { img, info in
             if let img {
                 image = img
-                viewer.images.setObject(img, forKey: asset.localIdentifier as NSString)
+                viewer.images.setObject(img, forKey: id as NSString)
+                if (info?[PHImageResultIsDegradedKey] as? Bool) != true { ThumbCache.store(id, img) }
             }
         }
     }
