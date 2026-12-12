@@ -198,6 +198,20 @@ private struct ChangeSummary: @unchecked Sendable {
     var inserted = Set<String>()
 }
 
+/// 뒤에서 하는 작업의 진행 상황. PhotoLibrary와 따로 두어서, 진행률이 바뀔 때
+/// 보관함을 보는 화면 전체(그리드 등)가 아니라 진행 표시만 다시 그려지게 한다
+@Observable
+final class LibraryActivity {
+    static let shared = LibraryActivity()
+    var indexProgress: Double?
+    var hashProgress: Double?
+    var sizingProgress: Double?
+    var syncLabel: String?
+    var hashDone = 0
+    var hashTotal = 0
+    var headerRemaining = 0
+}
+
 @MainActor
 final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published private(set) var version = 0
@@ -284,7 +298,10 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     // MARK: 보관함 색인
 
-    @Published private(set) var indexProgress: Double?
+    var indexProgress: Double? {
+        get { LibraryActivity.shared.indexProgress }
+        set { if LibraryActivity.shared.indexProgress != newValue { LibraryActivity.shared.indexProgress = newValue } }
+    }
     private(set) var metaIndex: MetaIndex?
     private var indexBusy = false
     private var indexDirty = false
@@ -1060,7 +1077,10 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return list
     }
 
-    @Published private(set) var hashProgress: Double?
+    var hashProgress: Double? {
+        get { LibraryActivity.shared.hashProgress }
+        set { if LibraryActivity.shared.hashProgress != newValue { LibraryActivity.shared.hashProgress = newValue } }
+    }
     private var hashing = false
     private(set) var vectors: [String: [Float]] = [:]
     private var vectorsLoaded = false
@@ -1292,12 +1312,27 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     // MARK: 용량 (용량 정렬을 처음 고를 때 한 번 읽어 저장)
 
-    @Published private(set) var sizingProgress: Double?
+    var sizingProgress: Double? {
+        get { LibraryActivity.shared.sizingProgress }
+        set { if LibraryActivity.shared.sizingProgress != newValue { LibraryActivity.shared.sizingProgress = newValue } }
+    }
     /// 화면 아래 진행 표시용: 지금 하는 일
-    @Published private(set) var syncLabel: String?
-    @Published private(set) var hashDone = 0
-    @Published private(set) var hashTotal = 0
-    @Published private(set) var headerRemaining = 0
+    var syncLabel: String? {
+        get { LibraryActivity.shared.syncLabel }
+        set { if LibraryActivity.shared.syncLabel != newValue { LibraryActivity.shared.syncLabel = newValue } }
+    }
+    var hashDone: Int {
+        get { LibraryActivity.shared.hashDone }
+        set { if LibraryActivity.shared.hashDone != newValue { LibraryActivity.shared.hashDone = newValue } }
+    }
+    var hashTotal: Int {
+        get { LibraryActivity.shared.hashTotal }
+        set { if LibraryActivity.shared.hashTotal != newValue { LibraryActivity.shared.hashTotal = newValue } }
+    }
+    var headerRemaining: Int {
+        get { LibraryActivity.shared.headerRemaining }
+        set { if LibraryActivity.shared.headerRemaining != newValue { LibraryActivity.shared.headerRemaining = newValue } }
+    }
     private var sizing = false
     var sizes: [String: Int64] { store.sizes ?? [:] }
 

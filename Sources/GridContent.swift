@@ -387,9 +387,10 @@ struct GridContent: View {
         if searchMode && query.isEmpty { return "" }
         if !loaded { return assets.count > 0 ? "지난 화면 표시 중 · 전체 불러오는 중…" : "불러오는 중…" }
         var t = "\(assets.count)개"
-        if let p = library.hashProgress, prefs.grouping {
+        // 정렬·묶기를 켠 경우에만 진행률을 읽는다 (안 켰으면 진행률이 바뀌어도 이 화면은 다시 그려지지 않게)
+        if prefs.grouping, let p = library.hashProgress {
             t += " · 비슷한 항목 찾는 중 \(Int(p * 100))%"
-        } else if let p = library.sizingProgress, prefs.sort == .sizeDesc || prefs.sort == .sizeAsc {
+        } else if prefs.sort == .sizeDesc || prefs.sort == .sizeAsc, let p = library.sizingProgress {
             t += " · 용량 읽는 중 \(Int(p * 100))%"
         } else if library.indexing && (source == .animated || prefs.filter.media.contains(.animated)
                                          || prefs.filter.unalbumed || searchMode) {
