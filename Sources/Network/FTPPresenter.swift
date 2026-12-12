@@ -147,7 +147,9 @@ struct FTPMiniPlayer: View {
                 } else {
                     SubtitleLines(current: engine.subtitleText,
                                   next: engine.nextSubtitleText,
-                                  preview: PlaybackClock.shared.scrub.map { engine.subtitlePreview(at: $0, exact: false) },
+                                  preview: PlaybackClock.shared.scrub.flatMap { t in
+                                      // 그 지점에 떠 있는 자막만. 빈 구간이면 평소처럼 다음 줄
+                                      let s = engine.subtitlePreview(at: t, exact: true); return s.isEmpty ? nil : s },
                                   title: engine.subtitle == nil ? engine.metaTitle : nil,
                                   fontSize: fontSize,
                                   color: fg,
@@ -169,7 +171,7 @@ struct FTPMiniPlayer: View {
             }
 
             // 얇은 진행 막대 + 시간. 탭 = 조작 줄, 꾹 누르면 부풀고 좌우로 밀어 위치 이동
-            MiniProgress(fg: fg, showPlay: !showControls, onTap: toggleControls) { active in
+            MiniProgress(fg: fg, showButtons: !showControls, onTap: toggleControls) { active in
                 if active { hideWork?.cancel() } else if showControls { poke() }
             }
 
@@ -178,7 +180,9 @@ struct FTPMiniPlayer: View {
                 transportRow(fg).transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
         .background {
             if invert {
                 RoundedRectangle(cornerRadius: 20).fill(.black.opacity(bgOpacity))
@@ -188,19 +192,12 @@ struct FTPMiniPlayer: View {
                     .opacity(bgOpacity)
             }
         }
-        // 오른쪽 아래 모서리를 끌어 크기 조절
-        .overlay(alignment: .bottomTrailing) {
-            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(fg.opacity(0.35))
-                .padding(5)
-                .contentShape(Rectangle().inset(by: -10))
-                .gesture(
-                    DragGesture()
-                        .onChanged { resize = $0.translation.width * 2; if showControls { poke() } }
-                        .onEnded { _ in width = max(220, width + resize); resize = 0 }
-                )
-        }
+        // 두 손가락으로 벌리고 오므려 폭 조절 (모서리 화살표는 없앰)
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onChanged { v in resize = width * (v.magnification - 1); if showControls { poke() } }
+                .onEnded { _ in width = max(220, width + resize); resize = 0 }
+        )
     }
 
     @ViewBuilder
@@ -214,7 +211,7 @@ struct FTPMiniPlayer: View {
         }
     }
 
-    /// 위 줄: [⤢]  …  [⋯] [✕]   (ㅡ는 재생바 줄 오른쪽에 항상)
+    /// 위 줄: [⤢]  …  [⋯] [ㅡ] [✕]
     private func topRow(_ fg: Color) -> some View {
         HStack(spacing: 0) {
             Button { FTPPresenter.shared.showFull() } label: { icon("arrow.up.left.and.arrow.down.right") }
@@ -223,6 +220,7 @@ struct FTPMiniPlayer: View {
                 withAnimation(.snappy(duration: 0.22)) { showSettings.toggle() }
                 poke()
             } label: { icon(showSettings ? "ellipsis.circle.fill" : "ellipsis") }
+            Button { FTPPresenter.shared.collapse() } label: { icon("minus") }
             Button { FTPPresenter.shared.close() } label: { icon("xmark") }
         }
         .font(.subheadline.weight(.bold))
@@ -287,8 +285,8 @@ struct FTPMiniPlayer: View {
 struct MiniProgress: View {
     @EnvironmentObject private var engine: PlayerEngine
     let fg: Color
-    /// 조작 줄이 닫혀 있을 때만 왼쪽 ⏯ (열리면 사라지고 막대가 늘어난다)
-    var showPlay = true
+    /// 조작 줄이 닫혀 있을 때만 양옆 ⏯ · ㅡ (열리면 사라지고 막대가 늘어난다)
+    var showButtons = true
     var onTap: () -> Void
     var onScrub: (Bool) -> Void
     @State private var scrubbing = false
@@ -298,22 +296,27 @@ struct MiniProgress: View {
     @State private var endWork: DispatchWorkItem?
 
     var body: some View {
-        HStack(spacing: 2) {
-            if showPlay {
+        HStack(alignment: .barLine, spacing: 2) {
+            if showButtons {
                 Button { engine.togglePlay() } label: {
                     Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 14, weight: .bold))
-                        .frame(width: 30, height: 30)
+                        .frame(width: 30, height: 26)
                         .contentShape(Rectangle())
                 }
+                .alignmentGuide(.barLine) { $0[VerticalAlignment.center] }
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
             bar
-            Button { FTPPresenter.shared.collapse() } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: 14, weight: .bold))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
+            if showButtons {
+                Button { FTPPresenter.shared.collapse() } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 14, weight: .bold))
+                        .frame(width: 30, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .alignmentGuide(.barLine) { $0[VerticalAlignment.center] }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .buttonStyle(.plain)
@@ -331,9 +334,11 @@ struct MiniProgress: View {
                 Capsule().fill(scrubbing ? Color.blue : fg.opacity(0.75)).frame(width: width * f)
             }
             .frame(height: scrubbing ? 9 : 3)
+            .alignmentGuide(.barLine) { $0[VerticalAlignment.center] }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
             HStack {
-                Text(formatTime(scrubbing ? value : Double(clock.second)))
+                // 탐색 중: 2:33 (-0:08) — 이동 전 위치와의 차이
+                Text(scrubbing ? "\(formatTime(value)) (\(signedTime(value - start)))" : formatTime(Double(clock.second)))
                     .fontWeight(scrubbing ? .bold : .medium)
                     .foregroundStyle(scrubbing ? Color.blue : fg.opacity(0.6))
                 Spacer()
@@ -342,7 +347,7 @@ struct MiniProgress: View {
             .font(.system(size: 10, weight: .medium).monospacedDigit())
         }
         .animation(.spring(duration: 0.28, bounce: 0.45), value: scrubbing)
-        .padding(.vertical, 4)
+        .padding(.top, 6)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
         .highPriorityGesture(
@@ -378,6 +383,20 @@ struct MiniProgress: View {
     }
 }
 
+extension VerticalAlignment {
+    /// 미니 플레이어 재생바 줄: 양옆 버튼을 막대 높이에 맞춘다
+    private enum BarLine: AlignmentID {
+        static func defaultValue(in d: ViewDimensions) -> CGFloat { d[VerticalAlignment.center] }
+    }
+    static let barLine = VerticalAlignment(BarLine.self)
+}
+
+/// +0:08 / -1:05
+func signedTime(_ d: Double) -> String {
+    let s = d < 0 ? "-" : "+"
+    return s + formatTime(abs(d))
+}
+
 /// 자막 세 줄 영역: 위 두 줄분 = 지금 자막(한 줄이면 가운데, 길면 두 줄 + 자동 축소), 아래 한 줄 = 다음 자막(…생략)
 struct SubtitleLines: View {
     let current: String
@@ -400,7 +419,7 @@ struct SubtitleLines: View {
                 .minimumScaleFactor(0.45)
                 .frame(maxWidth: .infinity)
                 .frame(height: fontSize * 2.6)
-            Text(preview.map { $0.isEmpty ? "♪" : $0.replacingOccurrences(of: "\n", with: " ") }
+            Text(preview.map { $0.replacingOccurrences(of: "\n", with: " ") }
                  ?? (title == nil ? next.replacingOccurrences(of: "\n", with: " ") : ""))
                 .font(.system(size: fontSize * 0.8, weight: preview == nil ? .medium : .bold))
                 .foregroundStyle(preview == nil ? color.opacity(0.5) : Color.blue)

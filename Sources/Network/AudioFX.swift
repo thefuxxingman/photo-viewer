@@ -12,7 +12,7 @@ enum AudioFX {
     static let spatialKey = "fxSpatial"
     static let eqKey = "fxEQ"
     static let levelKey = "fxLevel"
-    static let widenKey = "fxWiden"
+    static let widenKey = "fxWidenLevel"   // 0 끄기, 1 약하게, 2 보통, 3 강하게
 
     enum EQ: Int, CaseIterable {
         case off, bass, treble, vocal, vshape, bassCut, night
@@ -44,7 +44,10 @@ enum AudioFX {
     // 오디오 스레드에서 읽는 설정 (단순 값이라 잠금 없이 읽는다)
     nonisolated(unsafe) static var eq: EQ = EQ(rawValue: UserDefaults.standard.integer(forKey: eqKey)) ?? .off
     nonisolated(unsafe) static var level = UserDefaults.standard.bool(forKey: levelKey)
-    nonisolated(unsafe) static var widen = UserDefaults.standard.bool(forKey: widenKey)
+    nonisolated(unsafe) static var widenLevel = UserDefaults.standard.integer(forKey: widenKey)
+    static var widen: Bool { widenLevel > 0 }
+    /// 좌우 차이를 몇 배로
+    static var widenAmount: Float { [1, 1.5, 2.0, 2.8][min(3, max(0, widenLevel))] }
     nonisolated(unsafe) static var version = 0
     static var spatial: Bool { UserDefaults.standard.bool(forKey: spatialKey) }
 
@@ -55,7 +58,7 @@ enum AudioFX {
         let d = UserDefaults.standard
         eq = EQ(rawValue: d.integer(forKey: eqKey)) ?? .off
         level = d.bool(forKey: levelKey)
-        widen = d.bool(forKey: widenKey)
+        widenLevel = d.integer(forKey: widenKey)
         version &+= 1
         PlayerEngine.shared.applyAudioFX()
     }
@@ -192,6 +195,9 @@ private final class FXContext {
         let eqOn = AudioFX.eq != .off
         let levelOn = AudioFX.level
         let widenOn = AudioFX.widen && channels == 2
+        let widenAmt = AudioFX.widenAmount
+        // 넓힌 만큼 커지는 소리를 살짝 낮춘다
+        let widenTrim: Float = 1 / (1 + (widenAmt - 1) * 0.35)
         guard eqOn || levelOn || widenOn else { return }
 
         // 채널별 샘플 위치
@@ -231,8 +237,8 @@ private final class FXContext {
             }
             if widenOn {
                 let m = (l + r) * 0.5
-                let s = (l - r) * 0.5 * 1.7
-                l = m + s; r = m - s
+                let s = (l - r) * 0.5 * widenAmt
+                l = (m + s) * widenTrim; r = (m - s) * widenTrim
             }
             if levelOn {
                 let peak = max(abs(l), abs(r))
@@ -263,7 +269,7 @@ struct AudioFXMenu: View {
     @AppStorage(AudioFX.spatialKey) private var spatial = false
     @AppStorage(AudioFX.eqKey) private var eq = 0
     @AppStorage(AudioFX.levelKey) private var level = false
-    @AppStorage(AudioFX.widenKey) private var widen = false
+    @AppStorage(AudioFX.widenKey) private var widen = 0
 
     var body: some View {
         Menu {
@@ -275,9 +281,14 @@ struct AudioFXMenu: View {
             }
             .pickerStyle(.menu)
             Toggle(isOn: $level) { Label("소리 크기 평준화", systemImage: "waveform.path") }
-            Toggle(isOn: $widen) { Label("넓히기", systemImage: "arrow.left.and.right") }
+            Picker(selection: $widen) {
+                Text("끄기").tag(0); Text("약하게").tag(1); Text("보통").tag(2); Text("강하게").tag(3)
+            } label: {
+                Label("넓히기 · \(["끄기", "약하게", "보통", "강하게"][min(3, max(0, widen))])", systemImage: "arrow.left.and.right")
+            }
+            .pickerStyle(.menu)
         } label: {
-            Image(systemName: (spatial || eq != 0 || level || widen) ? "dial.high.fill" : "dial.low")
+            Image(systemName: (spatial || eq != 0 || level || widen > 0) ? "dial.high.fill" : "dial.low")
                 .font(.title3)
         }
         .onChange(of: spatial) { AudioFX.reload() }

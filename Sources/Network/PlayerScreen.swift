@@ -247,7 +247,10 @@ struct LyricList: View {
 
     var body: some View {
         // 재생바를 끌어 탐색 중이면 그 지점 줄을 파란색으로 보여 준다
-        let preview = PlaybackClock.shared.scrub.flatMap { engine.lyricIndex(atTime: $0) }
+        let preview = PlaybackClock.shared.scrub.flatMap { t -> Int? in
+            guard let i = engine.lyricIndex(atTime: t), track.cues[i].end + engine.subtitleOffset > t else { return nil }
+            return i
+        }
         let shownIndex = PlaybackClock.shared.scrub != nil ? preview : engine.lyricIndex
         ScrollViewReader { proxy in
             ScrollView {
@@ -304,6 +307,7 @@ struct SeekBar: View {
     @EnvironmentObject var engine: PlayerEngine
     @State private var scrubbing = false
     @State private var value = 0.0
+    @State private var origin = 0.0
 
     var body: some View {
         let shown = scrubbing ? value : PlaybackClock.shared.time
@@ -313,6 +317,7 @@ struct SeekBar: View {
                    onEditingChanged: { editing in
                        if editing {
                            value = PlaybackClock.shared.time
+                           origin = value
                            scrubbing = true
                            PlaybackClock.shared.scrub = value
                        } else {
@@ -322,7 +327,8 @@ struct SeekBar: View {
                        }
                    })
             HStack {
-                Text(formatTime(shown))
+                Text(scrubbing ? "\(formatTime(shown)) (\(signedTime(shown - origin)))" : formatTime(shown))
+                    .foregroundStyle(scrubbing ? Color.blue : Color.secondary)
                 Spacer()
                 Text("-" + formatTime(max(0, engine.duration - shown)))
             }
