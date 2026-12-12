@@ -306,6 +306,14 @@ final class PlayerEngine: ObservableObject {
         refreshSubtitle(force: true)
     }
 
+    /// 다음 자막 줄 위치로
+    func seekToNextSubtitle() {
+        guard let sub = subtitle else { return }
+        let ni = (lyricIndex ?? -1) + 1
+        guard ni < sub.cues.count else { return }
+        seek(to: sub.cues[ni].start + subtitleOffset)
+    }
+
     func seek(by delta: Double) { seek(to: (seekTarget ?? currentTime) + delta) }
 
     private func tick(_ t: Double) {

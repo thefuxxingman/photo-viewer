@@ -86,71 +86,116 @@ struct FTPMiniPlayer: View {
         }
     }
 
+    @State private var showControls = false
+    @State private var hideWork: DispatchWorkItem?
+
+    private func poke() {
+        hideWork?.cancel()
+        let w = DispatchWorkItem { withAnimation(.easeOut(duration: 0.2)) { showControls = false } }
+        hideWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
+    }
+
     private func panel(width w: Double) -> some View {
-        VStack(spacing: 8) {
-            ZStack(alignment: .topTrailing) {
+        VStack(spacing: 6) {
+            // 내용: 영상 창 또는 세 줄 자막. 탭 = 조작 줄, 두 번 탭 = 전체 화면
+            ZStack {
                 Group {
                     if engine.isVideo {
                         VideoLayerView(player: engine.player)
                             .aspectRatio(16 / 9, contentMode: .fit)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     } else {
-                        ZStack {
-                            SubtitleLines(current: engine.subtitleText,
-                                          next: engine.nextSubtitleText,
-                                          title: engine.subtitle == nil ? engine.metaTitle : nil,
-                                          fontSize: fontSize)
-                        }
-                        .frame(height: fontSize * 4.2)
+                        SubtitleLines(current: engine.subtitleText,
+                                      next: engine.nextSubtitleText,
+                                      title: engine.subtitle == nil ? engine.metaTitle : nil,
+                                      fontSize: fontSize,
+                                      onTapNext: { engine.seekToNextSubtitle() })
+                            .frame(height: fontSize * 4.2)
                     }
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { FTPPresenter.shared.showFull() }
-
-                HStack(spacing: 6) {
-                    Button { FTPPresenter.shared.collapse() } label: { Image(systemName: "minus") }
-                    Button { FTPPresenter.shared.close() } label: { Image(systemName: "xmark") }
+                .onTapGesture(count: 2) { FTPPresenter.shared.showFull() }
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.2)) { showControls.toggle() }
+                    if showControls { poke() }
                 }
-                .font(.caption.weight(.bold))
-                .buttonStyle(.glass)
-                .controlSize(.mini)
-                .padding(4)
+
+                if showControls { controls.transition(.opacity) }
             }
 
-            HStack(spacing: 0) {
-                Text(formatTime(engine.currentTime)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                Spacer(minLength: 6)
-                Group {
-                    Button { engine.previous() } label: { Image(systemName: "backward.end.fill") }
-                    Button { engine.seek(by: -10) } label: { Image(systemName: "gobackward.10") }
-                    Button { engine.togglePlay() } label: {
-                        Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill").font(.title3)
+            // 얇은 진행 막대 + 시간
+            VStack(spacing: 3) {
+                GeometryReader { g in
+                    let f = engine.duration > 0 ? min(1, max(0, engine.currentTime / engine.duration)) : 0
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.15))
+                        Capsule().fill(Color.primary.opacity(0.7)).frame(width: g.size.width * f)
                     }
-                    Button { engine.seek(by: 10) } label: { Image(systemName: "goforward.10") }
-                    Button { engine.next() } label: { Image(systemName: "forward.end.fill") }
-                        .disabled(engine.index + 1 >= engine.playlist.count)
                 }
-                .buttonStyle(.plain)
-                .frame(minWidth: 34, minHeight: 30)
-                Spacer(minLength: 6)
-                Text(formatTime(engine.duration)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                .frame(height: 3)
+                HStack {
+                    Text(formatTime(engine.currentTime))
+                    Spacer()
+                    Text(formatTime(engine.duration))
+                }
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
             }
-            .font(.body)
         }
         .padding(10)
         .glassEffect(.regular, in: .rect(cornerRadius: 20))
         // 오른쪽 아래 모서리를 끌어 크기 조절
         .overlay(alignment: .bottomTrailing) {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.secondary)
-                .padding(6)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.tertiary)
+                .padding(5)
                 .contentShape(Rectangle().inset(by: -10))
                 .gesture(
                     DragGesture()
                         .onChanged { resize = $0.translation.width * 2 }
                         .onEnded { _ in width = max(220, width + resize); resize = 0 }
                 )
+        }
+    }
+
+    /// 탭하면 내용 위에 덮이는 조작 줄: 위 [펼치기 … ㅡ ✕], 아래 [⏮ -10 ⏯ +10 ⏭]
+    private var controls: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12).fill(.black.opacity(0.55))
+                .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showControls = false } }
+            VStack(spacing: 4) {
+                HStack {
+                    Button { FTPPresenter.shared.showFull() } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 40, height: 30)
+                    }
+                    Spacer()
+                    Button { FTPPresenter.shared.collapse() } label: { Image(systemName: "minus").frame(width: 40, height: 30) }
+                    Button { FTPPresenter.shared.close() } label: { Image(systemName: "xmark").frame(width: 40, height: 30) }
+                }
+                .font(.subheadline.weight(.bold))
+                HStack {
+                    Spacer(minLength: 0)
+                    Button { engine.previous(); poke() } label: { Image(systemName: "backward.end.fill").frame(width: 44, height: 40) }
+                    Spacer(minLength: 0)
+                    Button { engine.seek(by: -10); poke() } label: { Image(systemName: "gobackward.10").frame(width: 44, height: 40) }
+                    Spacer(minLength: 0)
+                    Button { engine.togglePlay(); poke() } label: {
+                        Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill").font(.title2).frame(width: 48, height: 40)
+                    }
+                    Spacer(minLength: 0)
+                    Button { engine.seek(by: 10); poke() } label: { Image(systemName: "goforward.10").frame(width: 44, height: 40) }
+                    Spacer(minLength: 0)
+                    Button { engine.next(); poke() } label: { Image(systemName: "forward.end.fill").frame(width: 44, height: 40) }
+                        .disabled(engine.index + 1 >= engine.playlist.count)
+                    Spacer(minLength: 0)
+                }
+                .font(.title3)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 4)
         }
     }
 }
@@ -162,6 +207,7 @@ struct SubtitleLines: View {
     var title: String? = nil
     var fontSize: Double = 16
     var color: Color = .primary
+    var onTapNext: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 2) {
@@ -180,6 +226,8 @@ struct SubtitleLines: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity)
                 .frame(height: fontSize * 1.2)
+                .contentShape(Rectangle())
+                .highPriorityGesture(TapGesture().onEnded { onTapNext?() }, including: onTapNext == nil ? .none : .all)
         }
     }
 }
