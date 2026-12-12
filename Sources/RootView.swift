@@ -55,6 +55,12 @@ struct RootView: View {
                     default: EmptyView()
                     }
                 }
+                .overlay(alignment: .top) {
+                    // 최소화(ㅡ)한 음악: 맨 위에 한 줄로 '재생 중' 표시, 탭하면 미니 플레이어
+                    if FTPPresenter.shared.mode == .hidden && ftpEngine.hasItem && viewer.session == nil {
+                        NowPlayingIsland()
+                    }
+                }
                 .overlay { SidebarOverlay() }
                 .background(alignment: .topLeading) {
                     // 음악 자막 PIP의 원본 레이어: 앱 전체에 하나만 붙여 둔다 (어느 화면에서 홈으로 나가도 PIP가 뜨게)

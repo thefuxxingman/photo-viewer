@@ -17,7 +17,8 @@ final class FTPPresenter {
     /// ㅡ: 영상은 종료, 음악은 미니 플레이어만 숨기고 계속 재생
     func collapse() {
         let e = PlayerEngine.shared
-        if e.isVideo { close() } else { withAnimation(.snappy) { mode = .hidden } }
+        if e.isVideo { close(); return }
+        withAnimation(.snappy) { mode = .hidden }
         MiniWindow.shared.update()
     }
 
@@ -75,19 +76,25 @@ struct FTPMiniPlayer: View {
     @AppStorage("ftpMiniInvert") private var invert = false
     @State private var drag: CGSize = .zero
     @State private var resize: CGFloat = 0
+    @State private var panelH: CGFloat = 120
 
     var body: some View {
         GeometryReader { geo in
             let maxW = geo.size.width - 16
             let w = min(maxW, max(220, width + resize))
+            // 판 가운데 기준으로 놓되, 펼쳐져도 화면 밖으로 나가지 않게
+            let rawY = geo.size.height + posY + drag.height - 60
+            let y = min(geo.size.height - panelH / 2 - 4, max(panelH / 2 + 4, rawY))
             panel(width: w)
                 .frame(width: w)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { PassthroughWindow.activeRect = $0 }
-                .position(x: geo.size.width / 2 + posX + drag.width,
-                          y: geo.size.height + posY + drag.height - 60)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    PassthroughWindow.activeRect = $0
+                    panelH = $0.height
+                }
+                .position(x: geo.size.width / 2 + posX + drag.width, y: y)
                 .gesture(
                     DragGesture()
-                        .onChanged { drag = $0.translation }
+                        .onChanged { drag = $0.translation; if showControls { poke() } }
                         .onEnded { v in
                             posX += v.translation.width
                             posY = min(-40, max(-geo.size.height + 140, posY + v.translation.height))
@@ -99,10 +106,13 @@ struct FTPMiniPlayer: View {
     }
 
     @State private var showControls = false
+    @State private var showSettings = false
     @State private var hideWork: DispatchWorkItem?
 
+    /// 3초 뒤 조작 줄 접기 (설정을 열어 둔 동안은 접지 않음)
     private func poke() {
         hideWork?.cancel()
+        guard !showSettings else { return }
         let w = DispatchWorkItem { withAnimation(.easeOut(duration: 0.2)) { showControls = false } }
         hideWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
@@ -111,6 +121,15 @@ struct FTPMiniPlayer: View {
     private func panel(width w: Double) -> some View {
         let fg: Color = invert ? .white : .primary
         return VStack(spacing: 6) {
+            // 탭하면 위로 덧붙는 줄: 펼치기 · 설정 · 최소화 · 닫기 (+ 설정 펼침)
+            if showControls {
+                VStack(spacing: 6) {
+                    if showSettings { settings(fg) }
+                    topRow(fg)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             // 내용: 영상 창 또는 세 줄 자막. 탭 = 조작 줄 열고 닫기, 두 번 탭 = 전체 화면
             Group {
                 if engine.isVideo {
@@ -130,8 +149,11 @@ struct FTPMiniPlayer: View {
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { FTPPresenter.shared.showFull() }
             .onTapGesture {
-                withAnimation(.snappy(duration: 0.22)) { showControls.toggle() }
-                if showControls { poke() }
+                withAnimation(.snappy(duration: 0.22)) {
+                    showControls.toggle()
+                    if !showControls { showSettings = false }
+                }
+                if showControls { poke() } else { hideWork?.cancel() }
             }
 
             // 얇은 진행 막대 + 시간
@@ -153,9 +175,9 @@ struct FTPMiniPlayer: View {
                 .foregroundStyle(fg.opacity(0.6))
             }
 
-            // 탭하면 아래로 덧붙는 조작 줄
+            // 탭하면 아래로 덧붙는 재생 조작 줄
             if showControls {
-                controls(fg).transition(.move(edge: .top).combined(with: .opacity))
+                transportRow(fg).transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .padding(10)
@@ -177,54 +199,90 @@ struct FTPMiniPlayer: View {
                 .contentShape(Rectangle().inset(by: -10))
                 .gesture(
                     DragGesture()
-                        .onChanged { resize = $0.translation.width * 2 }
+                        .onChanged { resize = $0.translation.width * 2; if showControls { poke() } }
                         .onEnded { _ in width = max(220, width + resize); resize = 0 }
                 )
         }
     }
 
-    /// 조작 줄: [⤢] [⏮ -10 ⏯ +10 ⏭] [⋯ ㅡ ✕]
-    private func controls(_ fg: Color) -> some View {
-        VStack(spacing: 2) {
-            HStack {
-                Spacer(minLength: 0)
-                Button { engine.previous(); poke() } label: { Image(systemName: "backward.end.fill").frame(width: 44, height: 38) }
-                Spacer(minLength: 0)
-                Button { engine.seek(by: -10); poke() } label: { Image(systemName: "gobackward.10").frame(width: 44, height: 38) }
-                Spacer(minLength: 0)
-                Button { engine.togglePlay(); poke() } label: {
-                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill").font(.title2).frame(width: 48, height: 38)
-                }
-                Spacer(minLength: 0)
-                Button { engine.seek(by: 10); poke() } label: { Image(systemName: "goforward.10").frame(width: 44, height: 38) }
-                Spacer(minLength: 0)
-                Button { engine.next(); poke() } label: { Image(systemName: "forward.end.fill").frame(width: 44, height: 38) }
-                    .disabled(engine.index + 1 >= engine.playlist.count)
-                Spacer(minLength: 0)
-            }
-            .font(.title3)
-            HStack {
-                Button { FTPPresenter.shared.showFull() } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 40, height: 30)
-                }
-                Spacer()
-                Menu {
-                    Picker("배경 투명도", selection: $bgOpacity) {
-                        Text("불투명").tag(1.0); Text("80%").tag(0.8); Text("60%").tag(0.6); Text("40%").tag(0.4); Text("20%").tag(0.2)
-                    }
-                    Toggle("검은 배경 · 흰 글씨", isOn: $invert)
-                    Picker("글씨 크기", selection: $fontSize) {
-                        ForEach([13.0, 15, 16, 18, 20, 23, 26], id: \.self) { Text("\(Int($0))").tag($0) }
-                    }
-                } label: { Image(systemName: "ellipsis").frame(width: 40, height: 30) }
-                .simultaneousGesture(TapGesture().onEnded { poke() })
-                Button { FTPPresenter.shared.collapse() } label: { Image(systemName: "minus").frame(width: 40, height: 30) }
-                Button { FTPPresenter.shared.close() } label: { Image(systemName: "xmark").frame(width: 40, height: 30) }
-            }
-            .font(.subheadline.weight(.bold))
+    @ViewBuilder
+    private func icon(_ name: String, w: CGFloat = 46, font: Font? = nil) -> some View {
+        if let font {
+            Image(systemName: name).font(font).frame(width: w, height: 38).contentShape(Rectangle())
+        } else {
+            Image(systemName: name)
+            .frame(width: w, height: 38)
+            .contentShape(Rectangle())   // 투명한 여백까지 눌리게
         }
+    }
+
+    /// 위 줄: [⤢]  …  [⋯] [ㅡ] [✕]
+    private func topRow(_ fg: Color) -> some View {
+        HStack(spacing: 0) {
+            Button { FTPPresenter.shared.showFull() } label: { icon("arrow.up.left.and.arrow.down.right") }
+            Spacer(minLength: 8)
+            Button {
+                withAnimation(.snappy(duration: 0.22)) { showSettings.toggle() }
+                poke()
+            } label: { icon(showSettings ? "ellipsis.circle.fill" : "ellipsis") }
+            Button { FTPPresenter.shared.collapse() } label: { icon("minus") }
+            Button { FTPPresenter.shared.close() } label: { icon("xmark") }
+        }
+        .font(.subheadline.weight(.bold))
         .buttonStyle(.plain)
         .foregroundStyle(fg)
+    }
+
+    /// 아래 줄: ⏮ -10 ⏯ +10 ⏭
+    private func transportRow(_ fg: Color) -> some View {
+        HStack {
+            Spacer(minLength: 0)
+            Button { engine.previous(); poke() } label: { icon("backward.end.fill") }
+            Spacer(minLength: 0)
+            Button { engine.seek(by: -10); poke() } label: { icon("gobackward.10") }
+            Spacer(minLength: 0)
+            Button { engine.togglePlay(); poke() } label: {
+                icon(engine.isPlaying ? "pause.fill" : "play.fill", w: 52, font: .title2)
+            }
+            Spacer(minLength: 0)
+            Button { engine.seek(by: 10); poke() } label: { icon("goforward.10") }
+            Spacer(minLength: 0)
+            Button { engine.next(); poke() } label: { icon("forward.end.fill") }
+                .disabled(engine.index + 1 >= engine.playlist.count)
+            Spacer(minLength: 0)
+        }
+        .font(.title3)
+        .buttonStyle(.plain)
+        .foregroundStyle(fg)
+    }
+
+    /// ⋯ 설정: 판 안에서 위로 펼쳐진다 (열려 있는 동안은 자동으로 접히지 않음)
+    private func settings(_ fg: Color) -> some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("배경").font(.caption.weight(.semibold)).foregroundStyle(fg.opacity(0.7)).frame(width: 34, alignment: .leading)
+                Picker("배경 투명도", selection: $bgOpacity) {
+                    Text("100").tag(1.0); Text("80").tag(0.8); Text("60").tag(0.6); Text("40").tag(0.4); Text("20").tag(0.2)
+                }
+                .pickerStyle(.segmented)
+            }
+            HStack {
+                Text("글씨").font(.caption.weight(.semibold)).foregroundStyle(fg.opacity(0.7)).frame(width: 34, alignment: .leading)
+                Button { fontSize = max(12, fontSize - 1) } label: { icon("textformat.size.smaller", w: 40) }
+                Text("\(Int(fontSize))").font(.caption.monospacedDigit()).frame(width: 24)
+                Button { fontSize = min(30, fontSize + 1) } label: { icon("textformat.size.larger", w: 40) }
+                Spacer(minLength: 4)
+                Button { invert.toggle() } label: {
+                    Label("검은 배경", systemImage: invert ? "checkmark.square.fill" : "square")
+                        .font(.caption.weight(.semibold))
+                        .frame(height: 38)
+                        .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(fg)
+        }
+        .padding(.horizontal, 4)
     }
 }
 
@@ -244,7 +302,7 @@ struct SubtitleLines: View {
                 .foregroundStyle(color)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
-                .minimumScaleFactor(0.6)
+                .minimumScaleFactor(0.45)
                 .frame(maxWidth: .infinity)
                 .frame(height: fontSize * 2.6)
             Text(title == nil ? next.replacingOccurrences(of: "\n", with: " ") : "")
@@ -260,6 +318,38 @@ struct SubtitleLines: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: fontSize * 1.2)
         }
+    }
+}
+
+// MARK: - 최소화 상태 표시 (화면 맨 위, 다이나믹 아일랜드 바로 아래 한 줄)
+
+struct NowPlayingIsland: View {
+    @EnvironmentObject private var engine: PlayerEngine
+
+    var body: some View {
+        let text = engine.subtitleText.isEmpty ? engine.metaTitle : engine.subtitleText.replacingOccurrences(of: "\n", with: " ")
+        Button { FTPPresenter.shared.minimize() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: engine.isPlaying ? "waveform" : "pause.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .symbolEffect(.variableColor.iterative, isActive: engine.isPlaying)
+                    .foregroundStyle(.tint)
+                Text(text)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 26)
+            .background(.black, in: .capsule)
+            .foregroundStyle(.white)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        // 양옆 툴바 버튼을 가리지 않게 가운데 폭만 쓴다
+        .padding(.horizontal, 96)
+        .padding(.top, 2)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 }
 
@@ -425,20 +515,34 @@ final class MiniWindow {
     func update() {
         let show = FTPPresenter.shared.mode == .mini
         if show {
-            if window == nil {
-                guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
-                let w = PassthroughWindow(windowScene: scene)
-                w.windowLevel = .alert + 1
-                w.backgroundColor = .clear
-                let host = UIHostingController(rootView: FTPMiniPlayer().environmentObject(PlayerEngine.shared))
-                host.view.backgroundColor = .clear
-                w.rootViewController = host
-                w.isHidden = false
-                window = w
+            if let w = window {
+                // 사라지는 중이었으면 되살린다
+                w.layer.removeAllAnimations()
+                UIView.animate(withDuration: 0.18) { w.alpha = 1; w.transform = .identity }
+                return
             }
-        } else {
-            window?.isHidden = true
-            window = nil
+            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+            let w = PassthroughWindow(windowScene: scene)
+            w.windowLevel = .alert + 1
+            w.backgroundColor = .clear
+            let host = UIHostingController(rootView: FTPMiniPlayer().environmentObject(PlayerEngine.shared))
+            host.view.backgroundColor = .clear
+            w.rootViewController = host
+            w.alpha = 0
+            w.isHidden = false
+            window = w
+            UIView.animate(withDuration: 0.2) { w.alpha = 1 }
+        } else if let w = window {
+            // 가볍게 줄어들며 사라지기 (창 전체를 한 번에 애니메이션 → 가벼움)
+            PassthroughWindow.activeRect = .zero
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                w.alpha = 0
+                w.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+            } completion: { [weak self] _ in
+                guard let self, FTPPresenter.shared.mode != .mini, self.window === w else { return }
+                w.isHidden = true
+                self.window = nil
+            }
         }
     }
 }

@@ -137,18 +137,33 @@ final class LyricPiPController: NSObject, ObservableObject {
     private func drawText(_ text: String, in box: CGRect, font: UIFont, color: UIColor, maxLines: Int, shrink: Bool = false) {
         let para = NSMutableParagraphStyle()
         para.alignment = .center
-        para.lineBreakMode = .byTruncatingTail
+        para.lineBreakMode = .byWordWrapping
         var f = font
         var attrs: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: color, .paragraphStyle: para]
-        var bounds = (text as NSString).boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude),
-                                                     options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
-        while shrink && bounds.height > box.height && f.pointSize > 22 {
-            f = f.withSize(f.pointSize - 4)
-            attrs[.font] = f
-            bounds = (text as NSString).boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude),
-                                                     options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
+        func measure() -> CGRect {
+            (text as NSString).boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude),
+                                            options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
         }
-        let h = min(bounds.height, box.height, f.lineHeight * CGFloat(maxLines) + 2)
+        func limit(_ lines: Int) -> CGFloat { min(box.height, f.lineHeight * CGFloat(lines) + 2) }
+        var bounds = measure()
+        if shrink {
+            // 정해진 줄 수(두 줄) 안에 다 들어갈 때까지 글씨를 줄인다 → … 생략 없이
+            while bounds.height > limit(maxLines) && f.pointSize > 20 {
+                f = f.withSize(f.pointSize - 2)
+                attrs[.font] = f
+                bounds = measure()
+            }
+            // 그래도 길면 영역 안에서 한 줄 더 쓴다
+            var lines = maxLines
+            while bounds.height > limit(lines) && f.lineHeight * CGFloat(lines + 1) <= box.height { lines += 1 }
+            let h = min(bounds.height, limit(lines))
+            let r = CGRect(x: box.minX, y: box.midY - h / 2, width: box.width, height: h)
+            if bounds.height > h { para.lineBreakMode = .byTruncatingTail }
+            (text as NSString).draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
+            return
+        }
+        para.lineBreakMode = .byTruncatingTail
+        let h = min(bounds.height, limit(maxLines))
         let r = CGRect(x: box.minX, y: box.midY - h / 2, width: box.width, height: h)
         (text as NSString).draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
     }
