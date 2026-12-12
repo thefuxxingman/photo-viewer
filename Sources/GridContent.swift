@@ -383,7 +383,7 @@ struct GridContent: View {
         if !loaded { return assets.count > 0 ? "지난 화면 표시 중 · 전체 불러오는 중…" : "불러오는 중…" }
         var t = "\(assets.count)개"
         if let p = library.hashProgress, prefs.grouping {
-            t += " · 비슷한 항목 분석 중 \(Int(p * 100))%"
+            t += " · 비슷한 항목 찾는 중 \(Int(p * 100))%"
         } else if let p = library.sizingProgress, prefs.sort == .sizeDesc || prefs.sort == .sizeAsc {
             t += " · 용량 읽는 중 \(Int(p * 100))%"
         } else if library.indexing && (source == .animated || prefs.filter.media.contains(.animated)

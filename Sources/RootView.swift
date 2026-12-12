@@ -79,24 +79,47 @@ struct TabSwipe: ViewModifier {
 }
 
 
-/// 화면 아래 작은 진행 표시: 새 항목 반영, 비슷한 항목 분석 등. 0.5초 넘게 걸리는 일만 보인다
+/// 화면 아래 진행 표시: 지금 뒤에서 무슨 일을 하는지 제목 + 설명으로. 0.5초 넘게 걸리는 일만 보인다
 struct ActivityPill: View {
     @EnvironmentObject private var library: PhotoLibrary
     @State private var visible = false
     @State private var expanded = false
 
-    private var lines: [(icon: String, text: String, progress: Double?)] {
-        var out: [(String, String, Double?)] = []
-        if let p = library.indexProgress { out.append(("list.bullet.rectangle", "목록 색인 만드는 중 (처음 한 번)", p)) }
-        if let s = library.syncLabel { out.append(("arrow.triangle.2.circlepath", s, nil)) }
+    struct Line {
+        let icon: String
+        let title: String
+        let detail: String
+        let progress: Double?
+    }
+
+    private var lines: [Line] {
+        var out: [Line] = []
+        if let p = library.indexProgress {
+            out.append(Line(icon: "list.bullet.rectangle", title: "보관함 목록 색인 만드는 중",
+                            detail: "처음 한 번만 해요. 끝나면 필터·정렬이 바로 열려요", progress: p))
+        }
+        if let s = library.syncLabel {
+            let detail: String
+            if s.hasPrefix("새 항목") { detail = "사진 앱에 새로 들어온 항목의 메모·형식·정리함 정보를 맞추고 있어요" }
+            else if s.hasPrefix("변경") { detail = "사진 앱에서 바뀐 항목(즐겨찾기·별점·삭제 등)을 반영하고 있어요" }
+            else if s.contains("전체") { detail = "변경 기록이 너무 오래돼서 메모·형식 정보를 처음부터 다시 읽어요" }
+            else { detail = "앱을 켜고 지난번 이후 바뀐 것을 확인하고 있어요" }
+            out.append(Line(icon: "arrow.triangle.2.circlepath", title: s, detail: detail, progress: nil))
+        }
         if library.hashTotal > 0 {
-            out.append(("square.on.square", "비슷한 항목 분석 \(library.hashDone)/\(library.hashTotal)",
-                        Double(library.hashDone) / Double(max(library.hashTotal, 1))))
+            out.append(Line(icon: "square.on.square", title: "비슷한 항목 찾는 중",
+                            detail: "동영상·움짤의 첫 화면을 비교하고 있어요 · \(library.hashDone.formatted())/\(library.hashTotal.formatted())개",
+                            progress: Double(library.hashDone) / Double(max(library.hashTotal, 1))))
         }
         if library.headerRemaining > 0 {
-            out.append(("play.square.stack", "움직이는 WEBP 확인 · \(library.headerRemaining)개 남음", nil))
+            out.append(Line(icon: "play.square.stack", title: "움직이는 WEBP 확인 중",
+                            detail: "WEBP 파일이 움직이는지 확인해서 움직이는 항목에 넣어요 · \(library.headerRemaining.formatted())개 남음",
+                            progress: nil))
         }
-        if let p = library.sizingProgress { out.append(("internaldrive", "용량 읽는 중", p)) }
+        if let p = library.sizingProgress {
+            out.append(Line(icon: "internaldrive", title: "파일 용량 읽는 중",
+                            detail: "용량순 정렬에 필요한 파일 크기를 읽고 있어요", progress: p))
+        }
         return out
     }
 
@@ -105,26 +128,21 @@ struct ActivityPill: View {
         Group {
             if visible, let first = ls.first {
                 Button { withAnimation(.snappy) { expanded.toggle() } } label: {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 10) {
                         ForEach(Array((expanded ? ls : [first]).enumerated()), id: \.offset) { _, l in
-                            HStack(spacing: 8) {
-                                Image(systemName: l.icon).font(.caption.weight(.semibold))
-                                    .symbolEffect(.pulse, options: .repeating)
-                                Text(l.text).font(.caption.weight(.semibold)).monospacedDigit()
-                                if let p = l.progress {
-                                    ProgressView(value: p).frame(width: 60)
-                                    Text("\(Int(p * 100))%").font(.caption2.weight(.semibold)).monospacedDigit()
-                                }
-                            }
+                            row(l)
                         }
-                        if !expanded && ls.count > 1 {
-                            Text("외 \(ls.count - 1)개 작업 · 눌러서 보기").font(.caption2).foregroundStyle(.secondary)
+                        if ls.count > 1 {
+                            Text(expanded ? "접기" : "외 \(ls.count - 1)개 작업 진행 중 · 눌러서 모두 보기")
+                                .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .frame(maxWidth: 360, alignment: .leading)
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 20))
+                .padding(.horizontal, 16)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -134,6 +152,26 @@ struct ActivityPill: View {
             } else {
                 try? await Task.sleep(for: .milliseconds(500))
                 if !Task.isCancelled { withAnimation(.snappy) { visible = true } }
+            }
+        }
+    }
+
+    private func row(_ l: Line) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: l.icon)
+                .font(.subheadline.weight(.semibold))
+                .symbolEffect(.pulse, options: .repeating)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text(l.title).font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 6)
+                    if let p = l.progress {
+                        Text("\(Int(p * 100))%").font(.caption.weight(.bold)).monospacedDigit()
+                    }
+                }
+                Text(l.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let p = l.progress { ProgressView(value: p).tint(.accentColor) }
             }
         }
     }
