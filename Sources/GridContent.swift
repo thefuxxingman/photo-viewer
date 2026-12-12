@@ -89,6 +89,7 @@ struct GridContent: View {
     @State private var chipDragX: CGFloat = 0
     @State private var chipMoved = false
     @State private var selPoint: CGPoint = .zero
+    @State private var fromSnapshot = false
     @State private var selScroll: Task<Void, Never>?
     @AppStorage(Similarity.visionKey) private var simVision = Similarity.defaultVision
     @State private var chipGrab: CGFloat = 0
@@ -379,7 +380,7 @@ struct GridContent: View {
     private var subtitle: String {
         if sel.selecting { return "\(sel.ids.count)개 선택됨" }
         if searchMode && query.isEmpty { return "" }
-        if !loaded { return assets.count > 0 ? "불러오는 중…" : "" }
+        if !loaded { return assets.count > 0 ? "지난 화면 표시 중 · 전체 불러오는 중…" : "불러오는 중…" }
         var t = "\(assets.count)개"
         if let p = library.hashProgress, prefs.grouping {
             t += " · 비슷한 항목 분석 중 \(Int(p * 100))%"
@@ -1445,7 +1446,13 @@ struct GridContent: View {
         let vectors = simOn ? library.vectors : [:]
         let vision = Float(simVision)
         let diamonds = Diamonds.shared.ids
-        // 처음 열 때: 화면을 채울 만큼 먼저 보여주고, 전체는 이어서 (최신순·오래된순일 때만 순서가 같음)
+        // 처음 열 때: 지난번 마지막 화면(앞쪽 600개)을 바로 보여주고, 전체는 이어서
+        if !loaded && assets.count == 0, let key = prefsKey, searchIDs == nil {
+            let snap = await Task.detached(priority: .userInitiated) { GridSnapshot.load(key: key, prefs: p) }.value
+            if Task.isCancelled { return }
+            if let snap, assets.count == 0 { assets = snap; fromSnapshot = true }
+        }
+        // 저장된 화면이 없으면: 화면을 채울 만큼 먼저 보여주고, 전체는 이어서 (최신순·오래된순일 때만 순서가 같음)
         if !loaded && assets.count == 0 && (p.sort == .newest || p.sort == .oldest) && !isInbox && searchIDs == nil {
             let preview = await Task.detached(priority: .userInitiated) {
                 PhotoLibrary.query(source: src, prefs: p, searchIDs: nil, albumedIDs: albumed,
@@ -1466,6 +1473,12 @@ struct GridContent: View {
             assets = result
         }
         loaded = true
+        fromSnapshot = false
+        // 다음에 켤 때 바로 보여줄 화면 저장
+        if let key = prefsKey, searchIDs == nil {
+            let snapList = result
+            Task.detached(priority: .utility) { GridSnapshot.save(snapList, prefs: p, key: key) }
+        }
         if hasInboxEntry {
             let ids = inbox.ids
             let base = source

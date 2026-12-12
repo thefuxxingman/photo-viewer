@@ -30,6 +30,9 @@ struct RootView: View {
                     }
                 }
                 .onAppear { library.start() }
+                .overlay(alignment: .bottom) {
+                    if viewer.session == nil { ActivityPill().padding(.bottom, 72) }
+                }
                 .overlay {
                     if let session = viewer.session {
                         ViewerHost(session: session).id(session.id)
@@ -72,5 +75,65 @@ struct TabSwipe: ViewModifier {
                 },
             including: viewer.selectionActive ? .subviews : .all
         )
+    }
+}
+
+
+/// 화면 아래 작은 진행 표시: 새 항목 반영, 비슷한 항목 분석 등. 0.5초 넘게 걸리는 일만 보인다
+struct ActivityPill: View {
+    @EnvironmentObject private var library: PhotoLibrary
+    @State private var visible = false
+    @State private var expanded = false
+
+    private var lines: [(icon: String, text: String, progress: Double?)] {
+        var out: [(String, String, Double?)] = []
+        if let s = library.syncLabel { out.append(("arrow.triangle.2.circlepath", s, nil)) }
+        if library.hashTotal > 0 {
+            out.append(("square.on.square", "비슷한 항목 분석 \(library.hashDone)/\(library.hashTotal)",
+                        Double(library.hashDone) / Double(max(library.hashTotal, 1))))
+        }
+        if library.headerRemaining > 0 {
+            out.append(("play.square.stack", "움직이는 WEBP 확인 · \(library.headerRemaining)개 남음", nil))
+        }
+        if let p = library.sizingProgress { out.append(("internaldrive", "용량 읽는 중", p)) }
+        return out
+    }
+
+    var body: some View {
+        let ls = lines
+        Group {
+            if visible, let first = ls.first {
+                Button { withAnimation(.snappy) { expanded.toggle() } } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array((expanded ? ls : [first]).enumerated()), id: \.offset) { _, l in
+                            HStack(spacing: 8) {
+                                Image(systemName: l.icon).font(.caption.weight(.semibold))
+                                    .symbolEffect(.pulse, options: .repeating)
+                                Text(l.text).font(.caption.weight(.semibold)).monospacedDigit()
+                                if let p = l.progress {
+                                    ProgressView(value: p).frame(width: 60)
+                                    Text("\(Int(p * 100))%").font(.caption2.weight(.semibold)).monospacedDigit()
+                                }
+                            }
+                        }
+                        if !expanded && ls.count > 1 {
+                            Text("외 \(ls.count - 1)개 작업 · 눌러서 보기").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .task(id: ls.isEmpty) {
+            if ls.isEmpty {
+                withAnimation { visible = false; expanded = false }
+            } else {
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { withAnimation(.snappy) { visible = true } }
+            }
+        }
     }
 }

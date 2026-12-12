@@ -96,7 +96,7 @@ struct ViewPrefs: Hashable, Sendable, Codable {
     }
 }
 
-struct GridSection: Identifiable, Hashable, Sendable {
+struct GridSection: Identifiable, Hashable, Sendable, Codable {
     let id: String
     let title: String
     let start: Int
@@ -261,6 +261,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     private func initialSync() async {
         syncing = true
+        syncLabel = "보관함 확인 중"
+        defer { syncLabel = nil }
         smartAnimated = await Task.detached(priority: .userInitiated) { Self.computeAnimated() }.value
         rebuildAnimated()
         bump()
@@ -297,6 +299,9 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     /// 처음 한 번: 보관함 전체의 메모와 파일 형식을 읽는다 (파일 자체는 열지 않음)
     private func fullScan() async {
         indexing = true
+        let prevLabel = syncLabel
+        syncLabel = "보관함 전체 다시 읽는 중 (메모·형식)"
+        defer { syncLabel = prevLabel }
         let token = PHPhotoLibrary.shared().currentChangeToken
         let idx = await Task.detached(priority: .userInitiated) { Self.computeIndex(ids: nil) }.value
         store.captions = idx.captions
@@ -318,6 +323,10 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }.value
         guard let sum, !sum.tooMany else { return false }
         if let t = sum.token { store.token = Self.archive(t) }
+        let prevLabel = syncLabel
+        if !sum.inserted.isEmpty { syncLabel = "새 항목 \(sum.inserted.count)개 반영 중" }
+        else if !sum.updated.isEmpty || !sum.deleted.isEmpty { syncLabel = "변경 사항 반영 중" }
+        defer { syncLabel = prevLabel }
         Inbox.shared.removeDeleted(sum.deleted)
         if !sum.inserted.isEmpty {
             await checkInbox(Array(sum.inserted))
@@ -457,9 +466,12 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let pending = store.webp.filter { store.webpAnimated[$0] == nil }
         guard !pending.isEmpty else { return }
         checking = true
+        headerRemaining = pending.count
         Task {
+            defer { headerRemaining = 0 }
             let ids = Array(pending)
             for start in stride(from: 0, to: ids.count, by: 12) {
+                headerRemaining = max(0, ids.count - start)
                 let chunk = ids[start..<min(start + 12, ids.count)].filter { store.webpAnimated[$0] == nil }
                 if chunk.isEmpty { continue }
                 let results = await Task.detached(priority: .utility) { () -> [String: Bool] in
@@ -921,6 +933,8 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 return ids
             }.value
             if !missing.isEmpty { hashProgress = 0 }
+            hashTotal = missing.count
+            hashDone = 0
             var done = 0
             var sinceSave = 0
             for start in stride(from: 0, to: missing.count, by: 32) {
@@ -942,6 +956,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 done += chunk.count
                 sinceSave += chunk.count
                 hashProgress = Double(done) / Double(missing.count)
+                hashDone = done
                 scheduleSave()
                 if sinceSave >= 320 || done == missing.count {
                     sinceSave = 0
@@ -951,6 +966,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 bump()
             }
             hashProgress = nil
+            hashTotal = 0
             hashing = false
         }
     }
@@ -1123,6 +1139,11 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     // MARK: 용량 (용량 정렬을 처음 고를 때 한 번 읽어 저장)
 
     @Published private(set) var sizingProgress: Double?
+    /// 화면 아래 진행 표시용: 지금 하는 일
+    @Published private(set) var syncLabel: String?
+    @Published private(set) var hashDone = 0
+    @Published private(set) var hashTotal = 0
+    @Published private(set) var headerRemaining = 0
     private var sizing = false
     var sizes: [String: Int64] { store.sizes ?? [:] }
 
@@ -1384,5 +1405,60 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     nonisolated static func album(_ id: String) -> PHAssetCollection? {
         PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
+    }
+}
+
+
+/// 앱을 켤 때 바로 보여줄 마지막 화면 (탭마다 앞쪽 600개). 전체 목록이 준비되면 바꿔 끼운다
+struct GridSnapshot: Codable {
+    var prefs: Data
+    var ids: [String]
+    var sections: [GridSection]
+    var cluster: [String: Int]
+    var clusterSize: [Int: Int]
+    var clusterFirst: [Int: String]
+
+    static let limit = 600
+
+    private static func url(_ key: String) -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let safe = key.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        return dir.appendingPathComponent("snap-\(safe).json")
+    }
+
+    static func save(_ list: AssetList, prefs: ViewPrefs, key: String) {
+        guard let pd = try? JSONEncoder().encode(prefs) else { return }
+        let ids = Array(list.ids.prefix(limit))
+        let keep = Set(ids)
+        let secs = list.sections.compactMap { s -> GridSection? in
+            guard s.start < ids.count else { return nil }
+            return GridSection(id: s.id, title: s.title, start: s.start, count: min(s.count, ids.count - s.start))
+        }
+        let cl = list.cluster.filter { keep.contains($0.key) }
+        let snap = GridSnapshot(prefs: pd, ids: ids, sections: secs, cluster: cl,
+                                clusterSize: list.clusterSize.filter { g in cl.values.contains(g.key) },
+                                clusterFirst: list.clusterFirst.filter { g in cl.values.contains(g.key) })
+        if let d = try? JSONEncoder().encode(snap) { try? d.write(to: url(key), options: .atomic) }
+    }
+
+    /// 저장된 화면을 사진 앱에서 다시 찾아 목록으로 (지워진 항목은 빼고)
+    static func load(key: String, prefs: ViewPrefs) -> AssetList? {
+        guard let d = try? Data(contentsOf: url(key)),
+              let snap = try? JSONDecoder().decode(GridSnapshot.self, from: d),
+              let pd = try? JSONEncoder().encode(prefs), pd == snap.prefs, !snap.ids.isEmpty else { return nil }
+        var byID: [String: PHAsset] = [:]
+        PHAsset.fetchAssets(withLocalIdentifiers: snap.ids, options: nil).enumerateObjects { a, _, _ in
+            byID[a.localIdentifier] = a
+        }
+        let assets = snap.ids.compactMap { byID[$0] }
+        guard !assets.isEmpty else { return nil }
+        var list = AssetList(assets)
+        if assets.count == snap.ids.count {
+            list.sections = snap.sections
+            list.cluster = snap.cluster
+            list.clusterSize = snap.clusterSize
+            list.clusterFirst = snap.clusterFirst
+        }
+        return list
     }
 }
