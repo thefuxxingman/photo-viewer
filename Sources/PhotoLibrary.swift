@@ -210,6 +210,18 @@ final class LibraryActivity {
     var hashDone = 0
     var hashTotal = 0
     var headerRemaining = 0
+
+    var hasWork: Bool {
+        indexProgress != nil || syncLabel != nil || hashTotal > 0 || headerRemaining > 0 || sizingProgress != nil
+    }
+
+    /// 작업이 생기거나 끝나면 위쪽 한 줄 표시 창을 띄우거나 거둔다
+    @ObservationIgnored private static var pending = false
+    static func changed() {
+        guard !pending else { return }
+        pending = true
+        DispatchQueue.main.async { pending = false; MiniWindow.shared.update() }
+    }
 }
 
 @MainActor
@@ -300,7 +312,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     var indexProgress: Double? {
         get { LibraryActivity.shared.indexProgress }
-        set { if LibraryActivity.shared.indexProgress != newValue { LibraryActivity.shared.indexProgress = newValue } }
+        set { if LibraryActivity.shared.indexProgress != newValue { LibraryActivity.shared.indexProgress = newValue; LibraryActivity.changed() } }
     }
     private(set) var metaIndex: MetaIndex?
     private var indexBusy = false
@@ -1079,7 +1091,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     var hashProgress: Double? {
         get { LibraryActivity.shared.hashProgress }
-        set { if LibraryActivity.shared.hashProgress != newValue { LibraryActivity.shared.hashProgress = newValue } }
+        set { if LibraryActivity.shared.hashProgress != newValue { LibraryActivity.shared.hashProgress = newValue; LibraryActivity.changed() } }
     }
     private var hashing = false
     private(set) var vectors: [String: [Float]] = [:]
@@ -1314,24 +1326,24 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     var sizingProgress: Double? {
         get { LibraryActivity.shared.sizingProgress }
-        set { if LibraryActivity.shared.sizingProgress != newValue { LibraryActivity.shared.sizingProgress = newValue } }
+        set { if LibraryActivity.shared.sizingProgress != newValue { LibraryActivity.shared.sizingProgress = newValue; LibraryActivity.changed() } }
     }
     /// 화면 아래 진행 표시용: 지금 하는 일
     var syncLabel: String? {
         get { LibraryActivity.shared.syncLabel }
-        set { if LibraryActivity.shared.syncLabel != newValue { LibraryActivity.shared.syncLabel = newValue } }
+        set { if LibraryActivity.shared.syncLabel != newValue { LibraryActivity.shared.syncLabel = newValue; LibraryActivity.changed() } }
     }
     var hashDone: Int {
         get { LibraryActivity.shared.hashDone }
-        set { if LibraryActivity.shared.hashDone != newValue { LibraryActivity.shared.hashDone = newValue } }
+        set { if LibraryActivity.shared.hashDone != newValue { LibraryActivity.shared.hashDone = newValue; LibraryActivity.changed() } }
     }
     var hashTotal: Int {
         get { LibraryActivity.shared.hashTotal }
-        set { if LibraryActivity.shared.hashTotal != newValue { LibraryActivity.shared.hashTotal = newValue } }
+        set { if LibraryActivity.shared.hashTotal != newValue { LibraryActivity.shared.hashTotal = newValue; LibraryActivity.changed() } }
     }
     var headerRemaining: Int {
         get { LibraryActivity.shared.headerRemaining }
-        set { if LibraryActivity.shared.headerRemaining != newValue { LibraryActivity.shared.headerRemaining = newValue } }
+        set { if LibraryActivity.shared.headerRemaining != newValue { LibraryActivity.shared.headerRemaining = newValue; LibraryActivity.changed() } }
     }
     private var sizing = false
     var sizes: [String: Int64] { store.sizes ?? [:] }

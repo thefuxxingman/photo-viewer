@@ -166,14 +166,27 @@ enum Similarity {
     }
 
     static func groups(_ items: [Item], loose: Bool, vision: Float) -> [[Int]] {
+        // 가로세로 비율이 20% 넘게 다르면 어차피 같은 묶음이 될 수 없다 (비교의 첫 관문).
+        // 그래서 대표들을 비율 칸(로그 눈금)에 나눠 두고, 비율이 가까운 칸의 대표하고만 비교한다.
+        // 비교 순서(먼저 생긴 묶음 우선)는 그대로라 결과는 예전과 완전히 같다
+        let binWidth = log(1.25)   // |ln a - ln b| < ln 1.25 ⇔ 비율 차 20% 미만
+        func bin(_ a: Double) -> Int { Int((log(max(a, 0.01)) / binWidth).rounded(.down)) }
         var reps: [Item] = []
         var members: [[Int]] = []
+        var bins: [Int: [Int]] = [:]   // 칸 → 그 칸 대표 번호들 (생긴 순서)
         for it in items {
+            let k = bin(it.views.first?.aspect ?? 1)
+            var cands = (bins[k - 1] ?? []) + (bins[k] ?? []) + (bins[k + 1] ?? [])
+            cands.sort()
             var found = -1
-            for (g, r) in reps.enumerated() {
-                if match(it, r, loose: loose, vision: vision) { found = g; break }
+            for g in cands where match(it, reps[g], loose: loose, vision: vision) { found = g; break }
+            if found >= 0 {
+                members[found].append(it.index)
+            } else {
+                bins[k, default: []].append(reps.count)
+                reps.append(it)
+                members.append([it.index])
             }
-            if found >= 0 { members[found].append(it.index) } else { reps.append(it); members.append([it.index]) }
         }
         return members.filter { $0.count > 1 }
     }

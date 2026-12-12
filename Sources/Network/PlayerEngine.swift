@@ -53,6 +53,19 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var subtitle: SubtitleTrack?
     @Published private(set) var subtitleText = ""
     @Published private(set) var nextSubtitleText = ""
+    /// 구간 반복 (A~B를 계속 반복)
+    @Published private(set) var loopA: Double?
+    @Published private(set) var loopB: Double?
+
+    func abTap() {
+        if loopA == nil { loopA = currentTime }
+        else if loopB == nil {
+            guard let a = loopA, currentTime > a + 0.5 else { loopA = nil; return }
+            loopB = currentTime
+            seek(to: a)
+        } else { loopA = nil; loopB = nil }
+    }
+
     /// 자막 빈 구간일 때 바로 앞 줄 (미니 플레이어·PIP 첫 줄에 작게)
     @Published private(set) var prevSubtitleText = ""
     @Published private(set) var lyricIndex: Int?
@@ -161,6 +174,7 @@ final class PlayerEngine: ObservableObject {
         errorMessage = nil
         videoIssue = nil
         recoverTries = 0
+        loopA = nil; loopB = nil
         lyricPiP.setEnabled(false)
 
         do { try LocalStreamServer.shared.ensureRunning() } catch {
@@ -198,7 +212,7 @@ final class PlayerEngine: ObservableObject {
                             self.reopen(at: at, play: wasPlaying)
                         }
                     } else {
-                        self.errorMessage = "재생 실패: \(pi.error?.localizedDescription ?? "알 수 없음")"
+                        self.reportFailure(pi.error, asset: asset)
                     }
                 default: break
                 }
@@ -214,6 +228,36 @@ final class PlayerEngine: ObservableObject {
         if item.kind == .audio { loadMetadata(asset) } else { checkVideoCodec(asset) }
         autoLoadSubtitle(for: item)
         syncExternal()
+    }
+
+    /// 재생 실패: 오류 번호와 파일 속 형식을 같이 알려 준다 (원인 찾기용)
+    private func reportFailure(_ error: Error?, asset: AVURLAsset) {
+        let ns = error as NSError?
+        var code = ns.map { "\($0.code)" } ?? "?"
+        if let u = ns?.userInfo[NSUnderlyingErrorKey] as? NSError { code += " / \(u.domain.replacingOccurrences(of: "NSOSStatusErrorDomain", with: "OS")) \(u.code)" }
+        let base = "재생 실패: \(ns?.localizedDescription ?? "알 수 없음") (오류 \(code))"
+        errorMessage = base
+        let item = current
+        Task { [weak self] in
+            var parts: [String] = []
+            if let tracks = try? await asset.load(.tracks) {
+                for t in tracks {
+                    let fds = (try? await t.load(.formatDescriptions)) ?? []
+                    let kind = t.mediaType == .video ? "영상" : t.mediaType == .audio ? "소리" : t.mediaType.rawValue
+                    for fd in fds {
+                        let sub = CMFormatDescriptionGetMediaSubType(fd)
+                        let cc = String(bytes: [24, 16, 8, 0].map { UInt8((sub >> $0) & 0xFF) }, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? "?"
+                        parts.append("\(kind) \(cc)")
+                    }
+                }
+            } else {
+                parts.append("파일 구조(목차)를 읽지 못함")
+            }
+            await MainActor.run { [weak self] in
+                guard let self, self.current == item, self.errorMessage == base, !parts.isEmpty else { return }
+                self.errorMessage = base + "\n파일 속 형식: " + parts.joined(separator: " · ")
+            }
+        }
     }
 
     /// 같은 파일을 새로 열어 t부터 (재생 실패 자동 복구용)
@@ -430,6 +474,7 @@ final class PlayerEngine: ObservableObject {
             seekTarget = nil
         }
         currentTime = t
+        if let a = loopA, let b = loopB, t >= b { seek(to: a) }
         if recoverTries > 0, let a = recoverAt, t > a + 15 { recoverTries = 0; recoverAt = nil }
         if duration == 0, let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
         refreshSubtitle()

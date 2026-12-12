@@ -173,9 +173,11 @@ struct VideoPlayerScreen: View {
                 VStack(spacing: 6) {
                     SeekBar()
                     // 아래: 속도 · 도구들 · 몇 번째
-                    HStack(spacing: 18) {
+                    HStack(spacing: 12) {
                         SpeedMenu()
+                        ABRepeatButton()
                         Spacer(minLength: 0)
+                        PlaylistButton()
                         OneEarMenu()
                         AudioFXMenu()
                         SubtitleMenu(showFontSize: true)
@@ -186,7 +188,8 @@ struct VideoPlayerScreen: View {
                         .opacity(pip.isPossible ? 1 : 0.4)
                         Spacer(minLength: 0)
                         if engine.playlist.count > 1 {
-                            Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)
+                            Text("\(engine.index + 1)/\(engine.playlist.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                .lineLimit(1).fixedSize()
                         }
                     }
                 }
@@ -313,8 +316,10 @@ struct AudioPlayerScreen: View {
             SeekBar().padding(.horizontal)
             TransportButtons(large: false)
                 .modifier(MiniDismissDrag())
-            HStack {
+            HStack(spacing: 10) {
                 SpeedMenu()
+                ABRepeatButton()
+                PlaylistButton()
                 Spacer()
                 if engine.subtitle != nil {
                     Text(pip.isActive ? "PiP 자막 표시 중" : "홈으로 나가면 PiP로 자막 표시")
@@ -590,6 +595,8 @@ struct SeekBar: View {
     @EnvironmentObject var engine: PlayerEngine
     @State private var sc = Scrubber()
     @State private var width: CGFloat = 1
+    /// 막대를 양옆으로 조금 들여서 손가락이 끝까지 닿게 (들인 자리도 누르는 영역에는 포함)
+    private let inset: CGFloat = 14
 
     var body: some View {
         let d = engine.duration
@@ -599,6 +606,16 @@ struct SeekBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(.tertiary)
                 Capsule().fill(sc.active ? AnyShapeStyle(Color.blue) : AnyShapeStyle(.primary)).frame(width: width * f)
+                // 구간 반복 표시
+                if d > 0, let a = engine.loopA {
+                    loopMark(at: a / d, label: "A")
+                    if let b = engine.loopB {
+                        Rectangle().fill(Color.orange.opacity(0.35))
+                            .frame(width: max(2, width * (b - a) / d))
+                            .offset(x: width * a / d)
+                        loopMark(at: b / d, label: "B")
+                    }
+                }
             }
             .frame(height: sc.active ? (sc.fine ? 14 : 10) : 5)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
@@ -612,7 +629,8 @@ struct SeekBar: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
         }
-        // 막대·시간 줄·막대 위 여백까지 넉넉히 잡는다 (막대 살짝 위를 잡으면 화면 밀기가 먼저 반응하던 문제)
+        .padding(.horizontal, inset)
+        // 막대·시간 줄·막대 위 여백까지 넉넉히 잡는다
         .padding(.top, 18)
         .contentShape(Rectangle())
         .highPriorityGesture(
@@ -620,15 +638,94 @@ struct SeekBar: View {
                 .onChanged { v in
                     if !sc.active {
                         sc.begin(at: PlaybackClock.shared.time)
+                        sc.attachAbsolute(x: v.startLocation.x - inset, width: width, total: d)
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
-                    sc.move(tx: v.translation.width, width: width, duration: d, engine: engine)
+                    sc.moveAbsolute(x: v.location.x - inset, width: width, total: d, engine: engine)
                 }
                 .onEnded { _ in sc.end(engine: engine) }
         )
         .padding(.top, -18)
         .animation(.spring(duration: 0.28, bounce: 0.45), value: sc.active)
         .animation(.spring(duration: 0.25, bounce: 0.5), value: sc.fine)
+    }
+
+    private func loopMark(at f: Double, label: String) -> some View {
+        Capsule().fill(Color.orange)
+            .frame(width: 3, height: 14)
+            .offset(x: width * min(1, max(0, f)) - 1.5)
+            .overlay(alignment: .top) {
+                Text(label).font(.system(size: 8, weight: .heavy)).foregroundStyle(.orange)
+                    .offset(x: width * min(1, max(0, f)) - 3, y: -12)
+            }
+    }
+}
+
+/// 구간 반복: 누를 때마다 A 지정 → B 지정(반복 시작) → 해제
+struct ABRepeatButton: View {
+    @EnvironmentObject var engine: PlayerEngine
+    var body: some View {
+        Button { engine.abTap() } label: {
+            HStack(spacing: 1) {
+                Text("A").foregroundStyle(engine.loopA != nil ? Color.orange : Color.primary)
+                Text("-")
+                Text("B").foregroundStyle(engine.loopB != nil ? Color.orange : Color.primary)
+            }
+            .font(.system(size: 14, weight: .heavy, design: .rounded))
+            .opacity(engine.loopA == nil ? 0.8 : 1)
+            .frame(minWidth: 44, minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+    }
+}
+
+/// 지금 폴더의 재생할 수 있는 파일 목록 (눌러서 바로 이동)
+struct PlaylistButton: View {
+    @State private var show = false
+    var body: some View {
+        Button { show = true } label: {
+            Image(systemName: "list.bullet").font(.title3)
+                .frame(width: 40, height: 40).contentShape(Rectangle())
+        }
+        .sheet(isPresented: $show) { PlaylistSheet().presentationDetents([.medium, .large]) }
+    }
+}
+
+struct PlaylistSheet: View {
+    @EnvironmentObject var engine: PlayerEngine
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let items = engine.siblings.filter { ($0.kind == .video || $0.kind == .audio) && $0.isNativePlayable }
+        NavigationStack {
+            ScrollViewReader { proxy in
+                List(items, id: \.self) { it in
+                    Button {
+                        if it != engine.current, let s = engine.server { engine.play(it, folder: engine.siblings, server: s) }
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: it == engine.current ? "speaker.wave.2.fill" : (it.kind == .video ? "film" : "music.note"))
+                                .foregroundStyle(it == engine.current ? Color.accentColor : Color.secondary)
+                                .frame(width: 24)
+                            Text(it.name)
+                                .font(.subheadline.weight(it == engine.current ? .bold : .regular))
+                                .foregroundStyle(it == engine.current ? Color.accentColor : Color.primary)
+                                .lineLimit(2)
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .id(it)
+                }
+                .listStyle(.plain)
+                .onAppear { if let c = engine.current { proxy.scrollTo(c, anchor: .center) } }
+            }
+            .navigationTitle("이 폴더")
+            .navigationBarTitleDisplayMode(.inline)
+        }
     }
 }
 

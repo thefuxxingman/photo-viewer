@@ -404,7 +404,7 @@ struct MiniProgress: View {
                         onScrub(true)
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     }
-                    if let drag { sc.move(tx: drag.translation.width, width: width, duration: d, engine: engine) }
+                    if let drag { sc.moveAbsolute(x: drag.location.x, width: width, total: d, engine: engine) }
                 }
                 .onEnded { _ in
                     guard sc.active else { return }
@@ -441,8 +441,17 @@ final class Scrubber {
         "\(formatTime(value)) (\(signedTime(value - origin)))" + (fine ? " ×¼" : "")
     }
 
+    // 손가락 따라가기 모드 (재생바): 처음엔 누른 자리 기준으로 움직이다가, 움직일수록 막대 끝이 손가락 위치로 모인다.
+    // 그래서 누를 때 튀지 않으면서도, 손가락이 막대 끝에 닿으면 끝까지 간다
+    @ObservationIgnored private var absolute = false
+    @ObservationIgnored private var offBase: CGFloat = 0
+    @ObservationIgnored private var moved: CGFloat = 0
+    @ObservationIgnored private var absWidth: CGFloat = 1
+    @ObservationIgnored private var absTotal: Double = 1
+
     func begin(at t: Double, startTx: CGFloat = 0) {
         gen += 1
+        absolute = false
         active = true; fine = false; preSnap = nil
         value = t; origin = t; anchorValue = t; anchorTx = startTx; lastTx = startTx
         PlaybackClock.shared.scrub = t
@@ -493,7 +502,34 @@ final class Scrubber {
 
     private func set(_ v: Double) {
         value = v; anchorValue = v; anchorTx = lastTx
+        if absolute { offBase = CGFloat(v / absTotal) * absWidth - lastTx; moved = 0 }
         PlaybackClock.shared.scrub = v
+    }
+
+    /// 손가락 따라가기 모드로 전환 (x: 막대 왼쪽 끝 기준 손가락 위치)
+    func attachAbsolute(x: CGFloat, width: CGFloat, total: Double) {
+        absolute = true
+        absWidth = max(1, width); absTotal = max(0.001, total)
+        offBase = CGFloat(value / absTotal) * absWidth - x
+        moved = 0; lastTx = x; anchorTx = x
+    }
+
+    func moveAbsolute(x: CGFloat, width: CGFloat, total d: Double, engine: PlayerEngine) {
+        guard active, d > 0 else { return }
+        if !absolute { attachAbsolute(x: x, width: width, total: d) }
+        absWidth = max(1, width); absTotal = d
+        if fine {
+            value = anchorValue + Double((x - anchorTx) / absWidth) * d * Self.fineFactor
+        } else {
+            moved += abs(x - lastTx)
+            let off = offBase * CGFloat(exp(-Double(moved) / 140))
+            value = Double((x + off) / absWidth) * d
+        }
+        value = min(max(0, value), max(0, d - 0.5))
+        lastTx = x
+        PlaybackClock.shared.scrub = value
+        preSnap = nil
+        arm(engine)
     }
 
     func end(engine: PlayerEngine) {
@@ -648,6 +684,7 @@ struct NowPlayingIsland: View {
                 }
         )
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if inTopWindow { PassthroughWindow.islandRect = $0 } }
+        .onDisappear { if inTopWindow { PassthroughWindow.islandRect = .zero } }
         .padding(.horizontal, 24)
         .padding(.top, vClass == .compact ? 30 : 41)   // 버튼 줄 높이: 세로 44, 가로 32
     }
@@ -657,11 +694,14 @@ struct NowPlayingIsland: View {
 struct TopLayer: View {
     private var p = FTPPresenter.shared
     private var side = SidebarModel.shared
+    private var activity = LibraryActivity.shared
     @State private var menuOpen = false
 
     var body: some View {
         // 사이드바·팝업 메뉴가 열리면 한 줄 표시는 잠시 사라지고 터치도 받지 않는다
         let covered = side.isOpen || side.dragX != nil || menuOpen
+        let showTasks = p.mode != .hidden && p.mode != .full && activity.hasWork
+        let anyIsland = p.mode == .hidden || showTasks
         ZStack(alignment: .top) {
             if p.mode == .mini {
                 FTPMiniPlayer().transition(.scale(scale: 0.9).combined(with: .opacity))
@@ -671,18 +711,133 @@ struct TopLayer: View {
                     .opacity(covered ? 0 : 1)
                     .animation(.easeOut(duration: 0.15), value: covered)
                     .transition(.move(edge: .top).combined(with: .opacity))
+            } else if showTasks {
+                // 재생 중이 아닐 때: 앱 뒷작업(색인·분석 등) 진행을 같은 자리에 한 줄로
+                TaskIsland()
+                    .opacity(covered ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: covered)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: covered, initial: true) { _, c in PassthroughWindow.islandActive = !c }
-        .task(id: p.mode == .hidden) {
-            guard p.mode == .hidden else { menuOpen = false; return }
+        .onChange(of: covered || !anyIsland, initial: true) { _, c in PassthroughWindow.islandActive = !c }
+        .task(id: anyIsland) {
+            guard anyIsland else { menuOpen = false; return }
             while !Task.isCancelled {
                 let open = PopupMenuProbe.isOpen()
                 if open != menuOpen { menuOpen = open }
                 try? await Task.sleep(for: .milliseconds(150))
             }
         }
+    }
+}
+
+/// 앱 뒷작업 한 줄 표시. 0.5초 넘게 걸리는 일만 보이고, 누르면 무슨 작업인지 설명이 펼쳐진다
+struct TaskIsland: View {
+    @Environment(\.verticalSizeClass) private var vClass
+    @State private var visible = false
+    @State private var expanded = false
+
+    var body: some View {
+        let ls = ActivityLines.current()
+        Group {
+            if visible, let first = ls.first {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: first.icon)
+                            .font(.system(size: 10, weight: .bold))
+                            .symbolEffect(.pulse, options: .repeating)
+                            .foregroundStyle(.tint)
+                        Text(first.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                        if let pr = first.progress {
+                            Text("\(Int(pr * 100))%").font(.system(size: 11, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.7))
+                        }
+                        if ls.count > 1 {
+                            Text("+\(ls.count - 1)").font(.system(size: 10, weight: .heavy))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(.white.opacity(0.2), in: .capsule)
+                        }
+                    }
+                    if expanded {
+                        ForEach(Array(ls.enumerated()), id: \.offset) { i, l in
+                            VStack(alignment: .leading, spacing: 3) {
+                                if i > 0 {
+                                    Text(l.title + (l.progress.map { "  \(Int($0 * 100))%" } ?? ""))
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                Text(l.detail).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let pr = l.progress { ProgressView(value: pr).tint(.accentColor) }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, expanded ? 9 : 0)
+                .frame(minHeight: islandHeight)
+                .frame(maxWidth: expanded ? 320 : nil)
+                .background(.black, in: RoundedRectangle(cornerRadius: expanded ? 14 : islandHeight / 2))
+                .overlay(RoundedRectangle(cornerRadius: expanded ? 14 : islandHeight / 2).stroke(.white.opacity(0.18), lineWidth: 0.5))
+                .foregroundStyle(.white)
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(.snappy(duration: 0.25)) { expanded.toggle() } }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { PassthroughWindow.islandRect = $0 }
+                .onDisappear { PassthroughWindow.islandRect = .zero }
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, vClass == .compact ? 30 : 41)
+        .task(id: ls.isEmpty) {
+            if ls.isEmpty {
+                withAnimation { visible = false; expanded = false }
+            } else {
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { withAnimation(.snappy) { visible = true } }
+            }
+        }
+    }
+}
+
+/// 지금 뒤에서 하는 작업들 (제목 + 설명 + 진행률)
+enum ActivityLines {
+    struct Line {
+        let icon: String
+        let title: String
+        let detail: String
+        let progress: Double?
+    }
+
+    static func current() -> [Line] {
+        let a = LibraryActivity.shared
+        var out: [Line] = []
+        if let p = a.indexProgress {
+            out.append(Line(icon: "list.bullet.rectangle", title: "보관함 목록 색인 만드는 중",
+                            detail: "처음 한 번만 해요. 끝나면 필터·정렬이 바로 열려요", progress: p))
+        }
+        if let s = a.syncLabel {
+            let detail: String
+            if s.hasPrefix("새 항목") { detail = "사진 앱에 새로 들어온 항목의 메모·형식·정리함 정보를 맞추고 있어요" }
+            else if s.hasPrefix("변경") { detail = "사진 앱에서 바뀐 항목(즐겨찾기·별점·삭제 등)을 반영하고 있어요" }
+            else if s.contains("전체") { detail = "변경 기록이 너무 오래돼서 메모·형식 정보를 처음부터 다시 읽어요" }
+            else { detail = "앱을 켜고 지난번 이후 바뀐 것을 확인하고 있어요" }
+            out.append(Line(icon: "arrow.triangle.2.circlepath", title: s, detail: detail, progress: nil))
+        }
+        if a.hashTotal > 0 {
+            out.append(Line(icon: "square.on.square", title: "비슷한 항목 찾는 중",
+                            detail: "동영상·움짤의 첫 화면을 비교하고 있어요 · \(a.hashDone.formatted())/\(a.hashTotal.formatted())개",
+                            progress: Double(a.hashDone) / Double(max(a.hashTotal, 1))))
+        }
+        if a.headerRemaining > 0 {
+            out.append(Line(icon: "play.square.stack", title: "움직이는 WEBP 확인 중",
+                            detail: "WEBP 파일이 움직이는지 확인해서 움직이는 항목에 넣어요 · \(a.headerRemaining.formatted())개 남음",
+                            progress: nil))
+        }
+        if let p = a.sizingProgress {
+            out.append(Line(icon: "internaldrive", title: "파일 용량 읽는 중",
+                            detail: "용량순 정렬에 필요한 파일 크기를 읽고 있어요", progress: p))
+        }
+        return out
     }
 }
 
@@ -887,7 +1042,7 @@ final class MiniWindow {
 
     func update() {
         let mode = FTPPresenter.shared.mode
-        let show = mode == .mini || mode == .hidden
+        let show = mode == .mini || mode == .hidden || (mode != .full && LibraryActivity.shared.hasWork)
         if show {
             if let w = window {
                 // 사라지는 중이었으면 되살린다
@@ -913,7 +1068,7 @@ final class MiniWindow {
                 w.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
             } completion: { [weak self] _ in
                 let m = FTPPresenter.shared.mode
-                guard let self, m != .mini, m != .hidden, self.window === w else { return }
+                guard let self, m != .mini, m != .hidden, !(m != .full && LibraryActivity.shared.hasWork), self.window === w else { return }
                 w.isHidden = true
                 self.window = nil
             }
@@ -927,16 +1082,12 @@ final class PassthroughWindow: UIWindow {
     nonisolated(unsafe) static var islandRect: CGRect = .zero
     nonisolated(unsafe) static var islandActive = false
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let r: CGRect
-        switch FTPPresenter.shared.mode {
-        case .mini: r = Self.miniRect.insetBy(dx: -12, dy: -12)
-        case .hidden:
-            guard Self.islandActive else { return nil }
-            r = Self.islandRect.insetBy(dx: -6, dy: -4)
-        default: return nil
+        let mode = FTPPresenter.shared.mode
+        if mode == .mini && Self.miniRect.insetBy(dx: -12, dy: -12).contains(point) { return super.hitTest(point, with: event) }
+        if Self.islandActive && Self.islandRect != .zero && Self.islandRect.insetBy(dx: -6, dy: -4).contains(point) {
+            return super.hitTest(point, with: event)
         }
-        guard r.contains(point) else { return nil }
-        return super.hitTest(point, with: event)
+        return nil
     }
 }
 
