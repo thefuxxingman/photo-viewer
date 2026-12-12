@@ -32,7 +32,7 @@ final class FTPTLS {
         var st: OSStatus
         repeat {
             st = SSLHandshake(ctx)
-        } while st == errSSLServerAuthCompleted || st == errSSLWouldBlock
+        } while st == errSSLPeerAuthCompleted || st == errSSLWouldBlock
         guard st == noErr else { throw FTPError("TLS 연결 실패 (\(st))") }
     }
 
