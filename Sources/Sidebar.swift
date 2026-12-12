@@ -62,6 +62,8 @@ struct SidebarOverlay: View {
                     if v.translation.width < -60 || v.predictedEndTranslation.width < -150 { model.close() } else { model.open() }
                 })
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .opacity(w > 0 ? 1 : 0)
         .allowsHitTesting(w > 0)
     }
 
