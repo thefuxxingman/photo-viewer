@@ -322,11 +322,12 @@ struct SubtitleLines: View {
 
 // MARK: - 최소화 상태 표시 (화면 맨 위, 다이나믹 아일랜드 바로 아래 한 줄. 앱 어디서나 보임)
 
-/// 한 줄 표시가 들어갈 자리 높이 (탭 화면·사진 열람 화면은 이만큼 아래로 내려서 겹치지 않게)
-let islandRoomHeight: CGFloat = 32
+/// 한 줄 표시 위치: 상단 버튼 줄(44pt) 바로 아래 틈. 화면을 밀어내지 않고 그 틈에 걸쳐 놓는다
+let islandHeight: CGFloat = 22
 
 struct NowPlayingIsland: View {
     @EnvironmentObject private var engine: PlayerEngine
+    @Environment(\.verticalSizeClass) private var vClass
     @State private var dragX: CGFloat = 0
 
     var body: some View {
@@ -339,13 +340,13 @@ struct NowPlayingIsland: View {
                 .foregroundStyle(.tint)
             if hasLyrics {
                 Text(sub.isEmpty ? engine.metaTitle : sub)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
             } else {
                 // 가사 없는 파일: 이름 + 0:00 / 3:00
                 Text(engine.metaTitle)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text("\(formatTime(engine.currentTime)) / \(formatTime(engine.duration))")
@@ -354,8 +355,8 @@ struct NowPlayingIsland: View {
                     .layoutPriority(1)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 26)
+        .padding(.horizontal, 11)
+        .frame(height: islandHeight)
         .background(.black, in: .capsule)
         .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))   // 검은 화면 위에서도 보이게
         .foregroundStyle(.white)
@@ -384,34 +385,8 @@ struct NowPlayingIsland: View {
                 }
         )
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { PassthroughWindow.islandRect = $0 }
-        .padding(.horizontal, 20)
-        .padding(.top, (islandRoomHeight - 26) / 2)
-    }
-}
-
-/// 한 줄 표시가 떠 있을 때 앱 화면 위쪽에 자리를 비워 둔다.
-/// SwiftUI 안쪽 여백으로는 탭·내비게이션 막대가 내려가지 않아서, 화면(뷰 컨트롤러) 단위로 위쪽 안전 영역을 넓힌다
-enum IslandInsets {
-    static func apply(animated: Bool = true) {
-        let on = FTPPresenter.shared.mode == .hidden
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
-        for win in scene.windows where !(win is PassthroughWindow) {
-            var vc = win.rootViewController
-            var changed = false
-            while let v = vc {
-                let top: CGFloat = on ? islandRoomHeight : 0
-                if v.additionalSafeAreaInsets.top != top { v.additionalSafeAreaInsets.top = top; changed = true }
-                vc = v.presentedViewController
-            }
-            if changed && animated { UIView.animate(withDuration: 0.25) { win.layoutIfNeeded() } }
-        }
-    }
-}
-
-/// 새로 뜨는 전체 화면(연속재생 등)에도 자리 비우기를 적용
-struct IslandRoom: ViewModifier {
-    func body(content: Content) -> some View {
-        content.onAppear { DispatchQueue.main.async { IslandInsets.apply(animated: false) } }
+        .padding(.horizontal, 24)
+        .padding(.top, vClass == .compact ? 30 : 41)   // 버튼 줄 높이: 세로 44, 가로 32
     }
 }
 
@@ -600,7 +575,6 @@ final class MiniWindow {
     private var window: PassthroughWindow?
 
     func update() {
-        IslandInsets.apply()
         let mode = FTPPresenter.shared.mode
         let show = mode == .mini || mode == .hidden
         if show {

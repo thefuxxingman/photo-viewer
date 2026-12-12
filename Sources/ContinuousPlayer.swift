@@ -127,7 +127,6 @@ struct ContinuousPlayerView: View {
                 controls.padding(.bottom, 12).transition(.opacity)
             }
         }
-        .modifier(IslandRoom())
         .statusBarHidden(!showControls)
         .preferredColorScheme(.dark)
         .presentationBackground(.clear)
