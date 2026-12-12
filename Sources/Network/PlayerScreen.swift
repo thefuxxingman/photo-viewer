@@ -267,13 +267,16 @@ struct AudioPlayerScreen: View {
                 LyricPreview(controller: engine.lyricPiP)
                     .aspectRatio(3.0, contentMode: .fit)
                     .modifier(MiniDismissDrag())
-                    .overlay(alignment: .topTrailing) {
+                    .overlay(alignment: .bottomTrailing) {
+                        // 오른쪽 아래: 지금 가사(위 두 줄)를 가리지 않게. 아래 다음 가사 줄은 작아서 거의 안 겹침
                         if pip.isPossible {
                             Button { pip.toggle() } label: {
                                 Image(systemName: pip.isActive ? "pip.exit" : "pip.enter")
-                                    .padding(8).background(.ultraThinMaterial, in: Circle())
+                                    .font(.footnote.weight(.semibold))
+                                    .padding(7).background(.ultraThinMaterial, in: Circle())
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
                             }
-                            .padding(8)
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal)
