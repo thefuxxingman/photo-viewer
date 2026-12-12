@@ -47,7 +47,7 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
     }
 }
 
-final class PlayerUIView: UIView {
+final class FTPPlayerUIView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
@@ -55,8 +55,8 @@ final class PlayerUIView: UIView {
 struct VideoLayerView: UIViewRepresentable {
     let player: AVPlayer
 
-    func makeUIView(context: Context) -> PlayerUIView {
-        let v = PlayerUIView()
+    func makeUIView(context: Context) -> FTPPlayerUIView {
+        let v = FTPPlayerUIView()
         v.backgroundColor = .black
         v.playerLayer.player = player
         v.playerLayer.videoGravity = .resizeAspect
@@ -64,11 +64,11 @@ struct VideoLayerView: UIViewRepresentable {
         return v
     }
 
-    func updateUIView(_ v: PlayerUIView, context: Context) {
+    func updateUIView(_ v: FTPPlayerUIView, context: Context) {
         if v.playerLayer.player !== player { v.playerLayer.player = player }
     }
 
-    static func dismantleUIView(_ v: PlayerUIView, coordinator: ()) {
+    static func dismantleUIView(_ v: FTPPlayerUIView, coordinator: ()) {
         VideoPiPHolder.shared.detach()
         v.playerLayer.player = nil
     }

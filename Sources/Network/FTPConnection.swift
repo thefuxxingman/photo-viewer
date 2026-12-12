@@ -285,14 +285,14 @@ final class FTPConnection {
     // MARK: 저수준 I/O
 
     private func registerFD(of s: InputStream) {
-        let key = Stream.PropertyKey(rawValue: kCFStreamPropertySocketNativeHandle as String)
+        let key = Stream.PropertyKey(rawValue: "kCFStreamPropertySocketNativeHandle")
         guard let d = s.property(forKey: key) as? Data, d.count >= MemoryLayout<Int32>.size else { return }
         let fd = d.withUnsafeBytes { $0.load(as: Int32.self) }
         lock.lock(); fds.insert(fd); lock.unlock()
     }
 
     private func unregisterFD(of s: InputStream) {
-        let key = Stream.PropertyKey(rawValue: kCFStreamPropertySocketNativeHandle as String)
+        let key = Stream.PropertyKey(rawValue: "kCFStreamPropertySocketNativeHandle")
         guard let d = s.property(forKey: key) as? Data, d.count >= MemoryLayout<Int32>.size else { return }
         let fd = d.withUnsafeBytes { $0.load(as: Int32.self) }
         lock.lock(); fds.remove(fd); lock.unlock()
