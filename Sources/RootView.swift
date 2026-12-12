@@ -7,7 +7,8 @@ struct RootView: View {
     @State private var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @Bindable private var side = SidebarModel.shared
     @StateObject private var servers = ServerStore()
-    @StateObject private var ftpEngine = PlayerEngine.shared
+    /// 지켜보지 않는다 (재생 상태가 바뀔 때마다 앱 전체가 다시 그려지지 않게). 필요한 곳만 각자 지켜본다
+    private let ftpEngine = PlayerEngine.shared
     @State private var ftpLoaded = false
     @Environment(\.scenePhase) private var phase
 
@@ -55,14 +56,11 @@ struct RootView: View {
                     default: EmptyView()
                     }
                 }
+                .overlay(alignment: .top) { if viewer.session == nil { IslandHost() } }
                 .overlay { SidebarOverlay() }
                 .background(alignment: .topLeading) {
                     // 음악 자막 PIP의 원본 레이어: 앱 전체에 하나만 붙여 둔다 (어느 화면에서 홈으로 나가도 PIP가 뜨게)
-                    if ftpEngine.hasItem && !ftpEngine.isVideo {
-                        LyricLayerView(controller: ftpEngine.lyricPiP, active: true)
-                            .frame(width: 4, height: 4)
-                            .allowsHitTesting(false)
-                    }
+                    LyricPiPAnchor()
                 }
                 .gesture(SidebarEdgePan(enabled: viewer.session == nil && !viewer.selectionActive))
                 .environmentObject(servers)
@@ -74,6 +72,7 @@ struct RootView: View {
                 .overlay {
                     if let session = viewer.session {
                         ViewerHost(session: session).id(session.id)
+                            .overlay(alignment: .top) { IslandHost().environmentObject(ftpEngine) }
                             .opacity(side.section == .photos ? 1 : 0)
                             .allowsHitTesting(side.section == .photos)
                     }
@@ -214,6 +213,19 @@ struct ActivityPill: View {
                 Text(l.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let p = l.progress { ProgressView(value: p).tint(.accentColor) }
             }
+        }
+    }
+}
+
+
+/// 음악 자막 PIP의 원본 레이어 (재생 상태는 여기서만 지켜본다)
+private struct LyricPiPAnchor: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    var body: some View {
+        if engine.hasItem && !engine.isVideo {
+            LyricLayerView(controller: engine.lyricPiP, active: true)
+                .frame(width: 4, height: 4)
+                .allowsHitTesting(false)
         }
     }
 }

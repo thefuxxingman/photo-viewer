@@ -5,6 +5,15 @@ import Combine
 import UIKit
 
 /// 재생 상태 전체를 관리 (메인 스레드에서 사용)
+/// 재생 위치만 따로 (이것을 읽는 진행 막대·시간 글자만 다시 그려진다)
+@Observable
+final class PlaybackClock {
+    static let shared = PlaybackClock()
+    var time: Double = 0
+    /// 초 단위 (시간 글자는 이것만 보면 1초에 한 번만 갱신)
+    var second: Int = 0
+}
+
 final class PlayerEngine: ObservableObject {
     static let shared = PlayerEngine()
 
@@ -19,7 +28,16 @@ final class PlayerEngine: ObservableObject {
 
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
-    @Published private(set) var currentTime: Double = 0
+    /// 재생 위치. 1초에 10번 바뀌므로 @Published로 두지 않는다 (앱 전체가 다시 그려지지 않게).
+    /// 화면에 보여 줄 때는 PlaybackClock.shared를 읽는다
+    private(set) var currentTime: Double = 0 {
+        didSet {
+            let c = PlaybackClock.shared
+            c.time = currentTime
+            let s = Int(currentTime)
+            if s != c.second { c.second = s }
+        }
+    }
     @Published private(set) var duration: Double = 0
     @Published var rate: Float = 1 { didSet { if isPlaying { player.rate = rate }; syncExternal() } }
 
@@ -56,8 +74,10 @@ final class PlayerEngine: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] st in
                 guard let self else { return }
-                self.isPlaying = st != .paused
-                self.isBuffering = st == .waitingToPlayAtSpecifiedRate
+                // 값이 같아도 대입하면 이 객체를 보는 화면이 전부 다시 그려지므로, 바뀔 때만
+                let playing = st != .paused, buffering = st == .waitingToPlayAtSpecifiedRate
+                if self.isPlaying != playing { self.isPlaying = playing }
+                if self.isBuffering != buffering { self.isBuffering = buffering }
                 self.syncExternal()
             }
             .store(in: &bag)

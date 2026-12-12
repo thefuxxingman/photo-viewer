@@ -166,7 +166,7 @@ struct FTPMiniPlayer: View {
             // 얇은 진행 막대 + 시간
             VStack(spacing: 3) {
                 GeometryReader { g in
-                    let f = engine.duration > 0 ? min(1, max(0, engine.currentTime / engine.duration)) : 0
+                    let f = engine.duration > 0 ? min(1, max(0, PlaybackClock.shared.time / engine.duration)) : 0
                     ZStack(alignment: .leading) {
                         Capsule().fill(fg.opacity(0.18))
                         Capsule().fill(fg.opacity(0.75)).frame(width: g.size.width * f)
@@ -174,7 +174,7 @@ struct FTPMiniPlayer: View {
                 }
                 .frame(height: 3)
                 HStack {
-                    Text(formatTime(engine.currentTime))
+                    Text(formatTime(Double(PlaybackClock.shared.second)))
                     Spacer()
                     Text(formatTime(engine.duration))
                 }
@@ -336,6 +336,8 @@ struct NowPlayingIsland: View {
     @EnvironmentObject private var engine: PlayerEngine
     @Environment(\.verticalSizeClass) private var vClass
     @State private var dragX: CGFloat = 0
+    /// 맨 위 별도 창에 뜬 것인지 (평소엔 앱 화면 안에 떠서 사이드바·팝업 메뉴에 자연스럽게 가려진다)
+    var inTopWindow = false
 
     var body: some View {
         let sub = engine.subtitleText.replacingOccurrences(of: "\n", with: " ")
@@ -356,7 +358,7 @@ struct NowPlayingIsland: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("\(formatTime(engine.currentTime)) / \(formatTime(engine.duration))")
+                Text("\(formatTime(Double(PlaybackClock.shared.second))) / \(formatTime(engine.duration))")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.6))
                     .layoutPriority(1)
@@ -369,8 +371,7 @@ struct NowPlayingIsland: View {
         .foregroundStyle(.white)
         .contentShape(Capsule())
         .offset(x: dragX * 0.35)
-        // 한 번 탭 = 재생/일시정지, 두 번 = 미니 플레이어, 세 번 = 재생 화면
-        .onTapGesture(count: 3) { FTPPresenter.shared.showFull() }
+        // 한 번 탭 = 재생/일시정지, 두 번 = 미니 플레이어 (재생 화면은 아래로 당기기)
         .onTapGesture(count: 2) { FTPPresenter.shared.minimize() }
         .onTapGesture { engine.togglePlay() }
         // 좌우로 밀기 = 다음/이전 가사 줄, 아래로 당기기 = 재생 화면
@@ -392,7 +393,7 @@ struct NowPlayingIsland: View {
                     }
                 }
         )
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { PassthroughWindow.islandRect = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if inTopWindow { PassthroughWindow.islandRect = $0 } }
         .padding(.horizontal, 24)
         .padding(.top, vClass == .compact ? 30 : 41)   // 버튼 줄 높이: 세로 44, 가로 32
     }
@@ -401,38 +402,57 @@ struct NowPlayingIsland: View {
 /// 위쪽 별도 창의 내용: 미니 플레이어 또는 한 줄 표시
 struct TopLayer: View {
     private var p = FTPPresenter.shared
-    private var side = SidebarModel.shared
+    @State private var presented = false
     @State private var menuOpen = false
 
     var body: some View {
-        let covered = side.isOpen || side.dragX != nil || menuOpen
         ZStack(alignment: .top) {
             if p.mode == .mini {
                 FTPMiniPlayer().transition(.scale(scale: 0.9).combined(with: .opacity))
             }
-            if p.mode == .hidden {
-                NowPlayingIsland()
-                    .opacity(covered ? 0 : 1)
-                    .animation(.easeOut(duration: 0.15), value: covered)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+            // 한 줄 표시는 평소엔 앱 화면 안(IslandHost)에 뜬다.
+            // 연속재생처럼 앱 화면을 덮는 전체 화면이 떠 있을 때만 여기(맨 위 창)에 띄운다
+            if p.mode == .hidden && presented {
+                NowPlayingIsland(inTopWindow: true)
+                    .opacity(menuOpen ? 0.25 : 1)
+                    .animation(.easeOut(duration: 0.15), value: menuOpen)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: covered) { _, c in PassthroughWindow.islandCovered = c }
+        .onChange(of: presented && !menuOpen) { _, v in PassthroughWindow.islandActive = v }
         .task(id: p.mode == .hidden) {
-            // 한 줄 표시가 떠 있는 동안만, 팝업 메뉴(⋯ 등)가 열렸는지 가볍게 살핀다
-            guard p.mode == .hidden else { menuOpen = false; return }
+            guard p.mode == .hidden else { presented = false; menuOpen = false; PassthroughWindow.islandActive = false; return }
             while !Task.isCancelled {
-                let open = PopupMenuProbe.isOpen()
-                if open != menuOpen { menuOpen = open }
+                let pr = PopupMenuProbe.mainHasPresentation()
+                if pr != presented { presented = pr; PassthroughWindow.islandActive = pr && !menuOpen }
+                let mo = pr && PopupMenuProbe.isOpen()
+                if mo != menuOpen { menuOpen = mo }
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }
     }
 }
 
+/// 앱 화면 안의 한 줄 표시 (사이드바·팝업 메뉴 아래에 깔려서 그 UI에 반투명하게 가려진다)
+struct IslandHost: View {
+    var body: some View {
+        if FTPPresenter.shared.mode == .hidden {
+            NowPlayingIsland().transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+}
+
 /// 앱 화면에 팝업 메뉴(⋯ 메뉴, 길게 누르기 메뉴)가 떠 있는지
 enum PopupMenuProbe {
+    /// 앱 화면 위에 전체 화면(연속재생·시트 등)이 떠 있는지
+    @MainActor static func mainHasPresentation() -> Bool {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return false }
+        for w in scene.windows where !(w is PassthroughWindow) && !w.isHidden {
+            if let p = w.rootViewController?.presentedViewController, !p.isBeingDismissed { return true }
+        }
+        return false
+    }
+
     @MainActor static func isOpen() -> Bool {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return false }
         for w in scene.windows where !(w is PassthroughWindow) && !w.isHidden {
@@ -658,13 +678,13 @@ final class PassthroughWindow: UIWindow {
     /// 미니 플레이어 판(또는 한 줄 표시)이 있는 영역만 터치를 받는다
     nonisolated(unsafe) static var miniRect: CGRect = .zero
     nonisolated(unsafe) static var islandRect: CGRect = .zero
-    nonisolated(unsafe) static var islandCovered = false
+    nonisolated(unsafe) static var islandActive = false
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let r: CGRect
         switch FTPPresenter.shared.mode {
         case .mini: r = Self.miniRect.insetBy(dx: -12, dy: -12)
         case .hidden:
-            guard !Self.islandCovered else { return nil }
+            guard Self.islandActive else { return nil }
             r = Self.islandRect.insetBy(dx: -6, dy: -4)
         default: return nil
         }

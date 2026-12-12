@@ -126,7 +126,7 @@ struct MiniPlayerBar: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(engine.metaTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(engine.subtitleText.isEmpty ? "\(formatTime(engine.currentTime)) / \(formatTime(engine.duration))"
+                Text(engine.subtitleText.isEmpty ? "\(formatTime(Double(PlaybackClock.shared.second))) / \(formatTime(engine.duration))"
                                                  : engine.subtitleText.replacingOccurrences(of: "\n", with: " "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }

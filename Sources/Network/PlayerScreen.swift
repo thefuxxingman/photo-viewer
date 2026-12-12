@@ -295,7 +295,7 @@ struct SeekBar: View {
     @State private var value = 0.0
 
     var body: some View {
-        let shown = scrubbing ? value : engine.currentTime
+        let shown = scrubbing ? value : PlaybackClock.shared.time
         VStack(spacing: 2) {
             Slider(value: Binding(get: { shown }, set: { value = $0 }),
                    in: 0...max(engine.duration, 1),
