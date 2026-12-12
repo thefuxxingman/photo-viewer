@@ -153,11 +153,18 @@ struct VideoPlayerScreen: View {
                 // 위: 내리기 · 제목(두 줄까지) · PIP
                 HStack(alignment: .top, spacing: 10) {
                     MinimizeButton()
-                    Text(engine.metaTitle.isEmpty ? (engine.current?.name ?? "") : engine.metaTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 10)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(engine.metaTitle.isEmpty ? (engine.current?.name ?? "") : engine.metaTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
+                        if engine.playlist.count > 1 {
+                            Text("\(engine.index + 1) / \(engine.playlist.count)")
+                                .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 10)
+                    PlaylistButton()
                     FolderJumpButton().font(.title3).frame(width: 40, height: 44).contentShape(Rectangle())
                     LandscapeButton().font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
@@ -172,25 +179,12 @@ struct VideoPlayerScreen: View {
 
                 VStack(spacing: 6) {
                     SeekBar()
-                    // 아래: 속도 · 도구들 · 몇 번째
-                    HStack(spacing: 12) {
-                        SpeedMenu()
-                        ABRepeatButton()
-                        Spacer(minLength: 0)
-                        PlaylistButton()
-                        OneEarMenu()
-                        AudioFXMenu()
-                        SubtitleMenu(showFontSize: true)
-                        Button { pip.toggle() } label: {
-                            Image(systemName: pip.isActive ? "pip.exit" : "pip.enter").font(.title3)
-                        }
-                        .disabled(!pip.isPossible)
-                        .opacity(pip.isPossible ? 1 : 0.4)
-                        Spacer(minLength: 0)
-                        if engine.playlist.count > 1 {
-                            Text("\(engine.index + 1)/\(engine.playlist.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                .lineLimit(1).fixedSize()
-                        }
+                    // 아래: 속도 · 구간 반복 · 도구들 · 몇 번째.
+                    // 폭이 모자라면 덜 쓰는 것(한쪽 이어폰·PIP·몇 번째)은 빼서 한 줄에 맞춘다.
+                    // (넘치면 화면 전체가 옆으로 밀려 확대된 것처럼 보이던 문제)
+                    ViewThatFits(in: .horizontal) {
+                        bottomRow(level: 0)
+                        bottomRow(level: 1)
                     }
                 }
                 .padding(.horizontal).padding(.bottom, 8)
@@ -198,6 +192,28 @@ struct VideoPlayerScreen: View {
             .foregroundStyle(.white)
         }
         .simultaneousGesture(TapGesture().onEnded { scheduleHide() })
+    }
+
+    /// level 0: 다 보임, 1: 한쪽 이어폰·PIP 빼기 (몇 번째는 제목 아래에)
+    private func bottomRow(level: Int) -> some View {
+        let compact = level >= 1
+        return HStack(spacing: 6) {
+            SpeedMenu()
+            ABRepeatButton()
+            Spacer(minLength: 4)
+            if !compact { OneEarMenu() }
+            AudioFXMenu()
+            SubtitleMenu(showFontSize: true)
+            if !compact {
+                Button { pip.toggle() } label: {
+                    Image(systemName: pip.isActive ? "pip.exit" : "pip.enter").font(.title3)
+                        .frame(width: 38, height: 40).contentShape(Rectangle())
+                }
+                .disabled(!pip.isPossible)
+                .opacity(pip.isPossible ? 1 : 0.4)
+            }
+
+        }
     }
 
     private func keepEditing() {
