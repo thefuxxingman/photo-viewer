@@ -106,6 +106,7 @@ struct FTPMiniPlayer: View {
 
     @State private var showControls = false
     @State private var showSettings = false
+    @State private var nextRect: CGRect = .zero
     @State private var hideWork: DispatchWorkItem?
 
     /// 3초 뒤 조작 줄 접기 (설정을 열어 둔 동안은 접지 않음)
@@ -141,13 +142,20 @@ struct FTPMiniPlayer: View {
                                   title: engine.subtitle == nil ? engine.metaTitle : nil,
                                   fontSize: fontSize,
                                   color: fg,
-                                  onTapNext: { engine.seekToNextSubtitle(); if showControls { poke() } })
+                                  nextRect: $nextRect)
                         .frame(height: fontSize * 4.2)
                 }
             }
             .contentShape(Rectangle())
+            .coordinateSpace(name: "miniContent")
             .onTapGesture(count: 2) { FTPPresenter.shared.showFull() }
-            .onTapGesture {
+            .onTapGesture(count: 1, coordinateSpace: .named("miniContent")) { p in
+                // 다음 자막 글자 위 = 그 자막으로 이동, 나머지 = 조작 줄 열고 닫기
+                if !engine.isVideo && !engine.nextSubtitleText.isEmpty && nextRect.insetBy(dx: -6, dy: -4).contains(p) {
+                    engine.seekToNextSubtitle()
+                    if showControls { poke() }
+                    return
+                }
                 withAnimation(.snappy(duration: 0.22)) {
                     showControls.toggle()
                     if !showControls { showSettings = false }
@@ -292,7 +300,8 @@ struct SubtitleLines: View {
     var title: String? = nil
     var fontSize: Double = 16
     var color: Color = .primary
-    var onTapNext: (() -> Void)? = nil
+    /// 다음 자막 글자가 차지하는 영역 (탭 위치 판별용, "miniContent" 좌표)
+    var nextRect: Binding<CGRect>? = nil
 
     var body: some View {
         VStack(spacing: 2) {
@@ -310,10 +319,8 @@ struct SubtitleLines: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: true)
-                // 다음 자막 글자 위만 '그 자막으로 이동' (나머지는 일반 탭)
                 .padding(.horizontal, 6).padding(.vertical, 2)
-                .contentShape(Rectangle())
-                .highPriorityGesture(TapGesture().onEnded { onTapNext?() }, including: onTapNext == nil ? .none : .all)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("miniContent")) } action: { nextRect?.wrappedValue = $0 }
                 .frame(maxWidth: .infinity)
                 .frame(height: fontSize * 1.2)
         }
@@ -362,9 +369,10 @@ struct NowPlayingIsland: View {
         .foregroundStyle(.white)
         .contentShape(Capsule())
         .offset(x: dragX * 0.35)
-        // 탭 = 미니 플레이어, 두 번 탭 = 재생/일시정지
-        .onTapGesture(count: 2) { engine.togglePlay() }
-        .onTapGesture { FTPPresenter.shared.minimize() }
+        // 한 번 탭 = 재생/일시정지, 두 번 = 미니 플레이어, 세 번 = 재생 화면
+        .onTapGesture(count: 3) { FTPPresenter.shared.showFull() }
+        .onTapGesture(count: 2) { FTPPresenter.shared.minimize() }
+        .onTapGesture { engine.togglePlay() }
         // 좌우로 밀기 = 다음/이전 가사 줄, 아래로 당기기 = 재생 화면
         .gesture(
             DragGesture(minimumDistance: 12)
@@ -393,16 +401,52 @@ struct NowPlayingIsland: View {
 /// 위쪽 별도 창의 내용: 미니 플레이어 또는 한 줄 표시
 struct TopLayer: View {
     private var p = FTPPresenter.shared
+    private var side = SidebarModel.shared
+    @State private var menuOpen = false
+
     var body: some View {
+        let covered = side.isOpen || side.dragX != nil || menuOpen
         ZStack(alignment: .top) {
             if p.mode == .mini {
                 FTPMiniPlayer().transition(.scale(scale: 0.9).combined(with: .opacity))
             }
             if p.mode == .hidden {
-                NowPlayingIsland().transition(.move(edge: .top).combined(with: .opacity))
+                NowPlayingIsland()
+                    .opacity(covered ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: covered)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: covered) { _, c in PassthroughWindow.islandCovered = c }
+        .task(id: p.mode == .hidden) {
+            // 한 줄 표시가 떠 있는 동안만, 팝업 메뉴(⋯ 등)가 열렸는지 가볍게 살핀다
+            guard p.mode == .hidden else { menuOpen = false; return }
+            while !Task.isCancelled {
+                let open = PopupMenuProbe.isOpen()
+                if open != menuOpen { menuOpen = open }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+}
+
+/// 앱 화면에 팝업 메뉴(⋯ 메뉴, 길게 누르기 메뉴)가 떠 있는지
+enum PopupMenuProbe {
+    @MainActor static func isOpen() -> Bool {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return false }
+        for w in scene.windows where !(w is PassthroughWindow) && !w.isHidden {
+            for v in w.subviews {
+                if isMenu(v) { return true }
+                for c in v.subviews where isMenu(c) { return true }
+            }
+        }
+        return false
+    }
+    private static func isMenu(_ v: UIView) -> Bool {
+        guard !v.isHidden, v.alpha > 0.01 else { return false }
+        let n = NSStringFromClass(type(of: v))
+        return n.contains("ContextMenu") || n.contains("MenuContainer")
     }
 }
 
@@ -614,11 +658,14 @@ final class PassthroughWindow: UIWindow {
     /// 미니 플레이어 판(또는 한 줄 표시)이 있는 영역만 터치를 받는다
     nonisolated(unsafe) static var miniRect: CGRect = .zero
     nonisolated(unsafe) static var islandRect: CGRect = .zero
+    nonisolated(unsafe) static var islandCovered = false
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let r: CGRect
         switch FTPPresenter.shared.mode {
         case .mini: r = Self.miniRect.insetBy(dx: -12, dy: -12)
-        case .hidden: r = Self.islandRect.insetBy(dx: -6, dy: -4)
+        case .hidden:
+            guard !Self.islandCovered else { return nil }
+            r = Self.islandRect.insetBy(dx: -6, dy: -4)
         default: return nil
         }
         guard r.contains(point) else { return nil }

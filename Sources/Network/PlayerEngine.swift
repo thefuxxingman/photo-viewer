@@ -287,6 +287,7 @@ final class PlayerEngine: ObservableObject {
     /// 연달아 누르면 이전 이동은 취소되고 마지막 목표만 남는다
     private var seekTarget: Double?
     private var seekGen = 0
+    private var seekStartedAt = Date.distantPast
 
     func seek(to t: Double) {
         let target = max(0, duration > 0 ? min(t, duration - 0.5) : t)
@@ -294,9 +295,11 @@ final class PlayerEngine: ObservableObject {
         let gen = seekGen
         seekTarget = target
         currentTime = target
+        seekStartedAt = Date()
         player.currentItem?.cancelPendingSeeks()
+        // 목표보다 앞에 떨어지지 않게 (앞에 떨어지면 자막이 이전 줄로 잠깐 돌아가 번쩍임)
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                    toleranceBefore: CMTime(value: 1, timescale: 10), toleranceAfter: CMTime(value: 1, timescale: 10)) { [weak self] finished in
+                    toleranceBefore: .zero, toleranceAfter: CMTime(value: 1, timescale: 10)) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self, gen == self.seekGen else { return }
                 if finished { self.seekTarget = nil }
@@ -311,28 +314,29 @@ final class PlayerEngine: ObservableObject {
         guard let sub = subtitle else { return }
         let ni = (lyricIndex ?? -1) + 1
         guard ni < sub.cues.count else { return }
-        seek(to: sub.cues[ni].start + subtitleOffset)
+        seek(to: sub.cues[ni].start + subtitleOffset + 0.02)
     }
 
     /// 이전 자막 줄로 (지금 줄이 시작된 지 2초가 넘었으면 지금 줄 처음으로)
     func seekToPreviousSubtitle() {
         guard let sub = subtitle else { return }
         guard let li = lyricIndex else {
-            if let last = sub.cues.lastIndex(where: { $0.start + subtitleOffset < currentTime }) { seek(to: sub.cues[last].start + subtitleOffset) }
+            if let last = sub.cues.lastIndex(where: { $0.start + subtitleOffset < currentTime }) { seek(to: sub.cues[last].start + subtitleOffset + 0.02) }
             return
         }
         let start = sub.cues[li].start + subtitleOffset
-        if currentTime - start > 2 || li == 0 { seek(to: start) }
-        else { seek(to: sub.cues[li - 1].start + subtitleOffset) }
+        if currentTime - start > 2 || li == 0 { seek(to: start + 0.02) }
+        else { seek(to: sub.cues[li - 1].start + subtitleOffset + 0.02) }
     }
 
     func seek(by delta: Double) { seek(to: (seekTarget ?? currentTime) + delta) }
 
     private func tick(_ t: Double) {
         guard t.isFinite else { return }
-        if let target = seekTarget {
-            // 이동 중: 목표 근처에 도착하기 전 값은 무시
-            if abs(t - target) > 1.0 { return }
+        if seekTarget != nil {
+            // 이동이 끝났다고 알려 올 때까지 옛 위치 값은 전부 무시 (목표 근처 옛 값이 끼어들면 번쩍임).
+            // 끝 알림이 안 오는 경우를 대비해 3초가 지나면 풀어 준다
+            guard Date().timeIntervalSince(seekStartedAt) > 3 else { return }
             seekTarget = nil
         }
         currentTime = t
