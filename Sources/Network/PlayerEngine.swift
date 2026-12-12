@@ -309,7 +309,7 @@ final class PlayerEngine: ObservableObject {
     private var seekGen = 0
     private var seekStartedAt = Date.distantPast
 
-    func seek(to t: Double) {
+    func seek(to t: Double, completion: (() -> Void)? = nil) {
         let target = max(0, duration > 0 ? min(t, duration - 0.5) : t)
         seekGen += 1
         let gen = seekGen
@@ -321,8 +321,9 @@ final class PlayerEngine: ObservableObject {
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: CMTime(value: 1, timescale: 10)) { [weak self] finished in
             DispatchQueue.main.async {
-                guard let self, gen == self.seekGen else { return }
+                guard let self, gen == self.seekGen else { completion?(); return }
                 if finished { self.seekTarget = nil }
+                completion?()
                 self.syncExternal()
             }
         }

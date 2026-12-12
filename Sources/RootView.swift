@@ -56,7 +56,6 @@ struct RootView: View {
                     default: EmptyView()
                     }
                 }
-                .overlay(alignment: .top) { if viewer.session == nil { IslandHost() } }
                 .overlay { SidebarOverlay() }
                 .background(alignment: .topLeading) {
                     // 음악 자막 PIP의 원본 레이어: 앱 전체에 하나만 붙여 둔다 (어느 화면에서 홈으로 나가도 PIP가 뜨게)
@@ -72,7 +71,6 @@ struct RootView: View {
                 .overlay {
                     if let session = viewer.session {
                         ViewerHost(session: session).id(session.id)
-                            .overlay(alignment: .top) { IslandHost().environmentObject(ftpEngine) }
                             .opacity(side.section == .photos ? 1 : 0)
                             .allowsHitTesting(side.section == .photos)
                     }

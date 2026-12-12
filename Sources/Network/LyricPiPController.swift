@@ -28,6 +28,7 @@ final class LyricPiPController: NSObject, ObservableObject {
     private var lastCurrent = ""
     private var lastNext = ""
     private var wasPlayingBeforeStop = false
+    private var lastSkip = Date.distantPast
 
     override init() {
         super.init()
@@ -194,7 +195,11 @@ final class LyricPiPController: NSObject, ObservableObject {
 extension LyricPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
     func pictureInPictureController(_ c: AVPictureInPictureController, setPlaying playing: Bool) {
         DispatchQueue.main.async { [weak self] in
-            if playing { self?.engine?.resume() } else { self?.engine?.pause() }
+            guard let self, let e = self.engine else { return }
+            // 10초 건너뛰기 직후 PIP가 보내는 '멈춤'은 무시 (건너뛰면 재생이 멈추던 문제)
+            if !playing && Date().timeIntervalSince(self.lastSkip) < 1.0 { return }
+            if playing == e.isPlaying { return }
+            if playing { e.resume() } else { e.pause() }
         }
     }
 
@@ -212,8 +217,16 @@ extension LyricPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
 
     func pictureInPictureController(_ c: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) {
         DispatchQueue.main.async { [weak self] in
-            self?.engine?.seek(by: skipInterval.seconds)
-            completionHandler()
+            guard let self, let e = self.engine else { completionHandler(); return }
+            self.lastSkip = Date()
+            let wasPlaying = e.isPlaying
+            e.seek(to: e.currentTime + skipInterval.seconds) { [weak self] in
+                // 이동하면서 멈췄으면 다시 재생
+                if wasPlaying && !e.isPlaying { e.resume() }
+                self?.lastSkip = Date()
+                self?.invalidate()
+                completionHandler()
+            }
         }
     }
 }

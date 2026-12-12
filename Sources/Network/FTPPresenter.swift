@@ -118,6 +118,14 @@ struct FTPMiniPlayer: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
     }
 
+    private func toggleControls() {
+        withAnimation(.snappy(duration: 0.22)) {
+            showControls.toggle()
+            if !showControls { showSettings = false }
+        }
+        if showControls { poke() } else { hideWork?.cancel() }
+    }
+
     private func panel(width w: Double) -> some View {
         let fg: Color = invert ? .white : .primary
         return VStack(spacing: 6) {
@@ -156,30 +164,12 @@ struct FTPMiniPlayer: View {
                     if showControls { poke() }
                     return
                 }
-                withAnimation(.snappy(duration: 0.22)) {
-                    showControls.toggle()
-                    if !showControls { showSettings = false }
-                }
-                if showControls { poke() } else { hideWork?.cancel() }
+                toggleControls()
             }
 
-            // 얇은 진행 막대 + 시간
-            VStack(spacing: 3) {
-                GeometryReader { g in
-                    let f = engine.duration > 0 ? min(1, max(0, PlaybackClock.shared.time / engine.duration)) : 0
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(fg.opacity(0.18))
-                        Capsule().fill(fg.opacity(0.75)).frame(width: g.size.width * f)
-                    }
-                }
-                .frame(height: 3)
-                HStack {
-                    Text(formatTime(Double(PlaybackClock.shared.second)))
-                    Spacer()
-                    Text(formatTime(engine.duration))
-                }
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(fg.opacity(0.6))
+            // 얇은 진행 막대 + 시간. 탭 = 조작 줄, 꾹 누르면 부풀고 좌우로 밀어 위치 이동
+            MiniProgress(fg: fg, onTap: toggleControls) { active in
+                if active { hideWork?.cancel() } else if showControls { poke() }
             }
 
             // 탭하면 아래로 덧붙는 재생 조작 줄
@@ -293,6 +283,71 @@ struct FTPMiniPlayer: View {
     }
 }
 
+/// 미니 플레이어 진행 막대: 탭하면 조작 줄, 꾹 누르면(햅틱) 막대가 부풀고 그대로 좌우로 밀어 재생 위치 이동
+struct MiniProgress: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    let fg: Color
+    var onTap: () -> Void
+    var onScrub: (Bool) -> Void
+    @State private var scrubbing = false
+    @State private var start = 0.0
+    @State private var value = 0.0
+    @State private var width: CGFloat = 1
+
+    var body: some View {
+        let clock = PlaybackClock.shared
+        let d = engine.duration
+        let shown = scrubbing ? value : clock.time
+        let f = d > 0 ? min(1, max(0, shown / d)) : 0
+        VStack(spacing: 3) {
+            ZStack(alignment: .leading) {
+                Capsule().fill(fg.opacity(scrubbing ? 0.25 : 0.18))
+                Capsule().fill(fg.opacity(scrubbing ? 0.95 : 0.75)).frame(width: width * f)
+            }
+            .frame(height: scrubbing ? 9 : 3)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
+            HStack {
+                Text(formatTime(scrubbing ? value : Double(clock.second)))
+                    .fontWeight(scrubbing ? .bold : .medium)
+                Spacer()
+                Text(formatTime(d))
+            }
+            .font(.system(size: 10, weight: .medium).monospacedDigit())
+            .foregroundStyle(fg.opacity(scrubbing ? 0.9 : 0.6))
+        }
+        .animation(.spring(duration: 0.28, bounce: 0.45), value: scrubbing)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture { onTap() }
+        .highPriorityGesture(
+            LongPressGesture(minimumDuration: 0.3)
+                .sequenced(before: DragGesture(minimumDistance: 0))
+                .onChanged { v in
+                    guard case .second(true, let drag) = v else { return }
+                    if !scrubbing {
+                        start = clock.time
+                        value = start
+                        scrubbing = true
+                        onScrub(true)
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                    if let drag, d > 0 {
+                        // 막대 전체 폭 = 곡 전체 길이. 누른 자리에서부터 상대적으로 움직인다
+                        value = min(max(0, start + Double(drag.translation.width / width) * d), d)
+                    }
+                }
+                .onEnded { _ in
+                    guard scrubbing else { return }
+                    let target = value
+                    engine.seek(to: target) { scrubbing = false }
+                    // 이동이 늦어져도 막대는 곧 원래대로
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { scrubbing = false }
+                    onScrub(false)
+                }
+        )
+    }
+}
+
 /// 자막 세 줄 영역: 위 두 줄분 = 지금 자막(한 줄이면 가운데, 길면 두 줄 + 자동 축소), 아래 한 줄 = 다음 자막(…생략)
 struct SubtitleLines: View {
     let current: String
@@ -402,42 +457,32 @@ struct NowPlayingIsland: View {
 /// 위쪽 별도 창의 내용: 미니 플레이어 또는 한 줄 표시
 struct TopLayer: View {
     private var p = FTPPresenter.shared
-    @State private var presented = false
+    private var side = SidebarModel.shared
     @State private var menuOpen = false
 
     var body: some View {
+        // 사이드바·팝업 메뉴가 열리면 한 줄 표시는 잠시 사라지고 터치도 받지 않는다
+        let covered = side.isOpen || side.dragX != nil || menuOpen
         ZStack(alignment: .top) {
             if p.mode == .mini {
                 FTPMiniPlayer().transition(.scale(scale: 0.9).combined(with: .opacity))
             }
-            // 한 줄 표시는 평소엔 앱 화면 안(IslandHost)에 뜬다.
-            // 연속재생처럼 앱 화면을 덮는 전체 화면이 떠 있을 때만 여기(맨 위 창)에 띄운다
-            if p.mode == .hidden && presented {
+            if p.mode == .hidden {
                 NowPlayingIsland(inTopWindow: true)
-                    .opacity(menuOpen ? 0.25 : 1)
-                    .animation(.easeOut(duration: 0.15), value: menuOpen)
+                    .opacity(covered ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: covered)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: presented && !menuOpen) { _, v in PassthroughWindow.islandActive = v }
+        .onChange(of: covered, initial: true) { _, c in PassthroughWindow.islandActive = !c }
         .task(id: p.mode == .hidden) {
-            guard p.mode == .hidden else { presented = false; menuOpen = false; PassthroughWindow.islandActive = false; return }
+            guard p.mode == .hidden else { menuOpen = false; return }
             while !Task.isCancelled {
-                let pr = PopupMenuProbe.mainHasPresentation()
-                if pr != presented { presented = pr; PassthroughWindow.islandActive = pr && !menuOpen }
-                let mo = pr && PopupMenuProbe.isOpen()
-                if mo != menuOpen { menuOpen = mo }
-                try? await Task.sleep(for: .milliseconds(200))
+                let open = PopupMenuProbe.isOpen()
+                if open != menuOpen { menuOpen = open }
+                try? await Task.sleep(for: .milliseconds(150))
             }
-        }
-    }
-}
-
-/// 앱 화면 안의 한 줄 표시 (사이드바·팝업 메뉴 아래에 깔려서 그 UI에 반투명하게 가려진다)
-struct IslandHost: View {
-    var body: some View {
-        if FTPPresenter.shared.mode == .hidden {
-            NowPlayingIsland().transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 }
