@@ -101,6 +101,12 @@ struct FTPMiniPlayer: View {
                             drag = .zero
                         }
                 )
+                // 폭 조절 제스처는 이동과 같은 높이에 나란히 (안쪽에 두면 한 손가락 이동을 끝날 때까지 막아 버림)
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .onChanged { v in resize = width * (v.magnification - 1); if showControls { poke() } }
+                        .onEnded { _ in width = max(220, width + resize); resize = 0 }
+                )
         }
     }
 
@@ -192,12 +198,6 @@ struct FTPMiniPlayer: View {
                     .opacity(bgOpacity)
             }
         }
-        // 두 손가락으로 벌리고 오므려 폭 조절 (모서리 화살표는 없앰)
-        .simultaneousGesture(
-            MagnifyGesture()
-                .onChanged { v in resize = width * (v.magnification - 1); if showControls { poke() } }
-                .onEnded { _ in width = max(220, width + resize); resize = 0 }
-        )
     }
 
     @ViewBuilder
@@ -294,6 +294,7 @@ struct MiniProgress: View {
     @State private var value = 0.0
     @State private var width: CGFloat = 1
     @State private var endWork: DispatchWorkItem?
+    @State private var magnet = Magnet()
 
     var body: some View {
         HStack(alignment: .barLine, spacing: 2) {
@@ -366,11 +367,19 @@ struct MiniProgress: View {
                     }
                     if let drag, d > 0 {
                         // 막대 전체 폭 = 곡 전체 길이. 누른 자리에서부터 상대적으로 움직인다
-                        value = min(max(0, start + Double(drag.translation.width / width) * d), d)
+                        let raw = start + Double(drag.translation.width / width) * d
+                        value = min(max(0, raw), d)
                         clock.scrub = value
+                        // 끌다가 잠깐 멈추면 파란 줄 시작에 자석처럼 붙는다
+                        magnet.arm(engine: engine) { snapped in
+                            start += snapped - value   // 이어서 끌면 붙은 자리에서부터
+                            value = snapped
+                            clock.scrub = snapped
+                        }
                     }
                 }
                 .onEnded { _ in
+                    magnet.cancel()
                     guard scrubbing else { return }
                     onScrub(false)
                     let finish = DispatchWorkItem { scrubbing = false; clock.scrub = nil }
@@ -380,6 +389,24 @@ struct MiniProgress: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish)
                 }
         )
+    }
+}
+
+/// 재생바 탐색 중 '멈추면 자막 줄 시작에 붙기'
+final class Magnet {
+    private var work: DispatchWorkItem?
+    func cancel() { work?.cancel(); work = nil }
+
+    /// 움직일 때마다 부른다. 0.45초 동안 더 안 움직이면 그 지점 자막 줄 시작으로 붙인다
+    func arm(engine: PlayerEngine, snap: @escaping (Double) -> Void) {
+        work?.cancel()
+        let w = DispatchWorkItem {
+            guard let t = PlaybackClock.shared.scrub, let s = engine.cueStart(atTime: t), abs(s - t) > 0.05 else { return }
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.8)
+            snap(s)
+        }
+        work = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: w)
     }
 }
 

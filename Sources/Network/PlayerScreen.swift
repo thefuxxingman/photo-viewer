@@ -308,11 +308,17 @@ struct SeekBar: View {
     @State private var scrubbing = false
     @State private var value = 0.0
     @State private var origin = 0.0
+    @State private var magnet = Magnet()
 
     var body: some View {
         let shown = scrubbing ? value : PlaybackClock.shared.time
         VStack(spacing: 2) {
-            Slider(value: Binding(get: { shown }, set: { value = $0; if scrubbing { PlaybackClock.shared.scrub = $0 } }),
+            Slider(value: Binding(get: { shown }, set: {
+                       value = $0
+                       guard scrubbing else { return }
+                       PlaybackClock.shared.scrub = $0
+                       magnet.arm(engine: engine) { s in value = s; PlaybackClock.shared.scrub = s }
+                   }),
                    in: 0...max(engine.duration, 1),
                    onEditingChanged: { editing in
                        if editing {
@@ -321,6 +327,7 @@ struct SeekBar: View {
                            scrubbing = true
                            PlaybackClock.shared.scrub = value
                        } else {
+                           magnet.cancel()
                            scrubbing = false
                            // 이동이 끝나면 파란 미리보기를 거두고 정상 표시로
                            engine.seek(to: value) { PlaybackClock.shared.scrub = nil }

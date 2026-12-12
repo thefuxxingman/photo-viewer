@@ -411,6 +411,12 @@ final class PlayerEngine: ObservableObject {
         return sub.cues[i].text
     }
 
+    /// t 지점에 떠 있는 자막 줄의 시작 시각 (빈 구간이면 nil)
+    func cueStart(atTime t: Double) -> Double? {
+        guard let sub = subtitle, let i = sub.lyricIndex(at: t - subtitleOffset), sub.cues[i].end + subtitleOffset > t else { return nil }
+        return sub.cues[i].start + subtitleOffset
+    }
+
     func lyricIndex(atTime t: Double) -> Int? { subtitle?.lyricIndex(at: t - subtitleOffset) }
 
     /// 제어센터 정보를 다시 올린다 (사진 동영상이 주인 자리를 내놓았을 때)

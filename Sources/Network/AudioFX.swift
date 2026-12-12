@@ -13,6 +13,8 @@ enum AudioFX {
     static let eqKey = "fxEQ"
     static let levelKey = "fxLevel"
     static let widenKey = "fxWidenLevel"   // 0 끄기, 1 약하게, 2 보통, 3 강하게
+    static let oneEarKey = "fxOneEar"      // 0 끄기, 1 오른쪽만 착용, 2 왼쪽만 착용
+    static let boostKey = "fxBoost"        // 100, 125, 150, 175, 200 (%)
 
     enum EQ: Int, CaseIterable {
         case off, bass, treble, vocal, vshape, bassCut, night
@@ -46,12 +48,14 @@ enum AudioFX {
     nonisolated(unsafe) static var level = UserDefaults.standard.bool(forKey: levelKey)
     nonisolated(unsafe) static var widenLevel = UserDefaults.standard.integer(forKey: widenKey)
     static var widen: Bool { widenLevel > 0 }
+    nonisolated(unsafe) static var oneEar = UserDefaults.standard.integer(forKey: oneEarKey)
+    nonisolated(unsafe) static var boost: Float = Float(max(100, UserDefaults.standard.integer(forKey: boostKey))) / 100
     /// 좌우 차이를 몇 배로
     static var widenAmount: Float { [1, 1.5, 2.0, 2.8][min(3, max(0, widenLevel))] }
     nonisolated(unsafe) static var version = 0
     static var spatial: Bool { UserDefaults.standard.bool(forKey: spatialKey) }
 
-    static var needsTap: Bool { eq != .off || level || widen }
+    static var needsTap: Bool { eq != .off || level || widen || oneEar != 0 || boost > 1.001 }
 
     /// 설정이 바뀌었을 때
     static func reload() {
@@ -59,6 +63,8 @@ enum AudioFX {
         eq = EQ(rawValue: d.integer(forKey: eqKey)) ?? .off
         level = d.bool(forKey: levelKey)
         widenLevel = d.integer(forKey: widenKey)
+        oneEar = d.integer(forKey: oneEarKey)
+        boost = Float(max(100, d.integer(forKey: boostKey))) / 100
         version &+= 1
         PlayerEngine.shared.applyAudioFX()
     }
@@ -195,10 +201,13 @@ private final class FXContext {
         let eqOn = AudioFX.eq != .off
         let levelOn = AudioFX.level
         let widenOn = AudioFX.widen && channels == 2
+        let oneEar = channels == 2 ? AudioFX.oneEar : 0
+        let boost = AudioFX.boost
+        let boostOn = boost > 1.001
         let widenAmt = AudioFX.widenAmount
         // 넓힌 만큼 커지는 소리를 살짝 낮춘다
         let widenTrim: Float = 1 / (1 + (widenAmt - 1) * 0.35)
-        guard eqOn || levelOn || widenOn else { return }
+        guard eqOn || levelOn || widenOn || oneEar != 0 || boostOn else { return }
 
         // 채널별 샘플 위치
         var L: UnsafeMutablePointer<Float>
@@ -240,6 +249,9 @@ private final class FXContext {
                 let s = (l - r) * 0.5 * widenAmt
                 l = (m + s) * widenTrim; r = (m - s) * widenTrim
             }
+            // 한쪽 이어폰: 끼고 있는 쪽은 그대로, 안 끼는 쪽 소리를 절반 크기로 섞는다 (모노로 합치지 않음)
+            if oneEar == 1 { r += l * 0.5 } else if oneEar == 2 { l += r * 0.5 }
+            if boostOn { l *= boost; r *= boost }
             if levelOn {
                 let peak = max(abs(l), abs(r))
                 let coef = peak > envelope ? attack : release
@@ -254,7 +266,7 @@ private final class FXContext {
                 l *= gain; r *= gain
             }
             // 넘치는 소리는 부드럽게 눌러 찢어지지 않게
-            if eqOn || levelOn || widenOn {
+            if eqOn || levelOn || widenOn || oneEar != 0 || boostOn {
                 if abs(l) > 0.9 { l = l > 0 ? 0.9 + 0.1 * tanhf((l - 0.9) * 10) : -0.9 + 0.1 * tanhf((l + 0.9) * 10) }
                 if abs(r) > 0.9 { r = r > 0 ? 0.9 + 0.1 * tanhf((r - 0.9) * 10) : -0.9 + 0.1 * tanhf((r + 0.9) * 10) }
             }
@@ -264,36 +276,61 @@ private final class FXContext {
     }
 }
 
-/// 재생 화면 위쪽 음향 메뉴
+/// 재생 화면 위쪽 음향 메뉴. 켜져 있는(끄기가 아닌) 항목은 앞에 체크 표시
 struct AudioFXMenu: View {
     @AppStorage(AudioFX.spatialKey) private var spatial = false
     @AppStorage(AudioFX.eqKey) private var eq = 0
     @AppStorage(AudioFX.levelKey) private var level = false
     @AppStorage(AudioFX.widenKey) private var widen = 0
+    @AppStorage(AudioFX.oneEarKey) private var oneEar = 0
+    @AppStorage(AudioFX.boostKey) private var boost = 100
+
+    private let widenNames = ["끄기", "약하게", "보통", "강하게"]
+    private let earNames = ["끄기", "오른쪽만 착용", "왼쪽만 착용"]
 
     var body: some View {
         Menu {
-            Toggle(isOn: $spatial) { Label("공간 음향", systemImage: "airpods") }
-            Picker(selection: $eq) {
-                ForEach(AudioFX.EQ.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
-            } label: {
-                Label("이퀄라이저 · \(AudioFX.EQ(rawValue: eq)?.name ?? "끄기")", systemImage: "slider.vertical.3")
+            Section {
+                Picker(selection: $boost) {
+                    ForEach([100, 125, 150, 175, 200], id: \.self) { Text("\($0)%").tag($0) }
+                } label: {
+                    Label("볼륨 \(boost)%", systemImage: boost > 100 ? "checkmark" : "speaker.wave.3")
+                }
+                .pickerStyle(.menu)
             }
-            .pickerStyle(.menu)
-            Toggle(isOn: $level) { Label("소리 크기 평준화", systemImage: "waveform.path") }
-            Picker(selection: $widen) {
-                Text("끄기").tag(0); Text("약하게").tag(1); Text("보통").tag(2); Text("강하게").tag(3)
-            } label: {
-                Label("넓히기 · \(["끄기", "약하게", "보통", "강하게"][min(3, max(0, widen))])", systemImage: "arrow.left.and.right")
+            Section {
+                Toggle(isOn: $spatial) { Label("공간 음향", systemImage: "airpods") }
+                Picker(selection: $eq) {
+                    ForEach(AudioFX.EQ.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
+                } label: {
+                    Label("이퀄라이저 · \(AudioFX.EQ(rawValue: eq)?.name ?? "끄기")", systemImage: eq != 0 ? "checkmark" : "slider.vertical.3")
+                }
+                .pickerStyle(.menu)
+                Toggle(isOn: $level) { Label("소리 크기 평준화", systemImage: "waveform.path") }
+                Picker(selection: $widen) {
+                    ForEach(0..<4, id: \.self) { Text(widenNames[$0]).tag($0) }
+                } label: {
+                    Label("넓히기 · \(widenNames[min(3, max(0, widen))])", systemImage: widen > 0 ? "checkmark" : "arrow.left.and.right")
+                }
+                .pickerStyle(.menu)
             }
-            .pickerStyle(.menu)
+            Section("실험 기능") {
+                Picker(selection: $oneEar) {
+                    ForEach(0..<3, id: \.self) { Text(earNames[$0]).tag($0) }
+                } label: {
+                    Label("한쪽 이어폰 · \(earNames[min(2, max(0, oneEar))])", systemImage: oneEar > 0 ? "checkmark" : "earbuds")
+                }
+                .pickerStyle(.menu)
+            }
         } label: {
-            Image(systemName: (spatial || eq != 0 || level || widen > 0) ? "dial.high.fill" : "dial.low")
+            Image(systemName: (spatial || eq != 0 || level || widen > 0 || oneEar > 0 || boost > 100) ? "dial.high.fill" : "dial.low")
                 .font(.title3)
         }
         .onChange(of: spatial) { AudioFX.reload() }
         .onChange(of: eq) { AudioFX.reload() }
         .onChange(of: level) { AudioFX.reload() }
         .onChange(of: widen) { AudioFX.reload() }
+        .onChange(of: oneEar) { AudioFX.reload() }
+        .onChange(of: boost) { AudioFX.reload() }
     }
 }
