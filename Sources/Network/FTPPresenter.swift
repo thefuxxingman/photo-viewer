@@ -12,10 +12,16 @@ final class FTPPresenter {
 
     var mode2: Mode { mode }
     func showFull() { withAnimation(.snappy(duration: 0.3)) { mode = .full; dragY = 0 }; MiniWindow.shared.update() }
-    func minimize() { withAnimation(.snappy(duration: 0.3)) { mode = .mini; dragY = 0 }; MiniWindow.shared.update() }
+    func minimize() {
+        // 가로로 보다가 내리면 앱 화면은 세로로 (유튜브처럼)
+        if Orientation.isLandscape { Orientation.set(landscape: false) }
+        withAnimation(.snappy(duration: 0.3)) { mode = .mini; dragY = 0 }
+        MiniWindow.shared.update()
+    }
 
     /// ㅡ: 미니 플레이어만 숨기고 소리는 계속 (영상도 소리만 계속 재생). 맨 위에 한 줄 표시
     func collapse() {
+        if mode == .full && Orientation.isLandscape { Orientation.set(landscape: false) }
         withAnimation(.snappy(duration: 0.28)) { mode = .hidden }
         MiniWindow.shared.update()
     }
@@ -179,7 +185,7 @@ struct FTPMiniPlayer: View {
             // 내용: 영상 창 또는 세 줄 자막. 탭 = 조작 줄 열고 닫기, 두 번 탭 = 전체 화면
             Group {
                 if engine.isVideo {
-                    VideoLayerView(player: engine.player, pipSource: false)
+                    VideoLayerView(player: engine.player)
                         .aspectRatio(16 / 9, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 } else {
@@ -753,6 +759,8 @@ struct LandscapeButton: View {
 struct ZoomPan: ViewModifier {
     var state: ZoomState? = nil
     var doubleTapResets = true
+    /// false면 보여 주기만 (제스처는 위에 덮인 터치 층에서 TwoFingerZoom으로 받는다)
+    var gestures = true
     @State private var own = ZoomState()
 
     func body(content: Content) -> some View {
@@ -763,21 +771,11 @@ struct ZoomPan: ViewModifier {
                 .offset(z.offset)
                 .frame(width: g.size.width, height: g.size.height)
                 .clipped()
-                .gesture(TwoFingerZoom(
-                    onPinch: { s in
-                        z.scale = max(1, min(6, z.base * s))
-                        z.offset = clamp(z.offset, z.scale, size: g.size)
-                    },
-                    onPan: { t in
-                        guard z.scale > 1 else { return }
-                        z.offset = clamp(CGSize(width: z.baseOffset.width + t.width, height: z.baseOffset.height + t.height), z.scale, size: g.size)
-                    },
-                    onEnd: {
-                        z.base = z.scale
-                        z.baseOffset = z.offset
-                        if z.scale <= 1.03 { z.reset() }
-                    }))
-                .simultaneousGesture(TapGesture(count: 2).onEnded { if doubleTapResets && z.isZoomed { z.reset() } })
+                .onAppear { z.size = g.size }
+                .onChange(of: g.size) { _, s in z.size = s }
+                .modifier(ZoomGestureIf(enabled: gestures, z: z))
+                .simultaneousGesture(TapGesture(count: 2).onEnded { if doubleTapResets && z.isZoomed { z.reset() } },
+                                     including: gestures ? .all : .none)
                 .overlay(alignment: .topTrailing) {
                     if z.isZoomed {
                         Text("\(Int((z.scale * 100).rounded()))%")
@@ -792,9 +790,17 @@ struct ZoomPan: ViewModifier {
         }
     }
 
-    private func clamp(_ o: CGSize, _ scale: CGFloat, size: CGSize) -> CGSize {
-        let mx = size.width * (scale - 1) / 2, my = size.height * (scale - 1) / 2
-        return CGSize(width: min(mx, max(-mx, o.width)), height: min(my, max(-my, o.height)))
+}
+
+private struct ZoomGestureIf: ViewModifier {
+    let enabled: Bool
+    let z: ZoomState
+    func body(content: Content) -> some View {
+        if enabled {
+            content.gesture(TwoFingerZoom(onPinch: { z.pinch($0) }, onPan: { z.pan($0) }, onEnd: { z.end() }))
+        } else {
+            content
+        }
     }
 }
 
@@ -918,6 +924,27 @@ final class ZoomState {
     var offset: CGSize = .zero
     var baseOffset: CGSize = .zero
     var isZoomed: Bool { scale > 1.01 }
+    /// 화면 크기 (이동 범위 계산용)
+    @ObservationIgnored var size: CGSize = .zero
+
+    func pinch(_ s: CGFloat) {
+        scale = max(1, min(6, base * s))
+        offset = clamp(offset)
+    }
+    func pan(_ t: CGSize) {
+        guard scale > 1 else { return }
+        offset = clamp(CGSize(width: baseOffset.width + t.width, height: baseOffset.height + t.height))
+    }
+    func end() {
+        base = scale
+        baseOffset = offset
+        if scale <= 1.03 { reset() }
+    }
+    private func clamp(_ o: CGSize) -> CGSize {
+        let mx = size.width * (scale - 1) / 2, my = size.height * (scale - 1) / 2
+        return CGSize(width: min(mx, max(-mx, o.width)), height: min(my, max(-my, o.height)))
+    }
+
     func reset() {
         withAnimation(.snappy) { scale = 1; base = 1; offset = .zero; baseOffset = .zero }
     }

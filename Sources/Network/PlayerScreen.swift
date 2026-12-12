@@ -40,15 +40,19 @@ struct VideoPlayerScreen: View {
     @State private var subEditWork: DispatchWorkItem?
     @State private var zoom = ZoomState()
     @State private var hideWork: DispatchWorkItem?
+    @State private var swipeStart: Double?
+    @State private var swipeValue: Double?
+    private var swipeOrigin: Double? { swipeStart ?? (swipeValue != nil ? lastSwipeOrigin : nil) }
+    @State private var lastSwipeOrigin: Double = 0
     @AppStorage("subFontSize") private var subFontSize = 22.0
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             VideoLayerView(player: engine.player).ignoresSafeArea()
-                .modifier(ZoomPan(state: zoom, doubleTapResets: false))
+                .modifier(ZoomPan(state: zoom, doubleTapResets: false, gestures: false))
 
-            // 제스처: 좌/우 더블탭 = ∓10초, 탭 = 컨트롤 토글
+            // 제스처 층: 좌/우 두 번 탭 = ∓10초, 탭 = 컨트롤, 두 손가락 = 확대·이동, 한 손가락 좌우로 밀기 = 그만큼 이동
             HStack(spacing: 0) {
                 Color.clear.contentShape(Rectangle())
                     .onTapGesture(count: 2) { if zoom.isZoomed { zoom.reset() } else { engine.seek(by: -10); flash() } }
@@ -58,6 +62,44 @@ struct VideoPlayerScreen: View {
                     .onTapGesture { toggleControls() }
             }
             .ignoresSafeArea()
+            .gesture(TwoFingerZoom(onPinch: { zoom.pinch($0) }, onPan: { zoom.pan($0) }, onEnd: { zoom.end() }))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 18)
+                    .onChanged { v in
+                        // 가로로 민 경우만 (세로는 내리기·자막 옮기기)
+                        if swipeStart == nil {
+                            guard abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
+                            swipeStart = PlaybackClock.shared.time
+                            lastSwipeOrigin = PlaybackClock.shared.time
+                        }
+                        guard let s = swipeStart else { return }
+                        let d = engine.duration
+                        // 화면 폭만큼 밀면 90초 (짧은 영상은 전체 길이의 절반까지)
+                        let span = d > 0 ? min(90, d / 2) : 90
+                        let w = max(1, windowSize().width)
+                        let t = min(max(0, s + Double(v.translation.width / w) * span), max(0, d - 0.5))
+                        swipeValue = t
+                        PlaybackClock.shared.scrub = t
+                    }
+                    .onEnded { _ in
+                        guard swipeStart != nil, let t = swipeValue else { swipeStart = nil; return }
+                        swipeStart = nil
+                        engine.seek(to: t) { PlaybackClock.shared.scrub = nil; swipeValue = nil }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if swipeStart == nil { PlaybackClock.shared.scrub = nil; swipeValue = nil } }
+                    }
+            )
+
+            if let t = swipeValue, let s0 = swipeOrigin {
+                // 밀어서 이동 중: 목표 시각과 차이
+                VStack(spacing: 4) {
+                    Text(formatTime(t)).font(.system(size: 34, weight: .bold).monospacedDigit())
+                    Text(signedTime(t - s0)).font(.headline.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 22).padding(.vertical, 14)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+                .allowsHitTesting(false)
+            }
 
             VStack {
                 Spacer()
@@ -131,12 +173,8 @@ struct VideoPlayerScreen: View {
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 10)
-                    Button { pip.toggle() } label: {
-                        Image(systemName: pip.isActive ? "pip.exit" : "pip.enter").font(.title3)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .disabled(!pip.isPossible)
-                    .opacity(pip.isPossible ? 1 : 0.4)
+                    FolderJumpButton().font(.title3).frame(width: 40, height: 44).contentShape(Rectangle())
+                    LandscapeButton().font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .padding(.horizontal).padding(.top, 4)
 
@@ -150,11 +188,14 @@ struct VideoPlayerScreen: View {
                     HStack(spacing: 18) {
                         SpeedMenu()
                         Spacer(minLength: 0)
-                        FolderJumpButton().font(.title3)
                         OneEarMenu()
                         AudioFXMenu()
                         SubtitleMenu(showFontSize: true)
-                        LandscapeButton().font(.title3)
+                        Button { pip.toggle() } label: {
+                            Image(systemName: pip.isActive ? "pip.exit" : "pip.enter").font(.title3)
+                        }
+                        .disabled(!pip.isPossible)
+                        .opacity(pip.isPossible ? 1 : 0.4)
                         Spacer(minLength: 0)
                         if engine.playlist.count > 1 {
                             Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)
@@ -341,19 +382,27 @@ struct TransportButtons: View {
     @EnvironmentObject var engine: PlayerEngine
     let large: Bool
 
+    private func hit(_ i: Image) -> some View {
+        i.frame(width: 56, height: 56).contentShape(Rectangle())
+    }
+
     var body: some View {
-        HStack(spacing: large ? 44 : 30) {
-            Button { engine.previous() } label: { Image(systemName: "backward.end.fill") }
-            Button { engine.seek(by: -10) } label: { Image(systemName: "gobackward.10") }
+        // 아이콘 그림만이 아니라 넉넉한 칸 전체가 눌리게
+        HStack(spacing: large ? 20 : 8) {
+            Button { engine.previous() } label: { hit(Image(systemName: "backward.end.fill")) }
+            Button { engine.seek(by: -10) } label: { hit(Image(systemName: "gobackward.10")) }
             Button { engine.togglePlay() } label: {
                 Image(systemName: engine.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: large ? 64 : 60))
+                    .frame(width: 76, height: 76)
+                    .contentShape(Circle())
             }
-            Button { engine.seek(by: 10) } label: { Image(systemName: "goforward.10") }
-            Button { engine.next() } label: { Image(systemName: "forward.end.fill") }
+            Button { engine.seek(by: 10) } label: { hit(Image(systemName: "goforward.10")) }
+            Button { engine.next() } label: { hit(Image(systemName: "forward.end.fill")) }
                 .disabled(engine.index + 1 >= engine.playlist.count)
         }
         .font(.title2)
+        .buttonStyle(.plain)
     }
 }
 
