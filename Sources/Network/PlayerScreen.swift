@@ -273,12 +273,16 @@ struct AudioPlayerScreen: View {
                 Spacer()
                 if engine.playlist.count > 1 {
                     Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).fixedSize()
                 }
+                PlaylistButton()
                 Spacer()
-                FolderJumpButton().font(.title3).padding(.trailing, 8)
-                OneEarMenu().padding(.trailing, 8)
-                AudioFXMenu().padding(.trailing, 8)
-                SubtitleMenu(showFontSize: false)
+                HStack(spacing: 2) {
+                    FolderJumpButton().font(.title3)
+                    OneEarMenu()
+                    AudioFXMenu()
+                    SubtitleMenu(showFontSize: false)
+                }
             }
             .padding(.horizontal)
             .padding(.top, 8)
@@ -335,7 +339,6 @@ struct AudioPlayerScreen: View {
             HStack(spacing: 10) {
                 SpeedMenu()
                 ABRepeatButton()
-                PlaylistButton()
                 Spacer()
                 if engine.subtitle != nil {
                     Text(pip.isActive ? "PiP 자막 표시 중" : "홈으로 나가면 PiP로 자막 표시")
@@ -681,16 +684,20 @@ struct SeekBar: View {
 struct ABRepeatButton: View {
     @EnvironmentObject var engine: PlayerEngine
     var body: some View {
+        let on = engine.loopA != nil
         Button { engine.abTap() } label: {
-            HStack(spacing: 1) {
-                Text("A").foregroundStyle(engine.loopA != nil ? Color.orange : Color.primary)
-                Text("-")
-                Text("B").foregroundStyle(engine.loopB != nil ? Color.orange : Color.primary)
+            HStack(spacing: 2) {
+                Image(systemName: "repeat").font(.system(size: 11, weight: .bold))
+                Text("A").foregroundStyle(engine.loopA != nil ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary))
+                Text("–").foregroundStyle(.secondary)
+                Text("B").foregroundStyle(engine.loopB != nil ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary))
             }
-            .font(.system(size: 14, weight: .heavy, design: .rounded))
-            .opacity(engine.loopA == nil ? 0.8 : 1)
-            .frame(minWidth: 44, minHeight: 40)
-            .contentShape(Rectangle())
+            .font(.caption.weight(.heavy))
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .frame(minHeight: 36)
+            .background(on ? AnyShapeStyle(Color.orange.opacity(0.25)) : AnyShapeStyle(Color.secondary.opacity(0.25)), in: Capsule())
+            .overlay(Capsule().stroke(Color.orange.opacity(engine.loopB != nil ? 0.9 : 0), lineWidth: 1.5))
+            .contentShape(Capsule())
         }
         .buttonStyle(PressStyle())
     }
