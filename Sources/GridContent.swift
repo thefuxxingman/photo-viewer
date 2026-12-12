@@ -89,6 +89,8 @@ struct GridContent: View {
     @State private var chipDragX: CGFloat = 0
     @State private var chipMoved = false
     @State private var selPoint: CGPoint = .zero
+    @State private var selBandEntry: CGFloat?
+    @State private var selArmed = false
     @State private var fromSnapshot = false
     @State private var selScroll: Task<Void, Never>?
     @AppStorage(Similarity.visionKey) private var simVision = Similarity.defaultVision
@@ -174,7 +176,10 @@ struct GridContent: View {
             }
             .gesture(SelectPan(enabled: sel.selecting,
                                onBegan: dragBegan, onChanged: dragChanged,
-                               onEnded: { drag = nil; selScroll?.cancel(); selScroll = nil }))
+                               onEnded: {
+                                   drag = nil; selScroll?.cancel(); selScroll = nil
+                                   selArmed = false; selBandEntry = nil
+                               }))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { contentFrame = $0 }
             // 끄는 동안 손가락 위치를 계속 받는다 (이동으로 표시)
             .onDrop(of: [.text], delegate: GridDrop(onUpdate: gridDragMoved, onExit: gridDragExited,
@@ -1178,7 +1183,7 @@ struct GridContent: View {
     private func runSelectScroll() {
         guard selScroll == nil else { return }
         selScroll = Task {
-            while !Task.isCancelled, drag?.active == true {
+            while !Task.isCancelled, drag?.active == true, selArmed {
                 let v = selEdgeSpeed(selPoint)
                 if v == 0 { break }
                 let minY = -metrics.insetTop
@@ -1378,9 +1383,22 @@ struct GridContent: View {
                           adding: !sel.ids.contains(assets.ids[s]), base: sel.ids)
     }
 
+    /// 위·아래 끝에 손가락이 '있기만' 해서는 스크롤하지 않는다.
+    /// 끝 쪽으로 14pt 이상 밀고 들어가야 스크롤을 시작하고, 그 뒤로는 끝에 머무는 동안 계속.
     private func dragChanged(_ p: CGPoint) {
         selPoint = p
-        if selEdgeSpeed(p) != 0 { runSelectScroll() }
+        let v = selEdgeSpeed(p)
+        if v == 0 {
+            selBandEntry = nil
+            selArmed = false
+        } else {
+            if selBandEntry == nil { selBandEntry = p.y }
+            if !selArmed, let entry = selBandEntry {
+                let pushed = v < 0 ? entry - p.y : p.y - entry
+                if pushed >= 14 { selArmed = true }
+            }
+            if selArmed { runSelectScroll() }
+        }
         applySelection(at: p)
     }
 
