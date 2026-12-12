@@ -18,6 +18,9 @@ final class FTPConnection {
     private var input: InputStream?
     private var output: OutputStream?
     private var readBuf: [UInt8] = []
+    private var ctrlTLS: FTPTLS?
+    /// 컨트롤·데이터 연결이 같은 TLS 세션을 쓰도록 하는 표식 (연결마다 하나)
+    private let tlsSessionID = Data(UUID().uuidString.utf8)
     private var features: Set<String> = []
 
     private(set) var isBroken = false
@@ -57,7 +60,9 @@ final class FTPConnection {
         if config.useFTPS {
             let r = try send("AUTH TLS")
             guard r.code == 234 else { throw FTPError("서버가 FTPS(AUTH TLS)를 지원하지 않습니다: \(r.text)") }
-            enableTLS(i, o)
+            let t = try FTPTLS(input: i, output: o, host: config.host, sessionID: tlsSessionID)
+            try t.handshake()
+            ctrlTLS = t
         }
 
         let user = config.user.isEmpty ? "anonymous" : config.user
@@ -93,8 +98,10 @@ final class FTPConnection {
         if let o = output, !isBroken {
             // QUIT은 응답 안 기다림
             let d = Array("QUIT\r\n".utf8)
-            _ = o.write(d, maxLength: d.count)
+            if let t = ctrlTLS { _ = d.withUnsafeBytes { try? t.write($0.baseAddress!, d.count) } }
+            else { _ = o.write(d, maxLength: d.count) }
         }
+        ctrlTLS?.close(); ctrlTLS = nil
         input?.close(); output?.close()
         input = nil; output = nil
         lock.lock(); fds.removeAll(); lock.unlock()
@@ -153,10 +160,12 @@ final class FTPConnection {
     private func transfer(_ verb: String, arg: Data?, offset: Int64,
                           handler: (UnsafeBufferPointer<UInt8>) -> Bool) throws -> Bool {
         let (di, dout) = try openDataStreams()
+        var dataTLS: FTPTLS?
         var dataOpen = true
         func closeData() {
             guard dataOpen else { return }
             dataOpen = false
+            dataTLS?.close()
             unregisterFD(of: di)
             di.close(); dout.close()
         }
@@ -166,14 +175,55 @@ final class FTPConnection {
             let r = try send("REST", Data(String(offset).utf8))
             guard r.code == 350 else { throw FTPError("이어받기(REST) 미지원: \(r.text)") }
         }
-        let r = try send(verb, arg)
-        guard r.code == 150 || r.code == 125 else { throw FTPError("전송 시작 실패: \(r.text)") }
+        // 명령을 보내고, FTPS면 데이터 연결 TLS를 동시에 맺는다 (컨트롤 연결과 같은 세션을 이어 씀).
+        // 서버에 따라 TLS를 먼저 맺어야 150 응답을 주기도 해서 둘을 나란히 진행한다
+        var cmd = Data(verb.utf8)
+        if let arg { cmd.append(0x20); cmd.append(arg) }
+        cmd.append(contentsOf: [0x0D, 0x0A])
+        try writeAll(cmd)
+        let box = TLSResultBox()
+        let sem = DispatchSemaphore(value: 0)
+        if config.useFTPS {
+            let host = config.host, sid = tlsSessionID
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let t = try FTPTLS(input: di, output: dout, host: host, sessionID: sid)
+                    try t.handshake()
+                    box.tls = t
+                } catch { box.error = error }
+                sem.signal()
+            }
+        }
+        let r: Response
+        do { r = try readResponse() } catch {
+            closeData()
+            if config.useFTPS { _ = sem.wait(timeout: .now() + 5) }
+            throw error
+        }
+        if r.code == 421 { isBroken = true }
+        guard r.code == 150 || r.code == 125 else {
+            closeData()
+            if config.useFTPS { _ = sem.wait(timeout: .now() + 5) }
+            throw FTPError("전송 시작 실패: \(r.text)")
+        }
+        if config.useFTPS {
+            if sem.wait(timeout: .now() + 15) == .timedOut {
+                closeData(); _ = sem.wait(timeout: .now() + 5)
+                throw FTPError("데이터 연결 TLS 시간 초과")
+            }
+            guard let t = box.tls else {
+                closeData()
+                _ = try? readResponse()
+                throw FTPError("데이터 연결 TLS 실패: \(box.error?.localizedDescription ?? "")")
+            }
+            dataTLS = t
+        }
 
         var buf = [UInt8](repeating: 0, count: 128 * 1024)
         while true {
             // TLS 데이터 채널은 close_notify 없이 끊기는 서버가 많아서 읽기 오류 = 데이터 끝으로 보고,
             // 성공 여부는 컨트롤 채널의 226 응답으로 판단
-            let n = (try? ioRead(di, &buf, fatal: false)) ?? 0
+            let n = (try? ioRead(di, tls: dataTLS, &buf, fatal: false)) ?? 0
             if n == 0 { break }
             let keepGoing = buf.withUnsafeBufferPointer { handler(UnsafeBufferPointer(rebasing: $0[0..<n])) }
             if !keepGoing {
@@ -225,9 +275,7 @@ final class FTPConnection {
             guard r.code == 227, let p = Self.parsePASV(r.text) else { throw FTPError("패시브 모드 실패: \(r.text)") }
             port = p   // PASV가 내부 IP(192.168.x)를 주는 공유기 대비, 항상 컨트롤 호스트로 접속
         }
-        let (i, o) = try openStreams(port: port!)
-        if config.useFTPS { enableTLS(i, o) }
-        return (i, o)
+        return try openStreams(port: port!)
     }
 
     static func parseEPSV(_ s: String) -> Int? {
@@ -317,9 +365,17 @@ final class FTPConnection {
     private func beginIO() { lock.lock(); ioActive = true; lastActivity = Date(); lock.unlock() }
     private func endIO() { lock.lock(); ioActive = false; lock.unlock() }
 
-    private func ioRead(_ s: InputStream, _ buf: inout [UInt8], fatal: Bool = true) throws -> Int {
+    private func ioRead(_ s: InputStream, tls: FTPTLS? = nil, _ buf: inout [UInt8], fatal: Bool = true) throws -> Int {
         beginIO(); defer { endIO() }
         let cap = buf.count
+        if let tls {
+            do {
+                return try buf.withUnsafeMutableBytes { try tls.read($0.baseAddress!, cap) }
+            } catch {
+                if fatal { isBroken = true }
+                throw error
+            }
+        }
         let n = buf.withUnsafeMutableBufferPointer { s.read($0.baseAddress!, maxLength: cap) }
         if n < 0 {
             if fatal { isBroken = true }
@@ -334,7 +390,12 @@ final class FTPConnection {
         let bytes = [UInt8](data)
         var off = 0
         while off < bytes.count {
-            let n = bytes.withUnsafeBufferPointer { o.write($0.baseAddress! + off, maxLength: bytes.count - off) }
+            let n: Int
+            if let t = ctrlTLS {
+                n = (try? bytes.withUnsafeBytes { try t.write($0.baseAddress! + off, bytes.count - off) }) ?? -1
+            } else {
+                n = bytes.withUnsafeBufferPointer { o.write($0.baseAddress! + off, maxLength: bytes.count - off) }
+            }
             if n <= 0 {
                 isBroken = true
                 throw FTPError(o.streamError?.localizedDescription ?? "쓰기 실패")
@@ -353,7 +414,7 @@ final class FTPConnection {
                 return Data(line)
             }
             var tmp = [UInt8](repeating: 0, count: 4096)
-            let n = try ioRead(i, &tmp)
+            let n = try ioRead(i, tls: ctrlTLS, &tmp)
             if n == 0 { isBroken = true; throw FTPError("서버가 연결을 닫았습니다") }
             readBuf.append(contentsOf: tmp[0..<n])
         }
@@ -385,4 +446,10 @@ final class FTPConnection {
         lastUsed = Date()
         return r
     }
+}
+
+
+private final class TLSResultBox: @unchecked Sendable {
+    var tls: FTPTLS?
+    var error: Error?
 }
