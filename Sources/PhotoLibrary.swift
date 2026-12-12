@@ -216,6 +216,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         UserDefaults.standard.removeObject(forKey: "appTrash")   // 이전 앱 전용 휴지통 기록 정리 (항목은 다시 보임)
         Inbox.shared.load()
         refreshAlbums()
+        Task.detached(priority: .background) { GridSnapshot.cleanup() }
         syncing = true          // 분석 기록을 읽기 전에 들어온 변경 알림은 읽은 뒤 처리
         version += 1            // 목록은 사진 앱에서 바로 읽으므로 기록을 기다리지 않고 먼저 그린다
         PHPhotoLibrary.shared().register(self)
@@ -767,26 +768,26 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         switch sort {
+        // 정렬 기준값은 항목마다 한 번만 읽는다 (비교할 때마다 읽으면 5만 장에서 수십만 번이 된다)
         case .sizeDesc, .sizeAsc:
             // 크기를 아직 모르는 항목은 뒤로
             let desc = sort == .sizeDesc
-            out = out.enumerated().sorted { x, y in
-                let a = sizes[x.element.localIdentifier] ?? -1, b = sizes[y.element.localIdentifier] ?? -1
+            let keys = out.map { sizes[$0.localIdentifier] ?? -1 }
+            let order = out.indices.sorted { x, y in
+                let a = keys[x], b = keys[y]
                 if (a < 0) != (b < 0) { return b < 0 }
                 if a != b { return desc ? a > b : a < b }
-                return x.offset < y.offset
-            }.map(\.element)
+                return x < y
+            }
+            out = order.map { out[$0] }
         case .added:
-            out = out.enumerated().sorted { x, y in
-                let a = x.element.addedDate ?? x.element.creationDate ?? .distantPast
-                let b = y.element.addedDate ?? y.element.creationDate ?? .distantPast
-                return a != b ? a > b : x.offset < y.offset
-            }.map(\.element)
+            let keys = out.map { ($0.addedDate ?? $0.creationDate ?? .distantPast).timeIntervalSinceReferenceDate }
+            let order = out.indices.sorted { keys[$0] != keys[$1] ? keys[$0] > keys[$1] : $0 < $1 }
+            out = order.map { out[$0] }
         case .rating:
-            out = out.enumerated().sorted { x, y in
-                let a = level(x.element), b = level(y.element)
-                return a != b ? a > b : x.offset < y.offset
-            }.map(\.element)
+            let keys = out.map(level)
+            let order = out.indices.sorted { keys[$0] != keys[$1] ? keys[$0] > keys[$1] : $0 < $1 }
+            out = order.map { out[$0] }
         default: break
         }
 
@@ -1419,6 +1420,18 @@ struct GridSnapshot: Codable {
     var clusterFirst: [Int: String]
 
     static let limit = 600
+
+    /// 30일 넘게 안 쓴 화면 저장 파일 정리 (지운 앨범 등). 탭·앨범마다 파일 하나라 계속 늘지 않는다
+    static func cleanup() {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let cutoff = Date().addingTimeInterval(-30 * 86400)
+        for f in files where f.lastPathComponent.hasPrefix("snap-") {
+            let d = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if d < cutoff { try? fm.removeItem(at: f) }
+        }
+    }
 
     private static func url(_ key: String) -> URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]

@@ -5,7 +5,7 @@ import AVFoundation
 @MainActor @Observable
 final class PlaybackHub {
     var active: VideoModel?
-    var muted = true
+    var muted = false   // 소리 켜고 시작 (다른 앱 소리와 섞기는 설정에서)
     var animStats: AnimStats?
     var speed: Double = 1
 }

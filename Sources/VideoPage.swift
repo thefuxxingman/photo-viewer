@@ -13,7 +13,7 @@ final class VideoModel {
     var time: Double = 0
     var duration: Double = 0
     var isPlaying = false
-    var isMuted = true
+    var isMuted = false
     var ready = false
 
     func load(_ asset: PHAsset) async {

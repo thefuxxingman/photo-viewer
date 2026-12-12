@@ -26,7 +26,7 @@ struct ContinuousPlayerView: View {
     @State private var itemDur: Double = 0
     @State private var scrubbing = false
     @State private var showControls = true
-    @State private var muted = true
+    @State private var muted = false
     @State private var paused = false
     @State private var dragY: CGFloat = 0
     @State private var handle = RunHandle()
