@@ -1346,9 +1346,10 @@ struct GridContent: View {
                     let base = ViewPrefs(filter: GridFilter(), sort: wasCustom ? defaultSort : prefs.sort)
                     let src = source, animated = library.animatedIDs, sizes = library.sizes
                     let inboxIDs: Set<String>? = isInbox ? inbox.ids : nil
+                    let index = library.metaIndex
                     order = await Task.detached(priority: .userInitiated) {
                         PhotoLibrary.query(source: src, prefs: base, searchIDs: nil, albumedIDs: nil,
-                                           animatedIDs: animated, sizes: sizes, inboxIDs: inboxIDs).ids
+                                           animatedIDs: animated, sizes: sizes, inboxIDs: inboxIDs, index: index).ids
                     }.value
                 }
                 library.setCustomOrder(key, PhotoLibrary.moved(order, moving: block, to: target))
@@ -1446,6 +1447,7 @@ struct GridContent: View {
         let vectors = simOn ? library.vectors : [:]
         let vision = Float(simVision)
         let diamonds = Diamonds.shared.ids
+        let index = library.metaIndex
         // 처음 열 때: 지난번 마지막 화면(앞쪽 600개)을 바로 보여주고, 전체는 이어서
         if !loaded && assets.count == 0, let key = prefsKey, searchIDs == nil {
             let snap = await Task.detached(priority: .userInitiated) { GridSnapshot.load(key: key, prefs: p) }.value
@@ -1453,7 +1455,7 @@ struct GridContent: View {
             if let snap, assets.count == 0 { assets = snap; fromSnapshot = true }
         }
         // 저장된 화면이 없으면: 화면을 채울 만큼 먼저 보여주고, 전체는 이어서 (최신순·오래된순일 때만 순서가 같음)
-        if !loaded && assets.count == 0 && (p.sort == .newest || p.sort == .oldest) && !isInbox && searchIDs == nil {
+        if index == nil && !loaded && assets.count == 0 && (p.sort == .newest || p.sort == .oldest) && !isInbox && searchIDs == nil {
             let preview = await Task.detached(priority: .userInitiated) {
                 PhotoLibrary.query(source: src, prefs: p, searchIDs: nil, albumedIDs: albumed,
                                    animatedIDs: animated, sizes: [:], limit: 240)
@@ -1464,7 +1466,7 @@ struct GridContent: View {
         let result = await Task.detached(priority: .userInitiated) {
             PhotoLibrary.query(source: src, prefs: p, searchIDs: searchIDs, albumedIDs: albumed,
                                animatedIDs: animated, sizes: sizes, customOrder: order, inboxIDs: inboxIDs,
-                               sim: sim, simF: simF, vectors: vectors, vision: vision, diamonds: diamonds)
+                               sim: sim, simF: simF, vectors: vectors, vision: vision, diamonds: diamonds, index: index)
         }.value
         if Task.isCancelled { return }
         if loaded && assets.sections.isEmpty != result.sections.isEmpty {

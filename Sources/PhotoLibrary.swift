@@ -104,13 +104,36 @@ struct GridSection: Identifiable, Hashable, Sendable, Codable {
 }
 
 /// 목록 스냅샷. 그리드는 위치(번호)가 아니라 항목 ID로 그려서, 목록이 바뀌어도 누른 썸네일과 열리는 항목이 어긋나지 않는다.
+/// 번호 목록만 들고, 화면에 필요한 항목만 사진 앱에서 꺼내 온다 (근처 것을 한 번에)
+final class AssetResolver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cache: [String: PHAsset]
+    init(_ known: [String: PHAsset] = [:]) { cache = known }
+    func asset(_ i: Int, ids: [String]) -> PHAsset {
+        let id = ids[i]
+        lock.lock(); defer { lock.unlock() }
+        if let a = cache[id] { return a }
+        let lo = max(0, i - 60), hi = min(ids.count, i + 140)
+        let want = ids[lo..<hi].filter { cache[$0] == nil }
+        PHAsset.fetchAssets(withLocalIdentifiers: Array(want), options: nil).enumerateObjects { a, _, _ in
+            self.cache[a.localIdentifier] = a
+        }
+        if let a = cache[id] { return a }
+        // 방금 지워진 항목 (다음 갱신 때 목록에서 빠진다)
+        let empty = PHAsset()
+        cache[id] = empty
+        return empty
+    }
+}
+
 struct AssetList: @unchecked Sendable {
     private let fetch: PHFetchResult<PHAsset>?
     private let array: [PHAsset]
+    private let resolver: AssetResolver?
     let ids: [String]
     let indexOf: [String: Int]
     init(_ f: PHFetchResult<PHAsset>) {
-        fetch = f; array = []
+        fetch = f; array = []; resolver = nil
         var ids: [String] = []
         ids.reserveCapacity(f.count)
         f.enumerateObjects { a, _, _ in ids.append(a.localIdentifier) }
@@ -118,9 +141,16 @@ struct AssetList: @unchecked Sendable {
         indexOf = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
     }
     init(_ a: [PHAsset]) {
-        fetch = nil; array = a
+        fetch = nil; array = a; resolver = nil
         ids = a.map(\.localIdentifier)
         indexOf = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+    }
+    /// 번호 목록으로 (항목은 필요할 때 꺼냄)
+    init(ids: [String], known: [String: PHAsset] = [:]) {
+        fetch = nil; array = []
+        resolver = AssetResolver(known)
+        self.ids = ids
+        indexOf = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
     }
     static let empty = AssetList([PHAsset]())
     var sections: [GridSection] = []
@@ -128,8 +158,11 @@ struct AssetList: @unchecked Sendable {
     var cluster: [String: Int] = [:]
     var clusterSize: [Int: Int] = [:]
     var clusterFirst: [Int: String] = [:]
-    var count: Int { fetch?.count ?? array.count }
-    subscript(i: Int) -> PHAsset { fetch?.object(at: i) ?? array[i] }
+    var count: Int { resolver != nil ? ids.count : (fetch?.count ?? array.count) }
+    subscript(i: Int) -> PHAsset {
+        if let resolver { return resolver.asset(i, ids: ids) }
+        return fetch?.object(at: i) ?? array[i]
+    }
 }
 
 private final class Box: @unchecked Sendable { var id: String? }
@@ -217,6 +250,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         Inbox.shared.load()
         refreshAlbums()
         Task.detached(priority: .background) { GridSnapshot.cleanup() }
+        Task { await startIndex() }
         syncing = true          // 분석 기록을 읽기 전에 들어온 변경 알림은 읽은 뒤 처리
         version += 1            // 목록은 사진 앱에서 바로 읽으므로 기록을 기다리지 않고 먼저 그린다
         PHPhotoLibrary.shared().register(self)
@@ -241,11 +275,99 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         Task { @MainActor in
-            // 화면은 바로 다시 그린다 (목록은 사진 앱에서 바로 읽으므로 새 항목이 즉시 보임).
+            // 목록은 색인을 바로 갱신해서 다시 그린다 (색인이 아직 없으면 사진 앱에서 바로 읽음).
             // 메모·형식·정리함 같은 부가 정보는 그 뒤에 따로 맞춘다
-            self.quickBump()
+            if self.metaIndex != nil { self.catchUpIndex() } else { self.quickBump() }
             self.requestSync()
         }
+    }
+
+    // MARK: 보관함 색인
+
+    @Published private(set) var indexProgress: Double?
+    private(set) var metaIndex: MetaIndex?
+    private var indexBusy = false
+    private var indexDirty = false
+    private var indexSavePending = false
+
+    /// 저장된 색인을 읽고 그 뒤 바뀐 것만 반영. 없으면 처음 한 번 만든다
+    private func startIndex() async {
+        if let idx = await Task.detached(priority: .userInitiated, operation: { MetaIndex.load() }).value {
+            metaIndex = idx
+            Task.detached(priority: .utility) { Self.primeLabels(idx) }
+            version += 1
+            catchUpIndex()
+        } else {
+            await rebuildIndex()
+        }
+    }
+
+    private func rebuildIndex() async {
+        indexBusy = true
+        indexProgress = 0
+        let idx = await Task.detached(priority: .userInitiated) {
+            MetaIndex.build { done, total in
+                Task { @MainActor in PhotoLibrary.shared?.indexProgress = Double(done) / Double(max(total, 1)) }
+            }
+        }.value
+        var built = idx
+        built.reindex()
+        metaIndex = built
+        indexProgress = nil
+        indexBusy = false
+        version += 1
+        saveIndexSoon()
+        catchUpIndex()   // 만드는 동안 바뀐 것
+    }
+
+    /// 사진 앱 변경을 색인에 반영 (번호만 가볍게 확인)
+    private func catchUpIndex() {
+        guard metaIndex != nil else { return }
+        if indexBusy { indexDirty = true; return }
+        indexBusy = true
+        Task {
+            repeat {
+                indexDirty = false
+                guard let cur = metaIndex else { break }
+                let token = cur.token
+                let c = await Task.detached(priority: .userInitiated) { MetaIndex.changes(since: token) }.value
+                guard let c, !c.tooMany else {
+                    indexBusy = false
+                    await rebuildIndex()
+                    return
+                }
+                if c.changed.isEmpty && c.deleted.isEmpty {
+                    if let t = c.token, t != metaIndex?.token { metaIndex?.token = t; saveIndexSoon() }
+                    continue
+                }
+                let next = await Task.detached(priority: .userInitiated) { () -> MetaIndex in
+                    var n = cur
+                    n.apply(c)
+                    return n
+                }.value
+                metaIndex = next
+                version += 1
+                saveIndexSoon()
+            } while indexDirty
+            indexBusy = false
+        }
+    }
+
+    private func saveIndexSoon() {
+        guard !indexSavePending else { return }
+        indexSavePending = true
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            indexSavePending = false
+            guard let idx = metaIndex else { return }
+            await Task.detached(priority: .utility) { idx.save() }.value
+        }
+    }
+
+    nonisolated static func primeLabels(_ idx: MetaIndex) {
+        labelLock.lock()
+        for p in 0..<idx.count where labelCache[idx.ids[p]] == nil { labelCache[idx.ids[p]] = idx.label(at: p) }
+        labelLock.unlock()
     }
 
     private var quickPending = false
@@ -696,7 +818,25 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                                   sizes: [String: Int64], customOrder: [String]? = nil,
                                   inboxIDs: Set<String>? = nil, sim: [String: SimPrint] = [:], simF: [String: SimPrint] = [:],
                                   vectors: [String: [Float]] = [:], vision: Float = 0.55,
-                                  limit: Int? = nil, diamonds: Set<String> = []) -> AssetList {
+                                  limit: Int? = nil, diamonds: Set<String> = [], index: MetaIndex? = nil) -> AssetList {
+        // 색인이 있으면 사진 앱에 묻지 않고 색인으로 바로 계산 (앨범은 앨범 자체 순서 때문에 사진 앱에서)
+        if let index, limit == nil {
+            if case .album = source {} else {
+                let r = index.query(source: source, prefs: prefs, searchIDs: searchIDs, albumedIDs: albumedIDs,
+                                    animatedIDs: animatedIDs, sizes: sizes, customOrder: customOrder,
+                                    inboxIDs: inboxIDs, diamonds: diamonds)
+                if prefs.grouping {
+                    return similarCore(r.ids, aspect: { index.aspect(of: $0) }, known: [:], sim: sim, simF: simF,
+                                       vectors: vectors, loose: prefs.loose == true, vision: vision,
+                                       groupsOnly: prefs.groupsOnly == true, flow: prefs.flow == true)
+                }
+                var list = AssetList(ids: r.ids)
+                if prefs.sort.hasDateSections && !r.dates.isEmpty {
+                    list.sections = dateSections(dates: r.dates.map { Date(timeIntervalSinceReferenceDate: $0) })
+                }
+                return list
+            }
+        }
         let f = prefs.filter
         let base = source.base
         let sort = prefs.sort
@@ -816,6 +956,10 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     /// 날짜별 구분: 오늘 / 어제 / 12월 2일 화요일 / 2025년 11월 30일
     nonisolated static func dateSections(_ assets: [PHAsset], byAdded: Bool = false) -> [GridSection] {
+        dateSections(dates: assets.map { (byAdded ? $0.addedDate ?? $0.creationDate : $0.creationDate) ?? .distantPast })
+    }
+
+    nonisolated static func dateSections(dates: [Date]) -> [GridSection] {
         let cal = Calendar.current
         let now = Date()
         let thisYear = cal.component(.year, from: now)
@@ -835,8 +979,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             out.append(GridSection(id: "\(k.year ?? 0)-\(k.month ?? 0)-\(k.day ?? 0)-\(start)", title: title,
                                    start: start, count: end - start))
         }
-        for (i, a) in assets.enumerated() {
-            let d = (byAdded ? a.addedDate ?? a.creationDate : a.creationDate) ?? .distantPast
+        for (i, d) in dates.enumerated() {
             let k = cal.dateComponents([.year, .month, .day], from: d)
             if k != currentKey {
                 close(i)
@@ -845,7 +988,7 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 currentDate = d
             }
         }
-        close(assets.count)
+        close(dates.count)
         return out
     }
 
@@ -855,54 +998,64 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     nonisolated static func similarList(_ assets: [PHAsset], sim: [String: SimPrint], simF: [String: SimPrint],
                                         vectors: [String: [Float]],
                                         loose: Bool, vision: Float, groupsOnly: Bool, flow: Bool = false) -> AssetList {
+        var known: [String: PHAsset] = [:]
+        var aspects: [String: Double] = [:]
+        for a in assets {
+            known[a.localIdentifier] = a
+            aspects[a.localIdentifier] = Double(max(a.pixelWidth, 1)) / Double(max(a.pixelHeight, 1))
+        }
+        return similarCore(assets.map(\.localIdentifier), aspect: { aspects[$0] ?? 1 }, known: known, sim: sim, simF: simF,
+                           vectors: vectors, loose: loose, vision: vision, groupsOnly: groupsOnly, flow: flow)
+    }
+
+    /// 비슷한 것끼리 묶어 보기: 정렬 순서대로 지나가다가 묶음의 첫 항목을 만나면 묶음 전체를 그 자리에.
+    /// 짝 없는 항목들은 다음 묶음이 나올 때까지 한 덩어리로
+    nonisolated static func similarCore(_ ids: [String], aspect: (String) -> Double, known: [String: PHAsset],
+                                        sim: [String: SimPrint], simF: [String: SimPrint], vectors: [String: [Float]],
+                                        loose: Bool, vision: Float, groupsOnly: Bool, flow: Bool) -> AssetList {
         var items: [Similarity.Item] = []
-        for (i, a) in assets.enumerated() {
-            let id = a.localIdentifier
+        for (i, id) in ids.enumerated() {
             guard let p = sim[id] else { continue }
-            let aspect = Double(max(a.pixelWidth, 1)) / Double(max(a.pixelHeight, 1))
-            var views = [Similarity.View(aspect: aspect, print: p, vector: vectors[id])]
-            if let f = simF[id] { views.append(Similarity.View(aspect: aspect, print: f, vector: vectors[id + "#f"])) }
+            let asp = aspect(id)
+            var views = [Similarity.View(aspect: asp, print: p, vector: vectors[id])]
+            if let f = simF[id] { views.append(Similarity.View(aspect: asp, print: f, vector: vectors[id + "#f"])) }
             items.append(Similarity.Item(index: i, views: views))
         }
         let multi = Similarity.groups(items, loose: loose, vision: vision).map { $0.sorted() }
         var groupOf: [Int: Int] = [:]
         for (g, m) in multi.enumerated() { for i in m { groupOf[i] = g } }
-        // 정렬 순서대로 지나가다가 묶음의 첫 항목을 만나면 묶음 전체를 그 자리에.
-        // 짝 없는 항목들은 다음 묶음이 나올 때까지 한 덩어리로
-        var ordered: [PHAsset] = []
+        var ordered: [String] = []
         var sections: [GridSection] = []
         var run: [Int] = []
         var emitted = Set<Int>()
         func flushRun() {
             guard !run.isEmpty else { return }
             if !groupsOnly {
-                sections.append(GridSection(id: "run-" + assets[run[0]].localIdentifier, title: "",
-                                            start: ordered.count, count: run.count))
-                ordered += run.map { assets[$0] }
+                sections.append(GridSection(id: "run-" + ids[run[0]], title: "", start: ordered.count, count: run.count))
+                ordered += run.map { ids[$0] }
             }
             run.removeAll()
         }
-        for i in assets.indices {
+        for i in ids.indices {
             if let g = groupOf[i] {
                 guard !emitted.contains(g) else { continue }
                 emitted.insert(g)
                 flushRun()
                 let m = multi[g]
-                sections.append(GridSection(id: "sim-" + assets[m[0]].localIdentifier,
-                                            title: "", start: ordered.count, count: m.count))
-                ordered += m.map { assets[$0] }
+                sections.append(GridSection(id: "sim-" + ids[m[0]], title: "", start: ordered.count, count: m.count))
+                ordered += m.map { ids[$0] }
             } else {
                 run.append(i)
             }
         }
         flushRun()
-        var list = AssetList(ordered)
-        // 줄 구분 모드: 묶음마다 새 줄에서 시작 / 이어서 모드: 구분 없이 쭉 (배경 카드로만 구분)
+        var list = AssetList(ids: ordered, known: known)
+        // 줄 구분 모드: 묶음마다 새 줄에서 시작 / 이어서 모드: 구분 없이 쭉 (테두리로만 구분)
         list.sections = multi.isEmpty || flow ? [] : sections
         for (g, m) in multi.enumerated() {
-            for i in m { list.cluster[assets[i].localIdentifier] = g }
+            for i in m { list.cluster[ids[i]] = g }
             list.clusterSize[g] = m.count
-            list.clusterFirst[g] = assets[m[0]].localIdentifier
+            list.clusterFirst[g] = ids[m[0]]
         }
         return list
     }

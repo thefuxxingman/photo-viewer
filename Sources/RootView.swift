@@ -87,6 +87,7 @@ struct ActivityPill: View {
 
     private var lines: [(icon: String, text: String, progress: Double?)] {
         var out: [(String, String, Double?)] = []
+        if let p = library.indexProgress { out.append(("list.bullet.rectangle", "목록 색인 만드는 중 (처음 한 번)", p)) }
         if let s = library.syncLabel { out.append(("arrow.triangle.2.circlepath", s, nil)) }
         if library.hashTotal > 0 {
             out.append(("square.on.square", "비슷한 항목 분석 \(library.hashDone)/\(library.hashTotal)",
