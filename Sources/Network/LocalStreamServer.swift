@@ -163,14 +163,16 @@ final class LocalStreamServer {
         var remaining = length
         var clientGone = false
         var attempt = 0
+        // HEVC 'hev1' 표기를 'hvc1'로 바꿔서 보낸다 (아이폰은 hev1 표기 MP4의 화면을 못 그림. 크기는 그대로)
+        let patcher = HEVCTagPatcher()
         while remaining > 0 && !clientGone {
             let offset = end - remaining + 1
             let pump: (FTPConnection) throws -> Void = { ftp in
                 try ftp.retrieve(item.pathData, offset: offset) { chunk in
                     let n = Int(min(Int64(chunk.count), remaining))
-                    let d = Data(bytes: chunk.baseAddress!, count: n)
-                    if !self.sendSync(conn, d) { clientGone = true; return false }
                     remaining -= Int64(n)
+                    let d = patcher.feed(Data(bytes: chunk.baseAddress!, count: n), last: remaining == 0)
+                    if !d.isEmpty, !self.sendSync(conn, d) { clientGone = true; return false }
                     // 파일 끝까지 요청이면 EOF까지 정상 수신 (불필요한 ABOR 방지)
                     return remaining > 0 || end == total - 1
                 }
@@ -183,6 +185,10 @@ final class LocalStreamServer {
             }
             if attempt > 3 { break }
             if remaining > 0 && !clientGone { Thread.sleep(forTimeInterval: 0.3 * Double(attempt)) }
+        }
+        if !clientGone && remaining == 0 {
+            let tail = patcher.flush()
+            if !tail.isEmpty && !sendSync(conn, tail) { clientGone = true }
         }
         if clientGone || remaining > 0 { conn.cancel() } else { close(conn) }
     }
@@ -208,5 +214,46 @@ final class LocalStreamServer {
         let h = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\n\(extra)Connection: close\r\n\r\n"
         _ = sendSync(conn, Data(h.utf8))
         close(conn)
+    }
+}
+
+
+/// MP4 안의 영상 표기 'hev1'(Dolby Vision은 'dvhe')을 'hvc1'('dvh1')로 바꾼다.
+/// 'stsd' 상자 바로 뒤 첫 항목 이름만 바꾸므로 다른 데이터는 건드리지 않는다.
+/// 덩어리 경계에 걸칠 수 있어서 끝 19바이트는 다음 덩어리와 이어 붙여 검사한 뒤 보낸다
+final class HEVCTagPatcher {
+    private var pending = Data()
+    private static let stsd: [UInt8] = Array("stsd".utf8)
+    private static let swaps: [([UInt8], [UInt8])] = [(Array("hev1".utf8), Array("hvc1".utf8)),
+                                                       (Array("dvhe".utf8), Array("dvh1".utf8))]
+
+    func feed(_ chunk: Data, last: Bool) -> Data {
+        var buf = pending
+        buf.append(chunk)
+        pending.removeAll(keepingCapacity: true)
+        let n = buf.count
+        if n >= 20 {
+            buf.withUnsafeMutableBytes { (p: UnsafeMutableRawBufferPointer) in
+                let b = p.bindMemory(to: UInt8.self)
+                var i = 0
+                while i + 20 <= n {
+                    if b[i] == 0x73, b[i + 1] == 0x74, b[i + 2] == 0x73, b[i + 3] == 0x64 {   // "stsd"
+                        for (from, to) in Self.swaps where b[i + 16] == from[0] && b[i + 17] == from[1] && b[i + 18] == from[2] && b[i + 19] == from[3] {
+                            b[i + 16] = to[0]; b[i + 17] = to[1]; b[i + 18] = to[2]; b[i + 19] = to[3]
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+        if last { return buf }
+        let keep = min(19, n)
+        pending = buf.suffix(keep)
+        return buf.prefix(n - keep)
+    }
+
+    func flush() -> Data {
+        defer { pending.removeAll() }
+        return pending
     }
 }

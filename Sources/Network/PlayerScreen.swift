@@ -123,20 +123,22 @@ struct VideoPlayerScreen: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             VStack {
-                HStack(spacing: 18) {
+                // 위: 내리기 · 제목(두 줄까지) · PIP
+                HStack(alignment: .top, spacing: 10) {
                     MinimizeButton()
-                    Text(engine.current?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Spacer()
-                    FolderJumpButton().font(.title3)
-                    OneEarMenu()
-                    AudioFXMenu()
-                    SubtitleMenu(showFontSize: true)
-                    LandscapeButton().font(.title3)
-                    Button { pip.toggle() } label: { Image(systemName: pip.isActive ? "pip.exit" : "pip.enter").font(.title3) }
-                        .disabled(!pip.isPossible)
-                        .opacity(pip.isPossible ? 1 : 0.4)
+                    Text(engine.metaTitle.isEmpty ? (engine.current?.name ?? "") : engine.metaTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 10)
+                    Button { pip.toggle() } label: {
+                        Image(systemName: pip.isActive ? "pip.exit" : "pip.enter").font(.title3)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .disabled(!pip.isPossible)
+                    .opacity(pip.isPossible ? 1 : 0.4)
                 }
-                .padding(.horizontal).padding(.top, 8)
+                .padding(.horizontal).padding(.top, 4)
 
                 Spacer()
                 TransportButtons(large: true)
@@ -144,9 +146,16 @@ struct VideoPlayerScreen: View {
 
                 VStack(spacing: 6) {
                     SeekBar()
-                    HStack {
+                    // 아래: 속도 · 도구들 · 몇 번째
+                    HStack(spacing: 18) {
                         SpeedMenu()
-                        Spacer()
+                        Spacer(minLength: 0)
+                        FolderJumpButton().font(.title3)
+                        OneEarMenu()
+                        AudioFXMenu()
+                        SubtitleMenu(showFontSize: true)
+                        LandscapeButton().font(.title3)
+                        Spacer(minLength: 0)
                         if engine.playlist.count > 1 {
                             Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)
                         }
@@ -359,8 +368,8 @@ struct SeekBar: View {
         let f = d > 0 ? min(1, max(0, shown / d)) : 0
         VStack(spacing: 6) {
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.secondary.opacity(0.25))
-                Capsule().fill(sc.active ? Color.blue : Color.primary.opacity(0.8)).frame(width: width * f)
+                Capsule().fill(.tertiary)
+                Capsule().fill(sc.active ? AnyShapeStyle(Color.blue) : AnyShapeStyle(.primary)).frame(width: width * f)
             }
             .frame(height: sc.active ? (sc.fine ? 14 : 10) : 5)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
@@ -379,7 +388,7 @@ struct SeekBar: View {
             )
             HStack {
                 Text(sc.active ? sc.label : formatTime(shown))
-                    .foregroundStyle(sc.active ? Color.blue : Color.secondary)
+                    .foregroundStyle(sc.active ? AnyShapeStyle(Color.blue) : AnyShapeStyle(.secondary))
                 Spacer()
                 Text("-" + formatTime(max(0, d - shown)))
             }
