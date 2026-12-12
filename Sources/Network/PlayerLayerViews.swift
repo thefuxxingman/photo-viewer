@@ -38,8 +38,20 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
     func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
         DispatchQueue.main.async { self.isActive = true }
     }
+    private var wasPlaying = false
+    func pictureInPictureControllerWillStopPictureInPicture(_ c: AVPictureInPictureController) {
+        wasPlaying = PlayerEngine.shared.isPlaying
+    }
     func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
-        DispatchQueue.main.async { self.isActive = false }
+        DispatchQueue.main.async {
+            self.isActive = false
+            // PIP에서 앱으로 돌아올 때 재생이 멈추지 않게
+            if self.wasPlaying {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    if !PlayerEngine.shared.isPlaying { PlayerEngine.shared.resume() }
+                }
+            }
+        }
     }
     func pictureInPictureController(_ c: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {

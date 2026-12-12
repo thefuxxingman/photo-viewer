@@ -24,6 +24,7 @@ final class LyricPiPController: NSObject, ObservableObject {
     private var lastKey = ""
     private var lastCurrent = ""
     private var lastNext = ""
+    private var wasPlayingBeforeStop = false
 
     override init() {
         super.init()
@@ -209,8 +210,21 @@ extension LyricPiPController: AVPictureInPictureControllerDelegate {
         }
     }
 
+    func pictureInPictureControllerWillStopPictureInPicture(_ c: AVPictureInPictureController) {
+        wasPlayingBeforeStop = engine?.isPlaying ?? false
+    }
+
     func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
-        DispatchQueue.main.async { [weak self] in self?.isActive = false }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isActive = false
+            // PIP에서 앱으로 돌아올 때 재생이 멈추지 않게
+            if self.wasPlayingBeforeStop {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    if self.engine?.isPlaying == false { self.engine?.resume() }
+                }
+            }
+        }
     }
 
     func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {

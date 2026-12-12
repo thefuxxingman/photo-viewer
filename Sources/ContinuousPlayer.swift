@@ -81,6 +81,7 @@ struct ContinuousPlayerView: View {
                     }
                 }
                 .id(segIndex)
+                .modifier(ZoomPan())
                 .ignoresSafeArea()
                 .scaleEffect(1 - dragProgress * 0.35)
                 .offset(y: dragY)
@@ -179,6 +180,7 @@ struct ContinuousPlayerView: View {
                         .contentTransition(.symbolEffect(.replace))
                 }
                 Button { next() } label: { Image(systemName: "forward.end.fill").font(.title3) }
+                LandscapeButton().font(.body)
                 Button { muted.toggle() } label: {
                     Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.body)
                         .contentTransition(.symbolEffect(.replace))

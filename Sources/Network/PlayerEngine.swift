@@ -25,6 +25,7 @@ final class PlayerEngine: ObservableObject {
 
     @Published private(set) var subtitle: SubtitleTrack?
     @Published private(set) var subtitleText = ""
+    @Published private(set) var nextSubtitleText = ""
     @Published private(set) var lyricIndex: Int?
     @Published var subtitleOffset: Double = 0 { didSet { refreshSubtitle(force: true) } }
 
@@ -240,6 +241,7 @@ final class PlayerEngine: ObservableObject {
     private func refreshSubtitle(force: Bool = false) {
         guard let sub = subtitle else {
             if !subtitleText.isEmpty { subtitleText = "" }
+            if !nextSubtitleText.isEmpty { nextSubtitleText = "" }
             return
         }
         let t = currentTime - subtitleOffset
@@ -247,6 +249,9 @@ final class PlayerEngine: ObservableObject {
         if text != subtitleText { subtitleText = text }
         let li = sub.lyricIndex(at: t)
         if li != lyricIndex { lyricIndex = li }
+        let nIdx = (li ?? -1) + 1
+        let nText = nIdx < sub.cues.count ? sub.cues[nIdx].text : ""
+        if nText != nextSubtitleText { nextSubtitleText = nText }
 
         if current?.kind == .audio {
             let cur: String

@@ -38,6 +38,7 @@ struct SidebarButton: View {
 struct SidebarOverlay: View {
     @Bindable var model = SidebarModel.shared
     @EnvironmentObject private var servers: ServerStore
+    @EnvironmentObject private var engine: PlayerEngine
 
     private var openWidth: CGFloat {
         if let d = model.dragX { return min(SidebarModel.width, max(0, d)) }
@@ -71,6 +72,26 @@ struct SidebarOverlay: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
+                    if engine.hasItem && FTPPresenter.shared.mode != .full {
+                        Button {
+                            model.close()
+                            FTPPresenter.shared.minimize()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: engine.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("재생 중").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                                    Text(engine.metaTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            .padding(10)
+                            .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 10)
+                    }
                     header("사진")
                     row("보관함", "photo.on.rectangle", on: model.section == .photos && model.tab == 0) { model.go(.photos, tab: 0) }
                     row("즐겨찾기", "heart.fill", on: model.section == .photos && model.tab == 1) { model.go(.photos, tab: 1) }

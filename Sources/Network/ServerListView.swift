@@ -51,9 +51,7 @@ struct ServerListView: View {
             .navigationDestination(for: BrowseTarget.self) { t in
                 BrowserView(target: t, showPlayer: $showPlayer, stack: $path)
             }
-            .safeAreaInset(edge: .bottom) {
-                if engine.hasItem { MiniPlayerBar(showPlayer: $showPlayer) }
-            }
+
         }
         .onChange(of: path) { _, p in SidebarModel.shared.ftpDepth = p.count }
         .onChange(of: FTPRouter.shared.pendingOpen) { _, s in
@@ -65,10 +63,10 @@ struct ServerListView: View {
         .sheet(item: $editing) { s in
             ServerEditView(server: s)
         }
-        .fullScreenCover(isPresented: $showPlayer) {
-            PlayerScreen()
+        .onChange(of: showPlayer) { _, v in
+            if v { FTPPresenter.shared.showFull(); showPlayer = false }
         }
-        .alert("오류", isPresented: Binding(get: { engine.errorMessage != nil && !showPlayer },
+        .alert("오류", isPresented: Binding(get: { engine.errorMessage != nil && FTPPresenter.shared.mode != .full },
                                           set: { if !$0 { engine.errorMessage = nil } })) {
             Button("확인", role: .cancel) {}
         } message: { Text(engine.errorMessage ?? "") }

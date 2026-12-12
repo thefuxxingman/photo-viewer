@@ -19,8 +19,11 @@ struct PlayerScreen: View {
 struct VideoPlayerScreen: View {
     @EnvironmentObject var engine: PlayerEngine
     @ObservedObject private var pip = VideoPiPHolder.shared
-    @Environment(\.dismiss) private var dismiss
     @State private var showControls = true
+    @AppStorage("subOffsetY") private var subOffsetY = 0.0     // 자막 위치 (위로 끌면 음수)
+    @State private var subDrag: CGFloat = 0
+    @State private var subEditing = false
+    @State private var subEditWork: DispatchWorkItem?
     @State private var hideWork: DispatchWorkItem?
     @AppStorage("subFontSize") private var subFontSize = 22.0
 
@@ -28,6 +31,7 @@ struct VideoPlayerScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             VideoLayerView(player: engine.player).ignoresSafeArea()
+                .modifier(ZoomPan())
 
             // 제스처: 좌/우 더블탭 = ∓10초, 탭 = 컨트롤 토글
             HStack(spacing: 0) {
@@ -42,20 +46,39 @@ struct VideoPlayerScreen: View {
 
             VStack {
                 Spacer()
-                if !engine.subtitleText.isEmpty {
-                    Text(engine.subtitleText)
-                        .font(.system(size: subFontSize, weight: .semibold))
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
-                        .shadow(color: .black, radius: 1, x: 1, y: 1)
-                        .shadow(color: .black, radius: 3)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, showControls ? 110 : 28)
+                if !engine.subtitleText.isEmpty || subEditing {
+                    // 자막: 탭하면 크기 조절 버튼이 뜨고, 위아래로 끌어 위치를 옮긴다
+                    VStack(spacing: 6) {
+                        if subEditing {
+                            HStack(spacing: 10) {
+                                Button { subFontSize = max(12, subFontSize - 2); keepEditing() } label: { Image(systemName: "textformat.size.smaller") }
+                                Text("\(Int(subFontSize))").font(.caption.monospacedDigit())
+                                Button { subFontSize = min(56, subFontSize + 2); keepEditing() } label: { Image(systemName: "textformat.size.larger") }
+                                Button { subOffsetY = 0; keepEditing() } label: { Image(systemName: "arrow.counterclockwise") }
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                        Text(engine.subtitleText.isEmpty ? "자막 위치" : engine.subtitleText)
+                            .font(.system(size: subFontSize, weight: .semibold))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                            .shadow(color: .black, radius: 1, x: 1, y: 1)
+                            .shadow(color: .black, radius: 3)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.black.opacity(subEditing ? 0.5 : 0.3), in: RoundedRectangle(cornerRadius: 6))
+                            .overlay { if subEditing { RoundedRectangle(cornerRadius: 6).stroke(.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4])) } }
+                            .onTapGesture { subEditing.toggle(); if subEditing { keepEditing() } }
+                            .gesture(DragGesture(minimumDistance: 4)
+                                .onChanged { v in subEditing = true; subDrag = v.translation.height }
+                                .onEnded { _ in subOffsetY += subDrag; subDrag = 0; keepEditing() })
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, showControls ? 110 : 28)
+                    .offset(y: subOffsetY + subDrag)
                 }
             }
-            .allowsHitTesting(false)
             .animation(.easeOut(duration: 0.2), value: showControls)
 
             if engine.isBuffering { ProgressView().tint(.white).scaleEffect(1.5) }
@@ -73,10 +96,11 @@ struct VideoPlayerScreen: View {
                 .allowsHitTesting(false)
             VStack {
                 HStack(spacing: 18) {
-                    Button { engine.pause(); dismiss() } label: { Image(systemName: "chevron.down").font(.title2) }
+                    Button { FTPPresenter.shared.minimize() } label: { Image(systemName: "chevron.down").font(.title2) }
                     Text(engine.current?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
                     Spacer()
                     SubtitleMenu(showFontSize: true)
+                    LandscapeButton().font(.title3)
                     if pip.isPossible {
                         Button { pip.toggle() } label: { Image(systemName: "pip.enter").font(.title3) }
                     }
@@ -104,6 +128,13 @@ struct VideoPlayerScreen: View {
         .simultaneousGesture(TapGesture().onEnded { scheduleHide() })
     }
 
+    private func keepEditing() {
+        subEditWork?.cancel()
+        let w = DispatchWorkItem { withAnimation { subEditing = false } }
+        subEditWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
+    }
+
     private func toggleControls() {
         withAnimation { showControls.toggle() }
         if showControls { scheduleHide() }
@@ -124,12 +155,11 @@ struct VideoPlayerScreen: View {
 struct AudioPlayerScreen: View {
     @EnvironmentObject var engine: PlayerEngine
     @ObservedObject private var pip = PlayerEngine.shared.lyricPiP
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title2) }
+                Button { FTPPresenter.shared.minimize() } label: { Image(systemName: "chevron.down").font(.title2) }
                 Spacer()
                 if engine.playlist.count > 1 {
                     Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)

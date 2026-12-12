@@ -44,6 +44,7 @@ struct ViewerHost: View {
     @AppStorage("fpsMode") private var fpsMode = 0   // 0 끔, 1 기본, 2 상세
     @AppStorage(AudioSettings.mixKey) private var audioMix = false
     @AppStorage(AudioSettings.balanceKey) private var audioBalance = 0
+    @AppStorage(MixPolicy.key) private var mixPolicy = 1
     @State private var ratingOverrides: [String: Int] = [:]
     @State private var undoDone: [String: Date] = [:]
 
@@ -265,6 +266,16 @@ struct ViewerHost: View {
                         }
                         .pickerStyle(.menu)
                     }
+                    Picker(selection: $mixPolicy) {
+                        Text("둘 다 그대로").tag(0)
+                        Text("이 영상 소리 줄이기").tag(1)
+                        Text("FTP 소리 줄이기").tag(2)
+                        Text("이 영상 소리 끄기").tag(3)
+                        Text("FTP 일시정지").tag(4)
+                    } label: {
+                        Label("FTP 재생 중일 때", systemImage: "music.note.tv")
+                    }
+                    .pickerStyle(.menu)
                 }
                 Picker(selection: $fpsMode) {
                     Text("끔").tag(0)

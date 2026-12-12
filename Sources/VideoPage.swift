@@ -101,8 +101,9 @@ final class VideoModel {
         player.defaultRate = Float(speed)
         player.play()
         isPlaying = true
+        MixPolicy.photoVideoStarted()
     }
-    func pause() { player.pause(); isPlaying = false }
+    func pause() { player.pause(); isPlaying = false; MixPolicy.photoVideoStopped() }
     func toggle() { isPlaying ? pause() : play() }
     func setMuted(_ m: Bool) {
         isMuted = m
@@ -129,6 +130,7 @@ struct VideoPage: View {
         ZStack {
             if let model {
                 PlayerLayerView(player: model.player)
+                    .modifier(ZoomPan())
             }
             if model?.ready != true { ProgressView().tint(.gray) }
         }
@@ -207,6 +209,9 @@ struct VideoBar: View {
                 )
             }
             .frame(height: 28)
+            LandscapeButton()
+                .font(.body.weight(.semibold))
+                .frame(width: 28, height: 28)
             Button {
                 hub.muted.toggle()
                 model.setMuted(hub.muted)

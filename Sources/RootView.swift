@@ -48,6 +48,14 @@ struct RootView: View {
                 .overlay(alignment: .bottom) {
                     if viewer.session == nil && side.section == .photos { ActivityPill().padding(.bottom, 72) }
                 }
+                .overlay {
+                    // FTP 재생: 전체 화면 / 미니 플레이어 (앱 전체 위)
+                    switch FTPPresenter.shared.mode {
+                    case .full: FTPFullPlayerOverlay()
+                    case .mini: FTPMiniPlayer()
+                    default: EmptyView()
+                    }
+                }
                 .overlay { SidebarOverlay() }
                 .gesture(SidebarEdgePan(enabled: viewer.session == nil && !viewer.selectionActive))
                 .environmentObject(servers)

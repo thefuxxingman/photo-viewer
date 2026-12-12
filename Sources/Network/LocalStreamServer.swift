@@ -23,7 +23,10 @@ final class LocalStreamServer {
     func ensureRunning() throws {
         lock.lock()
         var ok = false
-        if case .ready? = listener?.state { ok = true }
+        switch listener?.state {
+        case .ready?, .setup?, .waiting?: ok = true   // 살아 있으면 다시 만들지 않는다 (재생 중 연결이 끊기지 않게)
+        default: ok = false
+        }
         lock.unlock()
         if ok { return }
         try start()

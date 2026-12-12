@@ -11,7 +11,7 @@ enum AudioSettings {
     static var balance: Int { UserDefaults.standard.integer(forKey: balanceKey) }
 
     /// 이 앱 동영상의 볼륨 (함께 재생 + '이 영상 소리 낮추기'일 때만 줄임)
-    static var videoVolume: Float { mix && balance == 2 ? 0.35 : 1.0 }
+    static var videoVolume: Float { (mix && balance == 2 ? 0.35 : 1.0) * MixPolicy.photoVolumeFactor }
 
     static func apply(muted: Bool) {
         let s = AVAudioSession.sharedInstance()
@@ -19,7 +19,7 @@ enum AudioSettings {
             var opts: AVAudioSession.CategoryOptions = [.mixWithOthers]
             if balance == 1 { opts.insert(.duckOthers) }
             try? s.setCategory(.playback, mode: .moviePlayback, options: opts)
-        } else if muted {
+        } else if muted && !PlayerEngine.shared.hasItem {
             // 소리가 안 나는 재생은 다른 앱 소리를 끊지 않는다
             try? s.setCategory(.ambient, mode: .default, options: [])
         } else {
