@@ -139,7 +139,7 @@ struct VideoPlayerScreen: View {
                     .offset(y: subOffsetY + subDrag)
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: showControls)
+            .animation(.easeOut(duration: 0.3), value: showControls)
 
             if engine.isBuffering { ProgressView().tint(.white).scaleEffect(1.5) }
             if let issue = engine.videoIssue {
@@ -154,6 +154,7 @@ struct VideoPlayerScreen: View {
             }
             if showControls { controls.transition(.opacity) }
         }
+        .onChange(of: PlaybackClock.shared.scrub == nil) { _, done in if done && showControls { scheduleHide() } }
         .statusBarHidden(!showControls)
         .persistentSystemOverlays(showControls ? .automatic : .hidden)
         .onAppear { scheduleHide() }
@@ -179,7 +180,10 @@ struct VideoPlayerScreen: View {
                 .padding(.horizontal).padding(.top, 4)
 
                 Spacer()
-                TransportButtons(large: true)
+                VideoTransport(onInteract: scheduleHide)
+                    // 좌우로 밀어 이동하는 동안은 가운데 버튼을 감춘다 (시간 표시와 겹치지 않게)
+                    .opacity(swipeValue != nil ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: swipeValue != nil)
                 Spacer()
 
                 VStack(spacing: 6) {
@@ -217,7 +221,7 @@ struct VideoPlayerScreen: View {
     }
 
     private func toggleControls() {
-        withAnimation { showControls.toggle() }
+        withAnimation(.easeInOut(duration: 0.25)) { showControls.toggle() }
         if showControls { scheduleHide() }
     }
 
@@ -225,9 +229,13 @@ struct VideoPlayerScreen: View {
 
     private func scheduleHide() {
         hideWork?.cancel()
-        let w = DispatchWorkItem { withAnimation { showControls = false } }
+        let w = DispatchWorkItem {
+            // 재생바를 끄는 중이면 숨기지 않고 미룬다
+            if PlaybackClock.shared.scrub != nil { scheduleHide(); return }
+            withAnimation(.easeInOut(duration: 0.5)) { showControls = false }
+        }
         hideWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
     }
 }
 
@@ -378,6 +386,123 @@ struct LyricList: View {
 
 // MARK: - 공용 컨트롤
 
+/// 눌렀을 때 확실히 보이는 반응: 살짝 줄었다가 튕겨 돌아오고, 가벼운 진동
+struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.86 : 1)
+            .brightness(configuration.isPressed ? 0.15 : 0)
+            .animation(.spring(duration: 0.22, bounce: 0.55), value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { _, p in
+                if p { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+            }
+    }
+}
+
+/// 영상 화면 가운데 조작: 유리 원 버튼.
+/// 10초 이동은 연달아 누르면 누적(-10 → -20 → -30)되고 버튼 옆에 그 값이 떠오른다.
+/// 이전·다음 파일은 바뀐 파일 이름을 잠깐 보여 준다
+struct VideoTransport: View {
+    @EnvironmentObject var engine: PlayerEngine
+    var onInteract: () -> Void
+    @State private var skip = 0            // 누적 초 (음수 = 뒤로)
+    @State private var skipTick = 0
+    @State private var skipReset: DispatchWorkItem?
+    @State private var toast: String?
+    @State private var toastWork: DispatchWorkItem?
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 18) {
+                round("backward.end.fill", size: 50, icon: 18) { change(next: false) }
+
+                skipButton(-10)
+                Button { engine.togglePlay(); onInteract() } label: {
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 34, weight: .bold))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 88, height: 88)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .contentShape(Circle())
+                }
+                skipButton(10)
+                round("forward.end.fill", size: 50, icon: 18) { change(next: true) }
+                    .disabled(engine.index + 1 >= engine.playlist.count)
+            }
+            .buttonStyle(PressStyle())
+
+            // 이전·다음으로 바꾼 파일 이름
+            Text(toast ?? " ")
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .background(.black.opacity(toast == nil ? 0 : 0.45), in: .capsule)
+                .opacity(toast == nil ? 0 : 1)
+                .animation(.easeOut(duration: 0.2), value: toast)
+                .padding(.horizontal, 30)
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func round(_ name: String, size: CGFloat, icon: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: icon, weight: .bold))
+                .frame(width: size, height: size)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .contentShape(Circle())
+        }
+    }
+
+    private func skipButton(_ by: Int) -> some View {
+        Button {
+            engine.seek(by: Double(by))
+            // 같은 방향으로 연달아 누르면 누적
+            skip = (skip != 0 && (skip > 0) == (by > 0)) ? skip + by : by
+            skipTick += 1
+            skipReset?.cancel()
+            let w = DispatchWorkItem { withAnimation(.easeOut(duration: 0.25)) { skip = 0 } }
+            skipReset = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: w)
+            onInteract()
+        } label: {
+            Image(systemName: by < 0 ? "gobackward.10" : "goforward.10")
+                .font(.system(size: 24, weight: .semibold))
+                .symbolEffect(.bounce, value: (by < 0) == (skip < 0) ? skipTick : 0)
+                .frame(width: 64, height: 64)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .contentShape(Circle())
+        }
+        .overlay(alignment: .top) {
+            // 누적 값이 버튼 위로 떠오른다
+            if skip != 0 && (skip > 0) == (by > 0) {
+                Text(by < 0 ? "-\(abs(skip))초" : "+\(skip)초")
+                    .font(.caption.weight(.heavy).monospacedDigit())
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(.black.opacity(0.5), in: .capsule)
+                    .offset(y: -30)
+                    .id(skipTick)
+                    .transition(.asymmetric(insertion: .scale(scale: 0.6).combined(with: .opacity),
+                                            removal: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.spring(duration: 0.25, bounce: 0.5), value: skipTick)
+    }
+
+    private func change(next: Bool) {
+        let before = engine.index
+        if next { engine.next() } else { engine.previous() }
+        onInteract()
+        let name = engine.current?.name ?? ""
+        toast = engine.index == before ? "처음부터" : (next ? "다음 · " : "이전 · ") + name
+        toastWork?.cancel()
+        let w = DispatchWorkItem { toast = nil }
+        toastWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: w)
+    }
+}
+
 struct TransportButtons: View {
     @EnvironmentObject var engine: PlayerEngine
     let large: Bool
@@ -402,7 +527,7 @@ struct TransportButtons: View {
                 .disabled(engine.index + 1 >= engine.playlist.count)
         }
         .font(.title2)
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
     }
 }
 

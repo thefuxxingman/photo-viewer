@@ -56,11 +56,17 @@ struct MiniDismissDrag: ViewModifier {
         content.simultaneousGesture(
             DragGesture(minimumDistance: 24)
                 .onChanged { v in
+                    // 재생바·좌우 밀기로 탐색 중이면 내리기는 무시 (세로로 조금 흔들려도 화면이 내려가지 않게)
+                    guard PlaybackClock.shared.scrub == nil else {
+                        if FTPPresenter.shared.dragY != 0 { withAnimation(.snappy) { FTPPresenter.shared.dragY = 0 } }
+                        return
+                    }
                     guard v.translation.height > 0, abs(v.translation.height) > abs(v.translation.width) * 1.3 else { return }
                     FTPPresenter.shared.dragY = v.translation.height
                 }
                 .onEnded { v in
                     let p = FTPPresenter.shared
+                    guard p.dragY > 0 else { return }
                     if p.dragY > 120 || v.predictedEndTranslation.height > 300 { p.minimize() }
                     else { withAnimation(.snappy) { p.dragY = 0 } }
                 },
