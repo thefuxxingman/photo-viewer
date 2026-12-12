@@ -5,6 +5,13 @@ import Combine
 import UIKit
 
 /// 재생 상태 전체를 관리 (메인 스레드에서 사용)
+struct ScrubPreview: Equatable {
+    let text: String
+    let index: Int
+    /// 그 지점이 자막 사이 빈 구간 (바로 앞 줄을 보여 주는 중)
+    let inGap: Bool
+}
+
 /// 재생 위치만 따로 (이것을 읽는 진행 막대·시간 글자만 다시 그려진다)
 @Observable
 final class PlaybackClock {
@@ -416,10 +423,17 @@ final class PlayerEngine: ObservableObject {
         return sub.cues[i].text
     }
 
-    /// t 지점에 떠 있는 자막 줄의 시작 시각 (빈 구간이면 nil)
+    /// t 지점(빈 구간이면 바로 앞) 자막 줄의 시작 시각
     func cueStart(atTime t: Double) -> Double? {
-        guard let sub = subtitle, let i = sub.lyricIndex(at: t - subtitleOffset), sub.cues[i].end + subtitleOffset > t else { return nil }
+        guard let sub = subtitle, let i = sub.lyricIndex(at: t - subtitleOffset) else { return nil }
         return sub.cues[i].start + subtitleOffset
+    }
+
+    /// 탐색 미리보기: 그 지점 자막 줄 (빈 구간이면 바로 앞 줄 + inGap)
+    func scrubPreview(at t: Double) -> ScrubPreview? {
+        guard let sub = subtitle, let i = sub.lyricIndex(at: t - subtitleOffset) else { return nil }
+        let c = sub.cues[i]
+        return ScrubPreview(text: c.text, index: i, inGap: c.end + subtitleOffset <= t)
     }
 
     func lyricIndex(atTime t: Double) -> Int? { subtitle?.lyricIndex(at: t - subtitleOffset) }

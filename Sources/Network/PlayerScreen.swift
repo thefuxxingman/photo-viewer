@@ -47,7 +47,8 @@ struct VideoPlayerScreen: View {
 
             VStack {
                 Spacer()
-                let scrubText = PlaybackClock.shared.scrub.map { engine.subtitlePreview(at: $0, exact: true) }
+                let pv = PlaybackClock.shared.scrub.flatMap { engine.scrubPreview(at: $0) }
+                let scrubText = pv?.text
                 let subText = scrubText ?? engine.subtitleText
                 if !subText.isEmpty || subEditing {
                     // 자막: 탭하면 크기 조절 버튼이 뜨고, 위아래로 끌어 위치를 옮긴다
@@ -65,7 +66,7 @@ struct VideoPlayerScreen: View {
                         }
                         Text(subText.isEmpty ? "자막 위치" : subText)
                             .font(.system(size: subFontSize, weight: .semibold))
-                            .foregroundColor(scrubText != nil ? .blue : .white)
+                            .foregroundColor(pv.map { Color.blue.opacity($0.inGap ? 0.55 : 1) } ?? .white)
                             .multilineTextAlignment(.center)
                             .shadow(color: .black, radius: 1, x: 1, y: 1)
                             .shadow(color: .black, radius: 3)
@@ -103,6 +104,7 @@ struct VideoPlayerScreen: View {
                     Text(engine.current?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
                     Spacer()
                     FolderJumpButton().font(.title3)
+                    OneEarMenu()
                     AudioFXMenu()
                     SubtitleMenu(showFontSize: true)
                     LandscapeButton().font(.title3)
@@ -172,6 +174,7 @@ struct AudioPlayerScreen: View {
                 }
                 Spacer()
                 FolderJumpButton().font(.title3).padding(.trailing, 8)
+                OneEarMenu().padding(.trailing, 8)
                 AudioFXMenu().padding(.trailing, 8)
                 SubtitleMenu(showFontSize: false)
             }
@@ -254,10 +257,8 @@ struct LyricList: View {
 
     var body: some View {
         // 재생바를 끌어 탐색 중이면 그 지점 줄을 파란색으로 보여 준다 (빈 구간이면 평소처럼)
-        let preview = PlaybackClock.shared.scrub.flatMap { t -> Int? in
-            guard let i = engine.lyricIndex(atTime: t), track.cues[i].end + engine.subtitleOffset > t else { return nil }
-            return i
-        }
+        let pv = PlaybackClock.shared.scrub.flatMap { engine.scrubPreview(at: $0) }
+        let preview = pv?.index
         let shownIndex = preview ?? engine.lyricIndex
         ScrollViewReader { proxy in
             ScrollView {
@@ -265,7 +266,7 @@ struct LyricList: View {
                     ForEach(Array(track.cues.enumerated()), id: \.offset) { i, cue in
                         Text(cue.text)
                             .font(.system(size: 18, weight: i == shownIndex ? .bold : .regular))
-                            .foregroundStyle(i == shownIndex ? (preview != nil ? Color.blue : Color.primary) : Color.secondary)
+                            .foregroundStyle(i == shownIndex ? (pv.map { Color.blue.opacity($0.inGap ? 0.45 : 1) } ?? Color.primary) : Color.secondary)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
                             .id(i)
@@ -325,43 +326,44 @@ struct TransportButtons: View {
 
 struct SeekBar: View {
     @EnvironmentObject var engine: PlayerEngine
-    @State private var scrubbing = false
-    @State private var value = 0.0
-    @State private var origin = 0.0
-    @State private var magnet = Magnet()
+    @State private var sc = Scrubber()
+    @State private var width: CGFloat = 1
 
     var body: some View {
-        let shown = scrubbing ? value : PlaybackClock.shared.time
-        VStack(spacing: 2) {
-            Slider(value: Binding(get: { shown }, set: {
-                       value = $0
-                       guard scrubbing else { return }
-                       PlaybackClock.shared.scrub = $0
-                       magnet.arm(engine: engine) { s in value = s; PlaybackClock.shared.scrub = s }
-                   }),
-                   in: 0...max(engine.duration, 1),
-                   onEditingChanged: { editing in
-                       if editing {
-                           value = PlaybackClock.shared.time
-                           origin = value
-                           scrubbing = true
-                           PlaybackClock.shared.scrub = value
-                       } else {
-                           magnet.cancel()
-                           scrubbing = false
-                           // 이동이 끝나면 파란 미리보기를 거두고 정상 표시로
-                           engine.seek(to: value) { PlaybackClock.shared.scrub = nil }
-                       }
-                   })
+        let d = engine.duration
+        let shown = sc.active ? sc.value : PlaybackClock.shared.time
+        let f = d > 0 ? min(1, max(0, shown / d)) : 0
+        VStack(spacing: 6) {
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.25))
+                Capsule().fill(sc.active ? Color.blue : Color.primary.opacity(0.8)).frame(width: width * f)
+            }
+            .frame(height: sc.active ? (sc.fine ? 14 : 10) : 5)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
+            .frame(height: 16)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { v in
+                        if !sc.active {
+                            sc.begin(at: PlaybackClock.shared.time)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        sc.move(tx: v.translation.width, width: width, duration: d, engine: engine)
+                    }
+                    .onEnded { _ in sc.end(engine: engine) }
+            )
             HStack {
-                Text(scrubbing ? "\(formatTime(shown)) (\(signedTime(shown - origin)))" : formatTime(shown))
-                    .foregroundStyle(scrubbing ? Color.blue : Color.secondary)
+                Text(sc.active ? sc.label : formatTime(shown))
+                    .foregroundStyle(sc.active ? Color.blue : Color.secondary)
                 Spacer()
-                Text("-" + formatTime(max(0, engine.duration - shown)))
+                Text("-" + formatTime(max(0, d - shown)))
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
         }
+        .animation(.spring(duration: 0.28, bounce: 0.45), value: sc.active)
+        .animation(.spring(duration: 0.25, bounce: 0.5), value: sc.fine)
     }
 }
 

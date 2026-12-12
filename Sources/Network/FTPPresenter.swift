@@ -114,14 +114,12 @@ struct FTPMiniPlayer: View {
                             if showControls { poke() }
                         }
                         .onEnded { v in
-                            // 놓을 때 손의 속도만큼 조금 더 미끄러진 뒤 화면 안쪽에 부드럽게 멈춘다
-                            let fling = CGSize(width: (v.predictedEndTranslation.width - v.translation.width) * 0.25,
-                                               height: (v.predictedEndTranslation.height - v.translation.height) * 0.25)
-                            let endX = geo.size.width / 2 + posX + v.translation.width + fling.width
-                            let endY = geo.size.height + posY + v.translation.height + fling.height - 60
+                            // 놓은 자리에 멈춘다 (화면 밖으로 끌었으면 안쪽으로 부드럽게)
+                            let endX = geo.size.width / 2 + posX + v.translation.width
+                            let endY = geo.size.height + posY + v.translation.height - 60
                             let cx = min(geo.size.width / 2 + maxX, max(geo.size.width / 2 + minX, endX))
                             let cy = min(maxY, max(minY, endY))
-                            withAnimation(.interpolatingSpring(stiffness: 260, damping: 26)) {
+                            withAnimation(.smooth(duration: 0.3)) {
                                 posX = cx - geo.size.width / 2
                                 posY = cy - geo.size.height + 60
                                 drag = .zero
@@ -182,9 +180,7 @@ struct FTPMiniPlayer: View {
                     SubtitleLines(current: engine.subtitleText,
                                   next: engine.nextSubtitleText,
                                   previous: engine.prevSubtitleText,
-                                  preview: PlaybackClock.shared.scrub.flatMap { t in
-                                      // 그 지점에 떠 있는 자막만. 빈 구간이면 평소처럼 다음 줄
-                                      let s = engine.subtitlePreview(at: t, exact: true); return s.isEmpty ? nil : s },
+                                  preview: PlaybackClock.shared.scrub.flatMap { engine.scrubPreview(at: $0) },
                                   title: engine.subtitle == nil ? engine.metaTitle : nil,
                                   fontSize: fontSize,
                                   color: fg,
@@ -318,12 +314,8 @@ struct MiniProgress: View {
     var showButtons = true
     var onTap: () -> Void
     var onScrub: (Bool) -> Void
-    @State private var scrubbing = false
-    @State private var start = 0.0
-    @State private var value = 0.0
+    @State private var sc = Scrubber()
     @State private var width: CGFloat = 1
-    @State private var endWork: DispatchWorkItem?
-    @State private var magnet = Magnet()
 
     var body: some View {
         HStack(alignment: .barLine, spacing: 2) {
@@ -356,27 +348,28 @@ struct MiniProgress: View {
     private var bar: some View {
         let clock = PlaybackClock.shared
         let d = engine.duration
-        let shown = scrubbing ? value : clock.time
+        let shown = sc.active ? sc.value : clock.time
         let f = d > 0 ? min(1, max(0, shown / d)) : 0
         return VStack(spacing: 3) {
             ZStack(alignment: .leading) {
-                Capsule().fill(fg.opacity(scrubbing ? 0.25 : 0.18))
-                Capsule().fill(scrubbing ? Color.blue : fg.opacity(0.75)).frame(width: width * f)
+                Capsule().fill(fg.opacity(sc.active ? 0.25 : 0.18))
+                Capsule().fill(sc.active ? Color.blue : fg.opacity(0.75)).frame(width: width * f)
             }
-            .frame(height: scrubbing ? 9 : 3)
+            .frame(height: sc.active ? (sc.fine ? 12 : 9) : 3)
             .alignmentGuide(.barLine) { $0[VerticalAlignment.center] }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
             HStack {
-                // 탐색 중: 2:33 (-0:08) — 이동 전 위치와의 차이
-                Text(scrubbing ? "\(formatTime(value)) (\(signedTime(value - start)))" : formatTime(Double(clock.second)))
-                    .fontWeight(scrubbing ? .bold : .medium)
-                    .foregroundStyle(scrubbing ? Color.blue : fg.opacity(0.6))
+                // 탐색 중: 2:33 (-0:08), 세밀 조정 중이면 ×¼
+                Text(sc.active ? sc.label : formatTime(Double(clock.second)))
+                    .fontWeight(sc.active ? .bold : .medium)
+                    .foregroundStyle(sc.active ? Color.blue : fg.opacity(0.6))
                 Spacer()
                 Text(formatTime(d)).foregroundStyle(fg.opacity(0.6))
             }
             .font(.system(size: 10, weight: .medium).monospacedDigit())
         }
-        .animation(.spring(duration: 0.28, bounce: 0.45), value: scrubbing)
+        .animation(.spring(duration: 0.28, bounce: 0.45), value: sc.active)
+        .animation(.spring(duration: 0.25, bounce: 0.5), value: sc.fine)
         .padding(.top, 6)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
@@ -385,57 +378,100 @@ struct MiniProgress: View {
                 .sequenced(before: DragGesture(minimumDistance: 0))
                 .onChanged { v in
                     guard case .second(true, let drag) = v else { return }
-                    if !scrubbing {
-                        endWork?.cancel()
-                        start = clock.time
-                        value = start
-                        scrubbing = true
-                        clock.scrub = start
+                    if !sc.active {
+                        sc.begin(at: clock.time)
                         onScrub(true)
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     }
-                    if let drag, d > 0 {
-                        // 막대 전체 폭 = 곡 전체 길이. 누른 자리에서부터 상대적으로 움직인다
-                        let raw = start + Double(drag.translation.width / width) * d
-                        value = min(max(0, raw), d)
-                        clock.scrub = value
-                        // 끌다가 잠깐 멈추면 파란 줄 시작에 자석처럼 붙는다
-                        magnet.arm(engine: engine) { snapped in
-                            start += snapped - value   // 이어서 끌면 붙은 자리에서부터
-                            value = snapped
-                            clock.scrub = snapped
-                        }
-                    }
+                    if let drag { sc.move(tx: drag.translation.width, width: width, duration: d, engine: engine) }
                 }
                 .onEnded { _ in
-                    magnet.cancel()
-                    guard scrubbing else { return }
+                    guard sc.active else { return }
                     onScrub(false)
-                    let finish = DispatchWorkItem { scrubbing = false; clock.scrub = nil }
-                    endWork = finish
-                    // 이동이 끝나면 파란 미리보기를 거두고 정상 표시로
-                    engine.seek(to: value) { finish.perform() }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish)
+                    sc.end(engine: engine)
                 }
         )
     }
 }
 
-/// 재생바 탐색 중 '멈추면 자막 줄 시작에 붙기'
-final class Magnet {
-    private var work: DispatchWorkItem?
-    func cancel() { work?.cancel(); work = nil }
+/// 재생바 탐색 (미니 플레이어·재생 화면 공용)
+/// - 누른 자리에서부터 상대적으로 움직인다 (막대 전체 폭 = 전체 길이)
+/// - 0.6초 멈추면 세밀 조정(¼ 속도)으로 바뀐다
+/// - 1초 멈추면 그 지점 자막 줄 시작에 자석처럼 붙는다 (세밀 조정 중 다시 움직였다면 더 붙지 않음)
+@Observable
+final class Scrubber {
+    var active = false
+    var value = 0.0
+    var origin = 0.0
+    var fine = false
+    static let fineFactor = 0.25
 
-    /// 움직일 때마다 부른다. 1초 동안 더 안 움직이면 그 지점 자막 줄 시작으로 붙인다
-    func arm(engine: PlayerEngine, snap: @escaping (Double) -> Void) {
-        work?.cancel()
-        let w = DispatchWorkItem {
-            guard let t = PlaybackClock.shared.scrub, let s = engine.cueStart(atTime: t), abs(s - t) > 0.05 else { return }
-            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.8)
-            snap(s)
+    @ObservationIgnored private var anchorValue = 0.0
+    @ObservationIgnored private var anchorTx: CGFloat = 0
+    @ObservationIgnored private var lastTx: CGFloat = 0
+    @ObservationIgnored private var snapAllowed = true
+    @ObservationIgnored private var fineWork: DispatchWorkItem?
+    @ObservationIgnored private var snapWork: DispatchWorkItem?
+    @ObservationIgnored private var gen = 0
+
+    var label: String {
+        "\(formatTime(value)) (\(signedTime(value - origin)))" + (fine ? " ×¼" : "")
+    }
+
+    func begin(at t: Double) {
+        gen += 1
+        active = true; fine = false; snapAllowed = true
+        value = t; origin = t; anchorValue = t; anchorTx = 0; lastTx = 0
+        PlaybackClock.shared.scrub = t
+    }
+
+    func move(tx: CGFloat, width: CGFloat, duration d: Double, engine: PlayerEngine) {
+        guard active, d > 0 else { return }
+        lastTx = tx
+        let k = fine ? Self.fineFactor : 1
+        value = min(max(0, anchorValue + Double((tx - anchorTx) / max(1, width)) * d * k), d)
+        PlaybackClock.shared.scrub = value
+        arm(engine)
+    }
+
+    private func arm(_ engine: PlayerEngine) {
+        fineWork?.cancel(); snapWork?.cancel()
+        if fine { snapAllowed = false }
+        if !fine {
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, self.active else { return }
+                self.anchorValue = self.value; self.anchorTx = self.lastTx
+                self.fine = true
+                UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+            }
+            fineWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: w)
         }
-        work = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: w)
+        if snapAllowed {
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, self.active, let s = engine.cueStart(atTime: self.value), abs(s - self.value) > 0.05 else { return }
+                UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.8)
+                self.value = s; self.anchorValue = s; self.anchorTx = self.lastTx
+                PlaybackClock.shared.scrub = s
+            }
+            snapWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: w)
+        }
+    }
+
+    func end(engine: PlayerEngine) {
+        fineWork?.cancel(); snapWork?.cancel()
+        guard active else { return }
+        gen += 1
+        let g = gen
+        let finish = { [weak self] in
+            guard let self, self.gen == g else { return }
+            self.active = false; self.fine = false
+            PlaybackClock.shared.scrub = nil
+        }
+        // 이동이 끝나면 미리보기를 거두고 정상 표시로 (늦어지면 2초 뒤)
+        engine.seek(to: value) { finish() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish() }
     }
 }
 
@@ -459,8 +495,8 @@ struct SubtitleLines: View {
     let next: String
     /// 자막 빈 구간이면 바로 앞 줄 (첫 줄에 작고 흐리게)
     var previous: String = ""
-    /// 재생바 탐색 중이면 그 지점 자막 (다음 자막 자리에 파란색으로)
-    var preview: String? = nil
+    /// 재생바 탐색 중이면 그 지점 자막 (다음 자막 자리에 파란색, 빈 구간이면 바로 앞 줄을 옅은 파란색으로)
+    var preview: ScrubPreview? = nil
     var title: String? = nil
     var fontSize: Double = 16
     var color: Color = .primary
@@ -493,10 +529,10 @@ struct SubtitleLines: View {
             }
             .animation(.easeInOut(duration: 0.18), value: current.isEmpty)
             .frame(height: fontSize * 2.6)
-            Text(preview.map { $0.replacingOccurrences(of: "\n", with: " ") }
+            Text(preview.map { $0.text.replacingOccurrences(of: "\n", with: " ") }
                  ?? (title == nil ? next.replacingOccurrences(of: "\n", with: " ") : ""))
                 .font(.system(size: fontSize * 0.8, weight: preview == nil ? .medium : .bold))
-                .foregroundStyle(preview == nil ? color.opacity(0.5) : Color.blue)
+                .foregroundStyle(preview.map { Color.blue.opacity($0.inGap ? 0.45 : 1) } ?? color.opacity(0.5))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: true)

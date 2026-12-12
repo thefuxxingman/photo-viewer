@@ -50,7 +50,7 @@ enum AudioFX {
     nonisolated(unsafe) static var widenLevel = UserDefaults.standard.integer(forKey: widenKey)
     static var widen: Bool { widenLevel > 0 }
     nonisolated(unsafe) static var oneEar = UserDefaults.standard.integer(forKey: oneEarKey)
-    nonisolated(unsafe) static var oneEarAmt: Float = Float(UserDefaults.standard.object(forKey: oneEarAmtKey) as? Int ?? 70) / 100
+    nonisolated(unsafe) static var oneEarAmt: Float = Float(UserDefaults.standard.object(forKey: oneEarAmtKey) as? Int ?? 50) / 100
     nonisolated(unsafe) static var boost: Float = Float(max(100, UserDefaults.standard.integer(forKey: boostKey))) / 100
     /// 좌우 차이를 몇 배로
     static var widenAmount: Float { [1, 1.5, 2.0, 2.8][min(3, max(0, widenLevel))] }
@@ -66,7 +66,7 @@ enum AudioFX {
         level = d.bool(forKey: levelKey)
         widenLevel = d.integer(forKey: widenKey)
         oneEar = d.integer(forKey: oneEarKey)
-        oneEarAmt = Float(d.object(forKey: oneEarAmtKey) as? Int ?? 70) / 100
+        oneEarAmt = Float(d.object(forKey: oneEarAmtKey) as? Int ?? 50) / 100
         boost = Float(max(100, d.integer(forKey: boostKey))) / 100
         version &+= 1
         PlayerEngine.shared.applyAudioFX()
@@ -282,31 +282,19 @@ private final class FXContext {
 }
 
 /// 재생 화면 위쪽 음향 메뉴.
-/// 메뉴 안 하위 목록(프리셋 고르기)은 iOS에서 앞에 체크를 달 수 없어서, 각 기능을 '켜기/끄기(체크)' + '켜졌을 때만 보이는 옵션 목록'으로 나눴다
+/// 각 기능은 켜기/끄기(앞에 체크) 항목이고, 켜져 있으면 바로 아래에 옵션이 펼쳐진다 (하위 메뉴로 들어가지 않으므로 골라도 메뉴가 닫히지 않음)
 struct AudioFXMenu: View {
     @AppStorage(AudioFX.spatialKey) private var spatial = false
     @AppStorage(AudioFX.eqKey) private var eq = 0
     @AppStorage(AudioFX.levelKey) private var level = false
     @AppStorage(AudioFX.widenKey) private var widen = 0
-    @AppStorage(AudioFX.oneEarKey) private var oneEar = 0
-    @AppStorage(AudioFX.oneEarAmtKey) private var earAmt = 70
     @AppStorage(AudioFX.boostKey) private var boost = 100
     // 껐다 켤 때 마지막으로 고른 값으로
     @AppStorage("fxEQLast") private var eqLast = 1
     @AppStorage("fxWidenLast") private var widenLast = 2
-    @AppStorage("fxOneEarLast") private var earLast = 1
     @AppStorage("fxBoostLast") private var boostLast = 150
 
     private let widenNames = ["끄기", "약하게", "보통", "강하게"]
-    private let earNames = ["끄기", "오른쪽만 착용", "왼쪽만 착용"]
-
-    private func onOff(_ value: Binding<Int>, last: Binding<Int>, off: Int) -> Binding<Bool> {
-        Binding(get: { value.wrappedValue != off },
-                set: { on in
-                    if on { value.wrappedValue = last.wrappedValue }
-                    else { if value.wrappedValue != off { last.wrappedValue = value.wrappedValue }; value.wrappedValue = off }
-                })
-    }
 
     var body: some View {
         Menu {
@@ -314,58 +302,97 @@ struct AudioFXMenu: View {
                 Toggle(isOn: onOff($boost, last: $boostLast, off: 100)) { Label("볼륨 키우기", systemImage: "speaker.wave.3") }
                     .menuActionDismissBehavior(.disabled)
                 if boost > 100 {
-                    Picker(selection: $boost) {
+                    Picker("크기", selection: $boost) {
                         ForEach([125, 150, 175, 200], id: \.self) { Text("\($0)%").tag($0) }
-                    } label: { Text("      크기 · \(boost)%") }
-                    .pickerStyle(.menu)
+                    }
+                    .pickerStyle(.palette)
+                    .menuActionDismissBehavior(.disabled)
                 }
             }
             Section {
                 Toggle(isOn: $spatial) { Label("공간 음향", systemImage: "airpods") }
                     .menuActionDismissBehavior(.disabled)
-                Toggle(isOn: onOff($eq, last: $eqLast, off: 0)) { Label("이퀄라이저", systemImage: "slider.vertical.3") }
-                    .menuActionDismissBehavior(.disabled)
-                if eq != 0 {
-                    Picker(selection: $eq) {
-                        ForEach(AudioFX.EQ.allCases.dropFirst(), id: \.rawValue) { Text($0.name).tag($0.rawValue) }
-                    } label: { Text("      프리셋 · \(AudioFX.EQ(rawValue: eq)?.name ?? "")") }
-                    .pickerStyle(.menu)
-                }
                 Toggle(isOn: $level) { Label("소리 크기 평준화", systemImage: "waveform.path") }
                     .menuActionDismissBehavior(.disabled)
                 Toggle(isOn: onOff($widen, last: $widenLast, off: 0)) { Label("넓히기", systemImage: "arrow.left.and.right") }
                     .menuActionDismissBehavior(.disabled)
                 if widen > 0 {
-                    Picker(selection: $widen) {
+                    Picker("강도", selection: $widen) {
                         ForEach(1..<4, id: \.self) { Text(widenNames[$0]).tag($0) }
-                    } label: { Text("      강도 · \(widenNames[min(3, widen)])") }
-                    .pickerStyle(.menu)
+                    }
+                    .pickerStyle(.palette)
+                    .menuActionDismissBehavior(.disabled)
                 }
             }
-            Section("실험 기능") {
-                Toggle(isOn: onOff($oneEar, last: $earLast, off: 0)) { Label("한쪽 이어폰", systemImage: "earbuds") }
+            Section {
+                Toggle(isOn: onOff($eq, last: $eqLast, off: 0)) { Label("이퀄라이저", systemImage: "slider.vertical.3") }
                     .menuActionDismissBehavior(.disabled)
-                if oneEar > 0 {
-                    Picker(selection: $oneEar) {
-                        ForEach(1..<3, id: \.self) { Text(earNames[$0]).tag($0) }
-                    } label: { Text("      \(earNames[min(2, oneEar)])") }
-                    .pickerStyle(.menu)
-                    Picker(selection: $earAmt) {
-                        Text("약하게 (40%)").tag(40); Text("보통 (70%)").tag(70); Text("강하게 (100%)").tag(100)
-                    } label: { Text("      반대쪽 소리 · \(earAmt)%") }
-                    .pickerStyle(.menu)
+                if eq != 0 {
+                    Picker("프리셋", selection: $eq) {
+                        ForEach(AudioFX.EQ.allCases.dropFirst(), id: \.rawValue) { Text($0.name).tag($0.rawValue) }
+                    }
+                    .pickerStyle(.inline)
+                    .menuActionDismissBehavior(.disabled)
                 }
             }
         } label: {
-            Image(systemName: (spatial || eq != 0 || level || widen > 0 || oneEar > 0 || boost > 100) ? "dial.high.fill" : "dial.low")
+            Image(systemName: (spatial || eq != 0 || level || widen > 0 || boost > 100) ? "dial.high.fill" : "dial.low")
                 .font(.title3)
         }
         .onChange(of: spatial) { AudioFX.reload() }
         .onChange(of: eq) { AudioFX.reload() }
         .onChange(of: level) { AudioFX.reload() }
         .onChange(of: widen) { AudioFX.reload() }
-        .onChange(of: oneEar) { AudioFX.reload() }
-        .onChange(of: earAmt) { AudioFX.reload() }
         .onChange(of: boost) { AudioFX.reload() }
+    }
+}
+
+/// 켜기/끄기 ↔ 값 (끄면 마지막 값을 기억해 두었다가 켤 때 되살림)
+func onOff(_ value: Binding<Int>, last: Binding<Int>, off: Int) -> Binding<Bool> {
+    Binding(get: { value.wrappedValue != off },
+            set: { on in
+                if on { value.wrappedValue = last.wrappedValue }
+                else { if value.wrappedValue != off { last.wrappedValue = value.wrappedValue }; value.wrappedValue = off }
+            })
+}
+
+/// 한쪽 이어폰 (실험 기능): 음향 메뉴 왼쪽 별도 버튼
+struct OneEarMenu: View {
+    @AppStorage(AudioFX.oneEarKey) private var oneEar = 0
+    @AppStorage(AudioFX.oneEarAmtKey) private var amt = 50
+
+    var body: some View {
+        Menu {
+            Picker("착용", selection: $oneEar) {
+                Text("끄기").tag(0)
+                Text("오른쪽만 착용").tag(1)
+                Text("왼쪽만 착용").tag(2)
+            }
+            .pickerStyle(.inline)
+            .menuActionDismissBehavior(.disabled)
+            if oneEar > 0 {
+                Picker("반대쪽 소리", selection: $amt) {
+                    Text("50%").tag(50); Text("75%").tag(75); Text("100%").tag(100)
+                }
+                .pickerStyle(.palette)
+                .menuActionDismissBehavior(.disabled)
+            }
+            Section { Text("한쪽만 낀 이어폰에 반대쪽 소리를 섞어 줘요 (실험 기능)") }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: "earbuds").font(.title3)
+                    .foregroundStyle(oneEar > 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(.foreground))
+                if oneEar > 0 {
+                    Text(oneEar == 1 ? "R" : "L")
+                        .font(.system(size: 9, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .padding(2)
+                        .background(Color.accentColor, in: Circle())
+                        .offset(x: 4, y: 3)
+                }
+            }
+        }
+        .onChange(of: oneEar) { AudioFX.reload() }
+        .onChange(of: amt) { AudioFX.reload() }
     }
 }
