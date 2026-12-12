@@ -275,9 +275,9 @@ struct AudioPlayerScreen: View {
                     Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).fixedSize()
                 }
-                PlaylistButton()
                 Spacer()
                 HStack(spacing: 2) {
+                    PlaylistButton()
                     FolderJumpButton().font(.title3)
                     OneEarMenu()
                     AudioFXMenu()
@@ -669,14 +669,16 @@ struct SeekBar: View {
         .animation(.spring(duration: 0.25, bounce: 0.5), value: sc.fine)
     }
 
+    /// 구간 반복 표시: 주황 세로선 + 위에 A·B 글자 (글자가 선 폭에 눌려 잘리던 문제 수정)
     private func loopMark(at f: Double, label: String) -> some View {
         Capsule().fill(Color.orange)
             .frame(width: 3, height: 14)
-            .offset(x: width * min(1, max(0, f)) - 1.5)
             .overlay(alignment: .top) {
-                Text(label).font(.system(size: 8, weight: .heavy)).foregroundStyle(.orange)
-                    .offset(x: width * min(1, max(0, f)) - 3, y: -12)
+                Text(label).font(.system(size: 9, weight: .heavy)).foregroundStyle(.orange)
+                    .fixedSize()
+                    .offset(y: -13)
             }
+            .offset(x: width * min(1, max(0, f)) - 1.5)
     }
 }
 
@@ -685,11 +687,13 @@ struct ABRepeatButton: View {
     @EnvironmentObject var engine: PlayerEngine
     var body: some View {
         let on = engine.loopA != nil
+        let looping = engine.loopB != nil
         Button { engine.abTap() } label: {
             HStack(spacing: 2) {
                 Image(systemName: "repeat").font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(looping ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary))
                 Text("A").foregroundStyle(engine.loopA != nil ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary))
-                Text("–").foregroundStyle(.secondary)
+                Text("–").foregroundStyle(looping ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                 Text("B").foregroundStyle(engine.loopB != nil ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary))
             }
             .font(.caption.weight(.heavy))
