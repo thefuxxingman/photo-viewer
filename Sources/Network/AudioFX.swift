@@ -18,7 +18,7 @@ enum AudioFX {
     static let oneEarAmtKey = "fxOneEarAmt" // 반대쪽 소리를 몇 %로 섞을지
 
     enum EQ: Int, CaseIterable {
-        case off, bass, treble, vocal, vshape, bassCut, night
+        case off, bass, treble, vocal, vshape, bassCut
         var name: String {
             switch self {
             case .off: "끄기"
@@ -27,7 +27,6 @@ enum AudioFX {
             case .vocal: "목소리 강조"
             case .vshape: "저음 + 고음"
             case .bassCut: "저음 줄이기"
-            case .night: "작게 들을 때"
             }
         }
         /// 100Hz(저음 선반) · 400 · 1k · 3k(피크) · 8k(고음 선반) 이득(dB)
@@ -39,7 +38,6 @@ enum AudioFX {
             case .vocal: [-2, -1, 2, 4, 1]
             case .vshape: [5, 1, -2, 1, 4]
             case .bassCut: [-6, -2, 0, 0, 0]
-            case .night: [4, 1, 0, 2, 3]
             }
         }
     }
@@ -302,9 +300,9 @@ struct AudioFXMenu: View {
                 Toggle(isOn: onOff($boost, last: $boostLast, off: 100)) { Label("볼륨 키우기", systemImage: "speaker.wave.3") }
                     .menuActionDismissBehavior(.disabled)
                 if boost > 100 {
-                    Picker("크기", selection: $boost) {
+                    Picker(selection: $boost) {
                         ForEach([125, 150, 175, 200], id: \.self) { Text("\($0)%").tag($0) }
-                    }
+                    } label: { EmptyView() }
                     .pickerStyle(.palette)
                     .menuActionDismissBehavior(.disabled)
                 }
@@ -317,9 +315,9 @@ struct AudioFXMenu: View {
                 Toggle(isOn: onOff($widen, last: $widenLast, off: 0)) { Label("넓히기", systemImage: "arrow.left.and.right") }
                     .menuActionDismissBehavior(.disabled)
                 if widen > 0 {
-                    Picker("강도", selection: $widen) {
+                    Picker(selection: $widen) {
                         ForEach(1..<4, id: \.self) { Text(widenNames[$0]).tag($0) }
-                    }
+                    } label: { EmptyView() }
                     .pickerStyle(.palette)
                     .menuActionDismissBehavior(.disabled)
                 }
@@ -328,9 +326,9 @@ struct AudioFXMenu: View {
                 Toggle(isOn: onOff($eq, last: $eqLast, off: 0)) { Label("이퀄라이저", systemImage: "slider.vertical.3") }
                     .menuActionDismissBehavior(.disabled)
                 if eq != 0 {
-                    Picker("프리셋", selection: $eq) {
+                    Picker(selection: $eq) {
                         ForEach(AudioFX.EQ.allCases.dropFirst(), id: \.rawValue) { Text($0.name).tag($0.rawValue) }
-                    }
+                    } label: { EmptyView() }
                     .pickerStyle(.inline)
                     .menuActionDismissBehavior(.disabled)
                 }
@@ -363,19 +361,18 @@ struct OneEarMenu: View {
 
     var body: some View {
         Menu {
-            Picker("착용", selection: $oneEar) {
-                Text("끄기").tag(0)
-                Text("오른쪽만 착용").tag(1)
-                Text("왼쪽만 착용").tag(2)
+            Section {
+                Toggle("끄기", isOn: Binding(get: { oneEar == 0 }, set: { if $0 { oneEar = 0 } }))
+                Toggle("오른쪽만 착용", isOn: Binding(get: { oneEar == 1 }, set: { if $0 { oneEar = 1 } }))
+                    .menuActionDismissBehavior(.disabled)
+                Toggle("왼쪽만 착용", isOn: Binding(get: { oneEar == 2 }, set: { if $0 { oneEar = 2 } }))
+                    .menuActionDismissBehavior(.disabled)
             }
-            .pickerStyle(.inline)
-            .menuActionDismissBehavior(.disabled)
             if oneEar > 0 {
-                Picker("반대쪽 소리", selection: $amt) {
+                Picker(selection: $amt) {
                     Text("50%").tag(50); Text("75%").tag(75); Text("100%").tag(100)
-                }
+                } label: { EmptyView() }
                 .pickerStyle(.palette)
-                .menuActionDismissBehavior(.disabled)
             }
             Section { Text("한쪽만 낀 이어폰에 반대쪽 소리를 섞어 줘요 (실험 기능)") }
         } label: {

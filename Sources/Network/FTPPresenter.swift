@@ -77,13 +77,11 @@ struct FTPMiniPlayer: View {
     @State private var resize: CGFloat = 0
     @State private var panelH: CGFloat = 120
     @State private var dragging = false
+    @State private var dragH: CGFloat = 120
 
-    /// 범위를 벗어난 만큼은 1/3만 따라가게 (고무줄 느낌)
-    private func rubber(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
+    private func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
         guard lo <= hi else { return (lo + hi) / 2 }
-        if v < lo { return lo - (lo - v) / 3 }
-        if v > hi { return hi + (v - hi) / 3 }
-        return v
+        return min(hi, max(lo, v))
     }
 
     var body: some View {
@@ -94,22 +92,30 @@ struct FTPMiniPlayer: View {
             // 가로·세로 모두 화면 안쪽으로 (끄는 중에 벗어나면 고무줄처럼 저항)
             let halfW = w / 2
             let minX = halfW + 8 - geo.size.width / 2, maxX = geo.size.width / 2 - halfW - 8
-            let minY = panelH / 2 + 4, maxY = geo.size.height - panelH / 2 - 4
-            let x = rubber(geo.size.width / 2 + posX + drag.width, geo.size.width / 2 + minX, geo.size.width / 2 + maxX)
-            let y = rubber(geo.size.height + posY + drag.height - 60, minY, maxY)
+            // 끄는 동안은 높이 기준을 고정 (끄는 중 높이 값이 흔들려 끝까지 튀는 것 방지)
+            let h = dragging ? dragH : panelH
+            let minY = h / 2 + 4, maxY = max(minY, geo.size.height - h / 2 - 4)
+            let x = clamp(geo.size.width / 2 + posX + drag.width, geo.size.width / 2 + minX, geo.size.width / 2 + maxX)
+            let y = clamp(geo.size.height + posY + drag.height - 60, minY, maxY)
             panel(width: w)
                 .frame(width: w)
-                .scaleEffect(dragging ? 1.03 : 1)
-                .shadow(color: .black.opacity(dragging ? 0.25 : 0.12), radius: dragging ? 18 : 8, y: dragging ? 8 : 3)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                     PassthroughWindow.miniRect = $0
-                    panelH = $0.height
+                    if $0.height > 20 { panelH = $0.height }
                 }
+                .scaleEffect(dragging ? 1.03 : 1)
+                .shadow(color: .black.opacity(dragging ? 0.25 : 0.12), radius: dragging ? 18 : 8, y: dragging ? 8 : 3)
                 .position(x: x, y: y)
                 .gesture(
                     DragGesture(minimumDistance: 4, coordinateSpace: .global)
                         .onChanged { v in
-                            if !dragging { withAnimation(.snappy(duration: 0.18)) { dragging = true } }
+                            if !dragging {
+                                dragH = panelH
+                                // 지금 보이는 자리(화면 안으로 맞춰진 자리)를 기준으로 삼는다
+                                posX = x - geo.size.width / 2
+                                posY = y - geo.size.height + 60
+                                withAnimation(.snappy(duration: 0.18)) { dragging = true }
+                            }
                             drag = v.translation
                             if showControls { poke() }
                         }
@@ -119,7 +125,7 @@ struct FTPMiniPlayer: View {
                             let endY = geo.size.height + posY + v.translation.height - 60
                             let cx = min(geo.size.width / 2 + maxX, max(geo.size.width / 2 + minX, endX))
                             let cy = min(maxY, max(minY, endY))
-                            withAnimation(.smooth(duration: 0.3)) {
+                            withAnimation(.snappy(duration: 0.2)) {
                                 posX = cx - geo.size.width / 2
                                 posY = cy - geo.size.height + 60
                                 drag = .zero
@@ -396,8 +402,9 @@ struct MiniProgress: View {
 
 /// 재생바 탐색 (미니 플레이어·재생 화면 공용)
 /// - 누른 자리에서부터 상대적으로 움직인다 (막대 전체 폭 = 전체 길이)
-/// - 0.6초 멈추면 세밀 조정(¼ 속도)으로 바뀐다
-/// - 1초 멈추면 그 지점 자막 줄 시작에 자석처럼 붙는다 (세밀 조정 중 다시 움직였다면 더 붙지 않음)
+/// - 1초 멈추면 그 지점 자막 줄 시작에 자석처럼 붙는다
+/// - 거기서 1초 더 멈추면 세밀 조정(¼ 속도)으로 바뀌고, 자석에 붙기 전 원래 지점으로 돌아간다
+/// - 세밀 조정 중에는 자석이 붙지 않는다
 @Observable
 final class Scrubber {
     var active = false
@@ -409,7 +416,7 @@ final class Scrubber {
     @ObservationIgnored private var anchorValue = 0.0
     @ObservationIgnored private var anchorTx: CGFloat = 0
     @ObservationIgnored private var lastTx: CGFloat = 0
-    @ObservationIgnored private var snapAllowed = true
+    @ObservationIgnored private var preSnap: Double?
     @ObservationIgnored private var fineWork: DispatchWorkItem?
     @ObservationIgnored private var snapWork: DispatchWorkItem?
     @ObservationIgnored private var gen = 0
@@ -420,7 +427,7 @@ final class Scrubber {
 
     func begin(at t: Double) {
         gen += 1
-        active = true; fine = false; snapAllowed = true
+        active = true; fine = false; preSnap = nil
         value = t; origin = t; anchorValue = t; anchorTx = 0; lastTx = 0
         PlaybackClock.shared.scrub = t
     }
@@ -431,32 +438,35 @@ final class Scrubber {
         let k = fine ? Self.fineFactor : 1
         value = min(max(0, anchorValue + Double((tx - anchorTx) / max(1, width)) * d * k), d)
         PlaybackClock.shared.scrub = value
+        preSnap = nil
         arm(engine)
     }
 
     private func arm(_ engine: PlayerEngine) {
         fineWork?.cancel(); snapWork?.cancel()
-        if fine { snapAllowed = false }
-        if !fine {
-            let w = DispatchWorkItem { [weak self] in
-                guard let self, self.active else { return }
-                self.anchorValue = self.value; self.anchorTx = self.lastTx
-                self.fine = true
-                UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-            }
-            fineWork = w
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: w)
+        guard !fine else { return }
+        let snap = DispatchWorkItem { [weak self] in
+            guard let self, self.active, !self.fine, let s = engine.cueStart(atTime: self.value), abs(s - self.value) > 0.05 else { return }
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.8)
+            self.preSnap = self.value
+            self.set(s)
         }
-        if snapAllowed {
-            let w = DispatchWorkItem { [weak self] in
-                guard let self, self.active, let s = engine.cueStart(atTime: self.value), abs(s - self.value) > 0.05 else { return }
-                UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.8)
-                self.value = s; self.anchorValue = s; self.anchorTx = self.lastTx
-                PlaybackClock.shared.scrub = s
-            }
-            snapWork = w
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: w)
+        snapWork = snap
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: snap)
+        let toFine = DispatchWorkItem { [weak self] in
+            guard let self, self.active, !self.fine else { return }
+            if let p = self.preSnap { self.set(p); self.preSnap = nil }   // 자석 전 원래 지점으로
+            self.anchorValue = self.value; self.anchorTx = self.lastTx
+            self.fine = true
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         }
+        fineWork = toFine
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: toFine)
+    }
+
+    private func set(_ v: Double) {
+        value = v; anchorValue = v; anchorTx = lastTx
+        PlaybackClock.shared.scrub = v
     }
 
     func end(engine: PlayerEngine) {
