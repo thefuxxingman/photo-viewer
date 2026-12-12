@@ -53,7 +53,19 @@ struct ServerListView: View {
             }
 
         }
-        .onChange(of: path) { _, p in SidebarModel.shared.ftpDepth = p.count }
+        .onChange(of: path) { _, p in
+            SidebarModel.shared.ftpDepth = p.count
+            let r = FTPRouter.shared
+            r.currentPath = p
+            // 바로 가기로 들어온 폴더에서 뒤로 가면 원래 있던 화면으로
+            if let back = r.returnTo, p.count < back.depth {
+                r.returnTo = nil
+                path = back.path
+                if back.section == .photos { SidebarModel.shared.go(.photos, tab: back.tab) }
+            }
+        }
+        .onChange(of: FTPRouter.shared.jumpRequest) { _, _ in consumeJump() }
+        .onAppear { consumeJump() }
         .onChange(of: FTPRouter.shared.pendingOpen) { _, s in
             guard let s else { return }
             FTPRouter.shared.pendingOpen = nil
@@ -70,6 +82,14 @@ struct ServerListView: View {
                                           set: { if !$0 { engine.errorMessage = nil } })) {
             Button("확인", role: .cancel) {}
         } message: { Text(engine.errorMessage ?? "") }
+    }
+
+    private func consumeJump() {
+        guard let req = FTPRouter.shared.jumpRequest else { return }
+        FTPRouter.shared.jumpRequest = nil
+        let back = FTPRouter.shared.returnTo
+        path = req
+        FTPRouter.shared.returnTo = back
     }
 
     private func open(_ s: ServerConfig) {

@@ -102,12 +102,12 @@ final class LyricPiPController: NSObject, ObservableObject {
             UIRectFill(rect)
             // 위 두 줄분: 지금 자막 (한 줄이면 가운데, 길면 두 줄 + 자동 축소)
             drawText(current.replacingOccurrences(of: "\n", with: " "),
-                     in: CGRect(x: 36, y: 24, width: size.width - 72, height: size.height * 0.64),
+                     in: CGRect(x: 36, y: 20, width: size.width - 72, height: size.height * 0.60),
                      font: .systemFont(ofSize: fontPt, weight: .bold), color: .white, maxLines: 2, shrink: true)
             // 아래 한 줄분: 다음 자막 (길면 … 생략)
             if !next.isEmpty {
                 drawText(next.replacingOccurrences(of: "\n", with: " "),
-                         in: CGRect(x: 36, y: size.height * 0.70, width: size.width - 72, height: size.height * 0.24),
+                         in: CGRect(x: 36, y: size.height * 0.655, width: size.width - 72, height: size.height * 0.22),
                          font: .systemFont(ofSize: fontPt * 0.62, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
             }
         }

@@ -15,7 +15,7 @@ enum AudioSettings {
 
     static func apply(muted: Bool) {
         let s = AVAudioSession.sharedInstance()
-        if mix {
+        if mix && !PlayerEngine.shared.hasItem {
             var opts: AVAudioSession.CategoryOptions = [.mixWithOthers]
             if balance == 1 { opts.insert(.duckOthers) }
             try? s.setCategory(.playback, mode: .moviePlayback, options: opts)

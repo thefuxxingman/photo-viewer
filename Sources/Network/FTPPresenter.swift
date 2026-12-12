@@ -14,17 +14,16 @@ final class FTPPresenter {
     func showFull() { withAnimation(.snappy(duration: 0.3)) { mode = .full; dragY = 0 }; MiniWindow.shared.update() }
     func minimize() { withAnimation(.snappy(duration: 0.3)) { mode = .mini; dragY = 0 }; MiniWindow.shared.update() }
 
-    /// ㅡ: 영상은 종료, 음악은 미니 플레이어만 숨기고 계속 재생
+    /// ㅡ: 미니 플레이어만 숨기고 소리는 계속 (영상도 소리만 계속 재생). 맨 위에 한 줄 표시
     func collapse() {
-        let e = PlayerEngine.shared
-        if e.isVideo { close(); return }
-        withAnimation(.snappy) { mode = .hidden }
+        withAnimation(.snappy(duration: 0.28)) { mode = .hidden }
         MiniWindow.shared.update()
     }
 
     /// ✕: 재생까지 완전히 종료
     func close() {
         PlayerEngine.shared.stop()
+        FTPRouter.shared.playingStack = []
         withAnimation(.snappy) { mode = .none }
         MiniWindow.shared.update()
     }
@@ -88,7 +87,7 @@ struct FTPMiniPlayer: View {
             panel(width: w)
                 .frame(width: w)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                    PassthroughWindow.activeRect = $0
+                    PassthroughWindow.miniRect = $0
                     panelH = $0.height
                 }
                 .position(x: geo.size.width / 2 + posX + drag.width, y: y)
@@ -321,35 +320,66 @@ struct SubtitleLines: View {
     }
 }
 
-// MARK: - 최소화 상태 표시 (화면 맨 위, 다이나믹 아일랜드 바로 아래 한 줄)
+// MARK: - 최소화 상태 표시 (화면 맨 위, 다이나믹 아일랜드 바로 아래 한 줄. 앱 어디서나 보임)
+
+/// 한 줄 표시가 들어갈 자리 높이 (탭 화면·사진 열람 화면은 이만큼 아래로 내려서 겹치지 않게)
+let islandRoomHeight: CGFloat = 32
 
 struct NowPlayingIsland: View {
     @EnvironmentObject private var engine: PlayerEngine
 
     var body: some View {
-        let text = engine.subtitleText.isEmpty ? engine.metaTitle : engine.subtitleText.replacingOccurrences(of: "\n", with: " ")
-        Button { FTPPresenter.shared.minimize() } label: {
-            HStack(spacing: 6) {
-                Image(systemName: engine.isPlaying ? "waveform" : "pause.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .symbolEffect(.variableColor.iterative, isActive: engine.isPlaying)
-                    .foregroundStyle(.tint)
-                Text(text)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 26)
-            .background(.black, in: .capsule)
-            .foregroundStyle(.white)
-            .contentShape(Capsule())
+        let sub = engine.subtitleText.replacingOccurrences(of: "\n", with: " ")
+        let text = sub.isEmpty ? engine.metaTitle : sub
+        HStack(spacing: 6) {
+            Image(systemName: engine.isPlaying ? "waveform" : "pause.fill")
+                .font(.system(size: 10, weight: .bold))
+                .symbolEffect(.variableColor.iterative, isActive: engine.isPlaying)
+                .foregroundStyle(.tint)
+            Text(text)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
-        .buttonStyle(.plain)
-        // 양옆 툴바 버튼을 가리지 않게 가운데 폭만 쓴다
-        .padding(.horizontal, 96)
-        .padding(.top, 2)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .padding(.horizontal, 12)
+        .frame(height: 26)
+        .background(.black, in: .capsule)
+        .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 0.5))   // 검은 화면 위에서도 보이게
+        .foregroundStyle(.white)
+        .contentShape(Capsule())
+        // 탭 = 미니 플레이어, 두 번 탭 = 재생/일시정지
+        .onTapGesture(count: 2) { engine.togglePlay() }
+        .onTapGesture { FTPPresenter.shared.minimize() }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { PassthroughWindow.islandRect = $0 }
+        .padding(.horizontal, 20)
+        .padding(.top, (islandRoomHeight - 26) / 2)
+    }
+}
+
+/// 한 줄 표시가 떠 있을 때 위쪽에 자리를 비워 둔다 (내비게이션 막대가 그만큼 아래로)
+struct IslandRoom: ViewModifier {
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            if FTPPresenter.shared.mode == .hidden {
+                Color.clear.frame(height: islandRoomHeight).allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// 위쪽 별도 창의 내용: 미니 플레이어 또는 한 줄 표시
+struct TopLayer: View {
+    private var p = FTPPresenter.shared
+    var body: some View {
+        ZStack(alignment: .top) {
+            if p.mode == .mini {
+                FTPMiniPlayer().transition(.scale(scale: 0.9).combined(with: .opacity))
+            }
+            if p.mode == .hidden {
+                NowPlayingIsland().transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
@@ -394,6 +424,15 @@ enum Orientation {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
         scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait)) { _ in }
+    }
+}
+
+/// 재생 중인 파일이 있는 폴더로 바로 가기 (거기서 뒤로 가면 원래 있던 화면으로)
+struct FolderJumpButton: View {
+    var body: some View {
+        if !FTPRouter.shared.playingStack.isEmpty {
+            Button { FTPRouter.shared.jumpToPlayingFolder() } label: { Image(systemName: "folder") }
+        }
     }
 }
 
@@ -513,7 +552,8 @@ final class MiniWindow {
     private var window: PassthroughWindow?
 
     func update() {
-        let show = FTPPresenter.shared.mode == .mini
+        let mode = FTPPresenter.shared.mode
+        let show = mode == .mini || mode == .hidden
         if show {
             if let w = window {
                 // 사라지는 중이었으면 되살린다
@@ -525,7 +565,7 @@ final class MiniWindow {
             let w = PassthroughWindow(windowScene: scene)
             w.windowLevel = .alert + 1
             w.backgroundColor = .clear
-            let host = UIHostingController(rootView: FTPMiniPlayer().environmentObject(PlayerEngine.shared))
+            let host = UIHostingController(rootView: TopLayer().environmentObject(PlayerEngine.shared))
             host.view.backgroundColor = .clear
             w.rootViewController = host
             w.alpha = 0
@@ -534,12 +574,12 @@ final class MiniWindow {
             UIView.animate(withDuration: 0.2) { w.alpha = 1 }
         } else if let w = window {
             // 가볍게 줄어들며 사라지기 (창 전체를 한 번에 애니메이션 → 가벼움)
-            PassthroughWindow.activeRect = .zero
             UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
                 w.alpha = 0
                 w.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
             } completion: { [weak self] _ in
-                guard let self, FTPPresenter.shared.mode != .mini, self.window === w else { return }
+                let m = FTPPresenter.shared.mode
+                guard let self, m != .mini, m != .hidden, self.window === w else { return }
                 w.isHidden = true
                 self.window = nil
             }
@@ -548,10 +588,17 @@ final class MiniWindow {
 }
 
 final class PassthroughWindow: UIWindow {
-    /// 미니 플레이어 판이 있는 영역만 터치를 받는다
-    nonisolated(unsafe) static var activeRect: CGRect = .zero
+    /// 미니 플레이어 판(또는 한 줄 표시)이 있는 영역만 터치를 받는다
+    nonisolated(unsafe) static var miniRect: CGRect = .zero
+    nonisolated(unsafe) static var islandRect: CGRect = .zero
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard Self.activeRect.insetBy(dx: -12, dy: -12).contains(point) else { return nil }
+        let r: CGRect
+        switch FTPPresenter.shared.mode {
+        case .mini: r = Self.miniRect.insetBy(dx: -12, dy: -12)
+        case .hidden: r = Self.islandRect.insetBy(dx: -6, dy: -4)
+        default: return nil
+        }
+        guard r.contains(point) else { return nil }
         return super.hitTest(point, with: event)
     }
 }

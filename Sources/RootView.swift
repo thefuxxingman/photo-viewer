@@ -34,11 +34,13 @@ struct RootView: View {
                         NavigationStack { AlbumsScreen() }
                     }
                 }
+                .modifier(IslandRoom())
                 .opacity(side.section == .photos ? 1 : 0)
                 .allowsHitTesting(side.section == .photos)
                 // FTP: 한 번 열면 계속 살려 둔다 (사진 ↔ FTP를 오가도 위치 유지)
                 if ftpLoaded || side.section == .ftp {
                     FTPRoot()
+                        .modifier(IslandRoom())
                         .opacity(side.section == .ftp ? 1 : 0)
                         .allowsHitTesting(side.section == .ftp)
                         .onAppear { ftpLoaded = true }
@@ -53,12 +55,6 @@ struct RootView: View {
                     switch FTPPresenter.shared.mode {
                     case .full: FTPFullPlayerOverlay()
                     default: EmptyView()
-                    }
-                }
-                .overlay(alignment: .top) {
-                    // 최소화(ㅡ)한 음악: 맨 위에 한 줄로 '재생 중' 표시, 탭하면 미니 플레이어
-                    if FTPPresenter.shared.mode == .hidden && ftpEngine.hasItem && viewer.session == nil {
-                        NowPlayingIsland()
                     }
                 }
                 .overlay { SidebarOverlay() }
@@ -80,6 +76,9 @@ struct RootView: View {
                 .overlay {
                     if let session = viewer.session {
                         ViewerHost(session: session).id(session.id)
+                            .modifier(IslandRoom())
+                            .opacity(side.section == .photos ? 1 : 0)
+                            .allowsHitTesting(side.section == .photos)
                     }
                 }
             case .notDetermined:

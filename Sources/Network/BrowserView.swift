@@ -116,6 +116,8 @@ struct BrowserView: View {
             guard item.isNativePlayable else { unsupported = item; return }
             if engine.current == item { showPlayer = true; return }
             engine.play(item, folder: items, server: target.server)
+            let depth = stack.firstIndex(of: target).map { $0 + 1 } ?? stack.count
+            FTPRouter.shared.playingStack = Array(stack.prefix(depth))
             showPlayer = true
         case .subtitle:
             // 재생 중인 항목에 자막 수동 적용

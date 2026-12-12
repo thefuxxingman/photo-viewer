@@ -19,6 +19,7 @@ final class SidebarModel {
     func close() { withAnimation(.snappy(duration: 0.25)) { isOpen = false; dragX = nil } }
 
     func go(_ s: Section, tab t: Int? = nil) {
+        FTPRouter.shared.returnTo = nil
         withAnimation(.easeInOut(duration: 0.2)) {
             section = s
             if let t { tab = t }
@@ -146,6 +147,28 @@ struct SidebarOverlay: View {
 final class FTPRouter {
     static let shared = FTPRouter()
     var pendingOpen: ServerConfig?
+    /// 재생 중인 파일이 있는 폴더까지의 경로
+    var playingStack: [BrowseTarget] = []
+    /// FTP 화면이 이 경로로 이동해야 함
+    var jumpRequest: [BrowseTarget]?
+    /// FTP 화면의 지금 경로 (ServerListView가 알려 줌)
+    @ObservationIgnored var currentPath: [BrowseTarget] = []
+
+    /// 폴더로 바로 가기 전에 있던 곳: 그 폴더에서 뒤로 가면 여기로 돌아온다
+    struct Return { let section: SidebarModel.Section; let tab: Int; let path: [BrowseTarget]; let depth: Int }
+    @ObservationIgnored var returnTo: Return?
+
+    func jumpToPlayingFolder() {
+        let target = playingStack
+        guard !target.isEmpty else { return }
+        let m = SidebarModel.shared
+        let back = Return(section: m.section, tab: m.tab, path: currentPath, depth: target.count)
+        FTPPresenter.shared.minimize()
+        m.go(.ftp)
+        // 이미 그 폴더에 있었다면 돌아갈 곳이 따로 없다
+        returnTo = (back.section == .ftp && back.path == target) ? nil : back
+        jumpRequest = target
+    }
 }
 
 /// 화면 왼쪽 끝에서 오른쪽으로 밀면 사이드 탭. 들어간 화면(뒤로 가기가 있는 곳)에서는 동작하지 않는다

@@ -102,20 +102,25 @@ final class VideoModel {
         player.play()
         isPlaying = true
         MixPolicy.photoVideoStarted()
+        NowPlayingHub.photoStarted(self)
     }
-    func pause() { player.pause(); isPlaying = false; MixPolicy.photoVideoStopped() }
+    func pause() { player.pause(); isPlaying = false; MixPolicy.photoVideoStopped(); NowPlayingHub.photoStopped(self) }
+    /// 화면에서 사라질 때 (제어센터 주인 반납)
+    func closed() { NowPlayingHub.photoClosed(self) }
     func toggle() { isPlaying ? pause() : play() }
     func setMuted(_ m: Bool) {
         isMuted = m
         if isPlaying { AudioSettings.apply(muted: m) }
         player.volume = AudioSettings.videoVolume
         player.isMuted = m
+        if isPlaying { NowPlayingHub.photoStarted(self) }
     }
     /// s: 한 바퀴 안에서의 위치
     func seek(_ s: Double) {
         time = s
         let base = duration > 0 ? (rawTime / duration).rounded(.down) * duration : 0
         player.seek(to: CMTime(seconds: base + s, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        if NowPlayingHub.photo === self { NowPlayingHub.publishPhoto() }
     }
 }
 
@@ -159,6 +164,7 @@ struct VideoPage: View {
 
     private func deactivate(_ m: VideoModel) {
         m.pause()
+        m.closed()
         if hub.active === m { hub.active = nil }
     }
 }

@@ -100,6 +100,7 @@ struct VideoPlayerScreen: View {
                     Button { FTPPresenter.shared.minimize() } label: { Image(systemName: "chevron.down").font(.title2) }
                     Text(engine.current?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
                     Spacer()
+                    FolderJumpButton().font(.title3)
                     SubtitleMenu(showFontSize: true)
                     LandscapeButton().font(.title3)
                     if pip.isPossible {
@@ -166,6 +167,7 @@ struct AudioPlayerScreen: View {
                     Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                FolderJumpButton().font(.title3).padding(.trailing, 8)
                 SubtitleMenu(showFontSize: false)
             }
             .padding(.horizontal)

@@ -8,6 +8,7 @@ struct PhotoViewerApp: App {
 
     init() {
         AudioSettings.apply(muted: true)
+        NowPlayingHub.setup()
     }
 
     var body: some Scene {

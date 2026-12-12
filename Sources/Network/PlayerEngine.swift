@@ -343,6 +343,8 @@ final class PlayerEngine: ObservableObject {
         lyricPiP.invalidate()
 
         guard current != nil else { return }
+        // 사진 동영상이 소리 내며 재생 중이면 그쪽이 제어센터를 쓴다
+        if MainActor.assumeIsolated({ NowPlayingHub.photo != nil }) { return }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: metaTitle,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
@@ -357,16 +359,36 @@ final class PlayerEngine: ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
+    /// 제어센터 정보를 다시 올린다 (사진 동영상이 주인 자리를 내놓았을 때)
+    func refreshNowPlaying() { syncExternal() }
+
+    private func photo() -> VideoModel? { MainActor.assumeIsolated { NowPlayingHub.photo } }
+
     private func setupRemoteCommands() {
         let c = MPRemoteCommandCenter.shared()
-        c.playCommand.addTarget { [weak self] _ in self?.resume(); return .success }
-        c.pauseCommand.addTarget { [weak self] _ in self?.pause(); return .success }
-        c.togglePlayPauseCommand.addTarget { [weak self] _ in self?.togglePlay(); return .success }
-        c.nextTrackCommand.addTarget { [weak self] _ in self?.next(); return .success }
-        c.previousTrackCommand.addTarget { [weak self] _ in self?.previous(); return .success }
+        c.playCommand.addTarget { [weak self] _ in
+            if let v = self?.photo() { MainActor.assumeIsolated { v.play() } } else { self?.resume() }; return .success
+        }
+        c.pauseCommand.addTarget { [weak self] _ in
+            if let v = self?.photo() { MainActor.assumeIsolated { v.pause() } } else { self?.pause() }; return .success
+        }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in
+            if let v = self?.photo() { MainActor.assumeIsolated { v.toggle() } } else { self?.togglePlay() }; return .success
+        }
+        c.nextTrackCommand.addTarget { [weak self] _ in
+            guard self?.photo() == nil else { return .commandFailed }
+            self?.next(); return .success
+        }
+        c.previousTrackCommand.addTarget { [weak self] _ in
+            guard self?.photo() == nil else { return .commandFailed }
+            self?.previous(); return .success
+        }
         c.changePlaybackPositionCommand.addTarget { [weak self] e in
             guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            self?.seek(to: e.positionTime); return .success
+            if let v = self?.photo() {
+                MainActor.assumeIsolated { v.seek(v.duration > 0 ? e.positionTime.truncatingRemainder(dividingBy: v.duration) : e.positionTime) }
+            } else { self?.seek(to: e.positionTime) }
+            return .success
         }
     }
 }
