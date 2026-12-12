@@ -83,9 +83,10 @@ struct BrowserView: View {
         return ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 4) {
-                    Button { stack = [] } label: { Image(systemName: "house.fill") }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 6)
+                    Button { stack = [] } label: {
+                        Image(systemName: "house.fill").frame(width: 40, height: 34).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     ForEach(Array(crumbs.enumerated()), id: \.offset) { i, c in
                         Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
                         Button {
@@ -94,6 +95,9 @@ struct BrowserView: View {
                             Text(c.title).lineLimit(1)
                                 .fontWeight(i == crumbs.count - 1 ? .semibold : .regular)
                                 .foregroundStyle(i == crumbs.count - 1 ? Color.primary : Color.accentColor)
+                                .padding(.horizontal, 4)
+                                .frame(minHeight: 34)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .id(i)

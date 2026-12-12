@@ -336,6 +336,7 @@ struct AudioFXMenu: View {
         } label: {
             Image(systemName: (spatial || eq != 0 || level || widen > 0 || boost > 100) ? "dial.high.fill" : "dial.low")
                 .font(.title3)
+                .frame(width: 40, height: 40).contentShape(Rectangle())
         }
         .onChange(of: spatial) { AudioFX.reload() }
         .onChange(of: eq) { AudioFX.reload() }
@@ -388,6 +389,7 @@ struct OneEarMenu: View {
                         .offset(x: 4, y: 3)
                 }
             }
+            .frame(width: 40, height: 40).contentShape(Rectangle())
         }
         .onChange(of: oneEar) { AudioFX.reload() }
         .onChange(of: amt) { AudioFX.reload() }

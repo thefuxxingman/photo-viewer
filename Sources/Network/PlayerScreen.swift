@@ -51,12 +51,8 @@ struct VideoPlayerScreen: View {
 
             // 제스처 층: 좌/우 두 번 탭 = ∓10초, 탭 = 컨트롤, 두 손가락 = 확대·이동, 한 손가락 좌우로 밀기 = 그만큼 이동
             HStack(spacing: 0) {
-                Color.clear.contentShape(Rectangle())
-                    .onTapGesture(count: 2) { if zoom.isZoomed { zoom.reset() } else { engine.seek(by: -10); flash() } }
-                    .onTapGesture { toggleControls() }
-                Color.clear.contentShape(Rectangle())
-                    .onTapGesture(count: 2) { if zoom.isZoomed { zoom.reset() } else { engine.seek(by: 10); flash() } }
-                    .onTapGesture { toggleControls() }
+                Color.clear.contentShape(Rectangle()).onTapGesture { tapped(side: -1) }
+                Color.clear.contentShape(Rectangle()).onTapGesture { tapped(side: 1) }
             }
             .ignoresSafeArea()
             .gesture(TwoFingerZoom(onPinch: { zoom.pinch($0) }, onPan: { zoom.pan($0) }, onEnd: { zoom.end() }))
@@ -99,10 +95,10 @@ struct VideoPlayerScreen: View {
                     VStack(spacing: 6) {
                         if subEditing {
                             HStack(spacing: 10) {
-                                Button { subFontSize = max(12, subFontSize - 2); keepEditing() } label: { Image(systemName: "textformat.size.smaller") }
+                                Button { subFontSize = max(12, subFontSize - 2); keepEditing() } label: { Image(systemName: "textformat.size.smaller").frame(width: 36, height: 32).contentShape(Rectangle()) }
                                 Text("\(Int(subFontSize))").font(.caption.monospacedDigit())
-                                Button { subFontSize = min(56, subFontSize + 2); keepEditing() } label: { Image(systemName: "textformat.size.larger") }
-                                Button { subOffsetY = 0; keepEditing() } label: { Image(systemName: "arrow.counterclockwise") }
+                                Button { subFontSize = min(56, subFontSize + 2); keepEditing() } label: { Image(systemName: "textformat.size.larger").frame(width: 36, height: 32).contentShape(Rectangle()) }
+                                Button { subOffsetY = 0; keepEditing() } label: { Image(systemName: "arrow.counterclockwise").frame(width: 36, height: 32).contentShape(Rectangle()) }
                             }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12).padding(.vertical, 6)
@@ -206,6 +202,21 @@ struct VideoPlayerScreen: View {
         let w = DispatchWorkItem { withAnimation { subEditing = false } }
         subEditWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
+    }
+
+    /// 한 번 탭은 기다리지 않고 바로 조작 패널을 열고 닫는다.
+    /// 0.3초 안에 같은 쪽을 한 번 더 탭하면 두 번 탭: 패널은 원래대로 되돌리고 ∓10초 (확대 중이면 원래 크기로)
+    @State private var lastTap: (Date, Int) = (.distantPast, 0)
+    private func tapped(side: Int) {
+        let now = Date()
+        if now.timeIntervalSince(lastTap.0) < 0.3 && lastTap.1 == side {
+            lastTap = (.distantPast, 0)
+            withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }   // 첫 탭에서 바꾼 것 되돌리기
+            if zoom.isZoomed { zoom.reset() } else { engine.seek(by: Double(10 * side)); flash() }
+            return
+        }
+        lastTap = (now, side)
+        toggleControls()
     }
 
     private func toggleControls() {
@@ -339,6 +350,8 @@ struct LyricList: View {
                             .foregroundStyle(i == shownIndex ? (pv.map { Color.blue.opacity($0.inGap ? 0.45 : 1) } ?? Color.primary) : Color.secondary)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())   // 글자 사이 빈 곳까지 눌리게
                             .id(i)
                             .onTapGesture { engine.seek(to: cue.start + engine.subtitleOffset + 0.02) }
                     }
@@ -542,18 +555,6 @@ struct SeekBar: View {
             .frame(height: sc.active ? (sc.fine ? 14 : 10) : 5)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
             .frame(height: 16)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { v in
-                        if !sc.active {
-                            sc.begin(at: PlaybackClock.shared.time)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        }
-                        sc.move(tx: v.translation.width, width: width, duration: d, engine: engine)
-                    }
-                    .onEnded { _ in sc.end(engine: engine) }
-            )
             HStack {
                 Text(sc.active ? sc.label : formatTime(shown))
                     .foregroundStyle(sc.active ? AnyShapeStyle(Color.blue) : AnyShapeStyle(.secondary))
@@ -563,6 +564,21 @@ struct SeekBar: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
         }
+        // 막대·시간 줄·막대 위 여백까지 넉넉히 잡는다 (막대 살짝 위를 잡으면 화면 밀기가 먼저 반응하던 문제)
+        .padding(.top, 18)
+        .contentShape(Rectangle())
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { v in
+                    if !sc.active {
+                        sc.begin(at: PlaybackClock.shared.time)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                    sc.move(tx: v.translation.width, width: width, duration: d, engine: engine)
+                }
+                .onEnded { _ in sc.end(engine: engine) }
+        )
+        .padding(.top, -18)
         .animation(.spring(duration: 0.28, bounce: 0.45), value: sc.active)
         .animation(.spring(duration: 0.25, bounce: 0.5), value: sc.fine)
     }
@@ -581,6 +597,8 @@ struct SpeedMenu: View {
             }
         } label: {
             Text(label(engine.rate))
+                .frame(minWidth: 44, minHeight: 36)
+                .contentShape(Rectangle())
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Color.secondary.opacity(0.25), in: Capsule())
@@ -620,6 +638,7 @@ struct SubtitleMenu: View {
             }
         } label: {
             Image(systemName: engine.subtitle == nil ? "captions.bubble" : "captions.bubble.fill").font(.title3)
+                .frame(width: 40, height: 40).contentShape(Rectangle())
         }
     }
 }

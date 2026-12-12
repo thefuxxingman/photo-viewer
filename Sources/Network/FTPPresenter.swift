@@ -157,6 +157,7 @@ struct FTPMiniPlayer: View {
     @State private var showControls = false
     @State private var showSettings = false
     @State private var nextRect: CGRect = .zero
+    @State private var lastTap = Date.distantPast
     @State private var hideWork: DispatchWorkItem?
 
     /// 3초 뒤 조작 줄 접기 (설정을 열어 둔 동안은 접지 않음)
@@ -208,8 +209,10 @@ struct FTPMiniPlayer: View {
             }
             .contentShape(Rectangle())
             .coordinateSpace(name: "miniContent")
-            .onTapGesture(count: 2) { FTPPresenter.shared.showFull() }
             .onTapGesture(count: 1, coordinateSpace: .named("miniContent")) { p in
+                // 한 번 탭은 기다리지 않고 바로 반응. 0.3초 안에 한 번 더 탭하면 전체 화면
+                if Date().timeIntervalSince(lastTap) < 0.3 { lastTap = .distantPast; FTPPresenter.shared.showFull(); return }
+                lastTap = Date()
                 // 다음 자막 글자 위 = 그 자막으로 이동, 나머지 = 조작 줄 열고 닫기
                 if !engine.isVideo && !engine.nextSubtitleText.isEmpty && nextRect.insetBy(dx: -6, dy: -4).contains(p) {
                     engine.seekToNextSubtitle()
@@ -415,8 +418,8 @@ struct MiniProgress: View {
 /// 재생바 탐색 (미니 플레이어·재생 화면 공용)
 /// - 누른 자리에서부터 상대적으로 움직인다 (막대 전체 폭 = 전체 길이)
 /// - 1초 멈추면 그 지점 자막 줄 시작에 자석처럼 붙는다
-/// - 붙고 나서 2초 더 멈추면 세밀 조정(¼ 속도)으로 바뀌고, 자석에 붙기 전 원래 지점으로 돌아간다
-/// - 붙을 자막이 없으면(영상 등) 2초 멈추면 바로 세밀 조정
+/// - 붙고 나서 1초 더 멈추면 세밀 조정(¼ 속도)으로 바뀌고, 자석에 붙기 전 원래 지점으로 돌아간다
+/// - 붙을 자막이 없으면(영상 등) 1초 멈추면 바로 세밀 조정
 /// - 세밀 조정 중에는 자석이 붙지 않는다
 @Observable
 final class Scrubber {
@@ -477,11 +480,11 @@ final class Scrubber {
                 UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.8)
                 self.preSnap = self.value
                 self.set(s)
-                // 붙고 나서 2초 더 멈추면 세밀 조정
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: toFine)
-            } else {
-                // 붙을 자막이 없으면 처음 멈춘 때부터 2초
+                // 붙고 나서 1초 더 멈추면 세밀 조정
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: toFine)
+            } else {
+                // 붙을 자막이 없으면 멈춘 지 1초에 바로 세밀 조정
+                toFine.perform()
             }
         }
         snapWork = snap
@@ -759,7 +762,9 @@ enum Orientation {
 struct FolderJumpButton: View {
     var body: some View {
         if !FTPRouter.shared.playingStack.isEmpty {
-            Button { FTPRouter.shared.jumpToPlayingFolder() } label: { Image(systemName: "folder") }
+            Button { FTPRouter.shared.jumpToPlayingFolder() } label: {
+                Image(systemName: "folder").frame(width: 40, height: 40).contentShape(Rectangle())
+            }
         }
     }
 }
@@ -768,6 +773,7 @@ struct LandscapeButton: View {
     var body: some View {
         Button { Orientation.toggle() } label: {
             Image(systemName: "arrow.trianglehead.2.clockwise.rotate.90")
+                .frame(width: 40, height: 40).contentShape(Rectangle())
         }
     }
 }
