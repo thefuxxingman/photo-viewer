@@ -46,6 +46,8 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var subtitle: SubtitleTrack?
     @Published private(set) var subtitleText = ""
     @Published private(set) var nextSubtitleText = ""
+    /// 자막 빈 구간일 때 바로 앞 줄 (미니 플레이어·PIP 첫 줄에 작게)
+    @Published private(set) var prevSubtitleText = ""
     @Published private(set) var lyricIndex: Int?
     @Published var subtitleOffset: Double = 0 { didSet { refreshSubtitle(force: true) } }
 
@@ -265,6 +267,7 @@ final class PlayerEngine: ObservableObject {
         guard let sub = subtitle else {
             if !subtitleText.isEmpty { subtitleText = "" }
             if !nextSubtitleText.isEmpty { nextSubtitleText = "" }
+            if !prevSubtitleText.isEmpty { prevSubtitleText = "" }
             return
         }
         let t = currentTime - subtitleOffset
@@ -275,6 +278,8 @@ final class PlayerEngine: ObservableObject {
         let nIdx = (li ?? -1) + 1
         let nText = nIdx < sub.cues.count ? sub.cues[nIdx].text : ""
         if nText != nextSubtitleText { nextSubtitleText = nText }
+        let pText = (text.isEmpty && !sub.isLyrics) ? (li.map { sub.cues[$0].text } ?? "") : ""
+        if pText != prevSubtitleText { prevSubtitleText = pText }
 
         if current?.kind == .audio {
             let cur: String
@@ -288,7 +293,7 @@ final class PlayerEngine: ObservableObject {
                 let ni = (li ?? -1) + 1
                 nxt = ni < sub.cues.count ? sub.cues[ni].text : ""
             }
-            lyricPiP.render(current: cur, next: nxt, force: force)
+            lyricPiP.render(current: cur, next: nxt, previous: cur.isEmpty ? pText : "", force: force)
         }
     }
 

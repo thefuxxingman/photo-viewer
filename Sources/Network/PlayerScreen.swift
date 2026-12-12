@@ -159,6 +159,7 @@ struct VideoPlayerScreen: View {
 
 struct AudioPlayerScreen: View {
     @EnvironmentObject var engine: PlayerEngine
+    @State private var recenter = 0
     @ObservedObject private var pip = PlayerEngine.shared.lyricPiP
 
     var body: some View {
@@ -192,7 +193,7 @@ struct AudioPlayerScreen: View {
                         }
                     }
                     .padding(.horizontal)
-                LyricList(track: sub)
+                LyricList(track: sub, recenter: recenter)
             } else {
                 Spacer()
                 artwork
@@ -200,7 +201,9 @@ struct AudioPlayerScreen: View {
             }
 
             VStack(spacing: 4) {
+                // 제목을 탭하면 가사가 지금 줄로 돌아온다
                 Text(engine.metaTitle).font(.title3.weight(.bold)).lineLimit(2).multilineTextAlignment(.center)
+                    .onTapGesture { recenter += 1 }
                 if !engine.metaArtist.isEmpty {
                     Text(engine.metaArtist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -244,14 +247,18 @@ struct AudioPlayerScreen: View {
 struct LyricList: View {
     @EnvironmentObject var engine: PlayerEngine
     let track: SubtitleTrack
+    /// 값이 바뀌면 현재 줄로 돌아간다 (제목 탭)
+    var recenter = 0
+    /// 손으로 스크롤한 뒤엔 잠시 따라가지 않는다
+    @State private var followPausedUntil = Date.distantPast
 
     var body: some View {
-        // 재생바를 끌어 탐색 중이면 그 지점 줄을 파란색으로 보여 준다
+        // 재생바를 끌어 탐색 중이면 그 지점 줄을 파란색으로 보여 준다 (빈 구간이면 평소처럼)
         let preview = PlaybackClock.shared.scrub.flatMap { t -> Int? in
             guard let i = engine.lyricIndex(atTime: t), track.cues[i].end + engine.subtitleOffset > t else { return nil }
             return i
         }
-        let shownIndex = PlaybackClock.shared.scrub != nil ? preview : engine.lyricIndex
+        let shownIndex = preview ?? engine.lyricIndex
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 14) {
@@ -262,19 +269,32 @@ struct LyricList: View {
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
                             .id(i)
-                            .onTapGesture { engine.seek(to: cue.start + engine.subtitleOffset) }
+                            .onTapGesture { engine.seek(to: cue.start + engine.subtitleOffset + 0.02) }
                     }
                 }
                 .padding(.vertical, 40)
                 .padding(.horizontal)
             }
-            .onChange(of: engine.lyricIndex) { idx in
-                guard PlaybackClock.shared.scrub == nil, let idx else { return }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting || phase == .decelerating { followPausedUntil = Date().addingTimeInterval(8) }
+            }
+            .onAppear {
+                // 다시 들어왔을 때 맨 위가 아니라 지금 줄이 보이게
+                guard let idx = engine.lyricIndex else { return }
+                DispatchQueue.main.async { proxy.scrollTo(idx, anchor: .center) }
+            }
+            .onChange(of: engine.lyricIndex) { _, idx in
+                guard PlaybackClock.shared.scrub == nil, Date() > followPausedUntil, let idx else { return }
                 withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(idx, anchor: .center) }
             }
-            .onChange(of: preview) { idx in
+            .onChange(of: preview) { _, idx in
                 guard let idx else { return }
                 withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(idx, anchor: .center) }
+            }
+            .onChange(of: recenter) { _, _ in
+                followPausedUntil = .distantPast
+                guard let idx = engine.lyricIndex else { return }
+                withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(idx, anchor: .center) }
             }
         }
         .mask(LinearGradient(colors: [.clear, .black, .black, .clear], startPoint: .top, endPoint: .bottom))

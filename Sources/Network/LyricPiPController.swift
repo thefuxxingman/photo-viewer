@@ -27,6 +27,7 @@ final class LyricPiPController: NSObject, ObservableObject {
     private var lastKey = ""
     private var lastCurrent = ""
     private var lastNext = ""
+    private var lastPrev = ""
     private var wasPlayingBeforeStop = false
     private var lastSkip = Date.distantPast
 
@@ -55,14 +56,14 @@ final class LyricPiPController: NSObject, ObservableObject {
             DispatchQueue.main.async { self?.isPossible = c.isPictureInPicturePossible }
         }
         pip = c
-        render(current: lastCurrent, next: lastNext, force: true)
+        render(current: lastCurrent, next: lastNext, previous: lastPrev, force: true)
     }
 
     func setEnabled(_ on: Bool) {
         isEnabled = on
         pip?.canStartPictureInPictureAutomaticallyFromInline = on
         if !on, let pip, pip.isPictureInPictureActive { pip.stopPictureInPicture() }
-        if on { render(current: lastCurrent, next: lastNext, force: true) }
+        if on { render(current: lastCurrent, next: lastNext, previous: lastPrev, force: true) }
     }
 
     func toggle() {
@@ -83,16 +84,16 @@ final class LyricPiPController: NSObject, ObservableObject {
 
     // MARK: 렌더링
 
-    func render(current: String, next: String, force: Bool = false) {
-        lastCurrent = current; lastNext = next
-        let key = "\(title)\u{1}\(artist)\u{1}\(current)\u{1}\(next)"
+    func render(current: String, next: String, previous: String = "", force: Bool = false) {
+        lastCurrent = current; lastNext = next; lastPrev = previous
+        let key = "\(title)\u{1}\(artist)\u{1}\(current)\u{1}\(next)\u{1}\(previous)"
         guard force || key != lastKey else { return }
         lastKey = key
-        guard let pb = drawFrame(current: current, next: next) else { return }
+        guard let pb = drawFrame(current: current, next: next, previous: previous) else { return }
         enqueue(pb)
     }
 
-    private func drawFrame(current: String, next: String) -> CVPixelBuffer? {
+    private func drawFrame(current: String, next: String, previous: String = "") -> CVPixelBuffer? {
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
         fmt.opaque = true
@@ -101,6 +102,12 @@ final class LyricPiPController: NSObject, ObservableObject {
         let image = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
             UIColor.black.setFill()
             UIRectFill(rect)
+            // 자막 빈 구간: 첫 줄에 바로 앞 줄을 작고 흐리게 (다음 줄과 같은 모양)
+            if current.isEmpty && !previous.isEmpty {
+                drawText(previous.replacingOccurrences(of: "\n", with: " "),
+                         in: CGRect(x: 36, y: 20, width: size.width - 72, height: size.height * 0.22),
+                         font: .systemFont(ofSize: fontPt * 0.62, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
+            }
             // 위 두 줄분: 지금 자막 (한 줄이면 가운데, 길면 두 줄 + 자동 축소)
             drawText(current.replacingOccurrences(of: "\n", with: " "),
                      in: CGRect(x: 36, y: 20, width: size.width - 72, height: size.height * 0.60),
@@ -236,7 +243,7 @@ extension LyricPiPController: AVPictureInPictureControllerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isActive = true
-            self.render(current: self.lastCurrent, next: self.lastNext, force: true)
+            self.render(current: self.lastCurrent, next: self.lastNext, previous: self.lastPrev, force: true)
         }
     }
 

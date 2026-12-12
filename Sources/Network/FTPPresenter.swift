@@ -76,29 +76,57 @@ struct FTPMiniPlayer: View {
     @State private var drag: CGSize = .zero
     @State private var resize: CGFloat = 0
     @State private var panelH: CGFloat = 120
+    @State private var dragging = false
+
+    /// 범위를 벗어난 만큼은 1/3만 따라가게 (고무줄 느낌)
+    private func rubber(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
+        guard lo <= hi else { return (lo + hi) / 2 }
+        if v < lo { return lo - (lo - v) / 3 }
+        if v > hi { return hi + (v - hi) / 3 }
+        return v
+    }
 
     var body: some View {
         GeometryReader { geo in
             let maxW = geo.size.width - 16
             let w = min(maxW, max(220, width + resize))
             // 판 가운데 기준으로 놓되, 펼쳐져도 화면 밖으로 나가지 않게
-            let rawY = geo.size.height + posY + drag.height - 60
-            let y = min(geo.size.height - panelH / 2 - 4, max(panelH / 2 + 4, rawY))
+            // 가로·세로 모두 화면 안쪽으로 (끄는 중에 벗어나면 고무줄처럼 저항)
+            let halfW = w / 2
+            let minX = halfW + 8 - geo.size.width / 2, maxX = geo.size.width / 2 - halfW - 8
+            let minY = panelH / 2 + 4, maxY = geo.size.height - panelH / 2 - 4
+            let x = rubber(geo.size.width / 2 + posX + drag.width, geo.size.width / 2 + minX, geo.size.width / 2 + maxX)
+            let y = rubber(geo.size.height + posY + drag.height - 60, minY, maxY)
             panel(width: w)
                 .frame(width: w)
+                .scaleEffect(dragging ? 1.03 : 1)
+                .shadow(color: .black.opacity(dragging ? 0.25 : 0.12), radius: dragging ? 18 : 8, y: dragging ? 8 : 3)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                     PassthroughWindow.miniRect = $0
                     panelH = $0.height
                 }
-                .position(x: geo.size.width / 2 + posX + drag.width, y: y)
+                .position(x: x, y: y)
                 .gesture(
-                    DragGesture()
-                        .onChanged { drag = $0.translation; if showControls { poke() } }
+                    DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                        .onChanged { v in
+                            if !dragging { withAnimation(.snappy(duration: 0.18)) { dragging = true } }
+                            drag = v.translation
+                            if showControls { poke() }
+                        }
                         .onEnded { v in
-                            posX += v.translation.width
-                            posY = min(-40, max(-geo.size.height + 140, posY + v.translation.height))
-                            posX = min(geo.size.width / 2 - w / 2, max(-geo.size.width / 2 + w / 2, posX))
-                            drag = .zero
+                            // 놓을 때 손의 속도만큼 조금 더 미끄러진 뒤 화면 안쪽에 부드럽게 멈춘다
+                            let fling = CGSize(width: (v.predictedEndTranslation.width - v.translation.width) * 0.25,
+                                               height: (v.predictedEndTranslation.height - v.translation.height) * 0.25)
+                            let endX = geo.size.width / 2 + posX + v.translation.width + fling.width
+                            let endY = geo.size.height + posY + v.translation.height + fling.height - 60
+                            let cx = min(geo.size.width / 2 + maxX, max(geo.size.width / 2 + minX, endX))
+                            let cy = min(maxY, max(minY, endY))
+                            withAnimation(.interpolatingSpring(stiffness: 260, damping: 26)) {
+                                posX = cx - geo.size.width / 2
+                                posY = cy - geo.size.height + 60
+                                drag = .zero
+                                dragging = false
+                            }
                         }
                 )
                 // 폭 조절 제스처는 이동과 같은 높이에 나란히 (안쪽에 두면 한 손가락 이동을 끝날 때까지 막아 버림)
@@ -153,6 +181,7 @@ struct FTPMiniPlayer: View {
                 } else {
                     SubtitleLines(current: engine.subtitleText,
                                   next: engine.nextSubtitleText,
+                                  previous: engine.prevSubtitleText,
                                   preview: PlaybackClock.shared.scrub.flatMap { t in
                                       // 그 지점에 떠 있는 자막만. 빈 구간이면 평소처럼 다음 줄
                                       let s = engine.subtitlePreview(at: t, exact: true); return s.isEmpty ? nil : s },
@@ -397,7 +426,7 @@ final class Magnet {
     private var work: DispatchWorkItem?
     func cancel() { work?.cancel(); work = nil }
 
-    /// 움직일 때마다 부른다. 0.45초 동안 더 안 움직이면 그 지점 자막 줄 시작으로 붙인다
+    /// 움직일 때마다 부른다. 1초 동안 더 안 움직이면 그 지점 자막 줄 시작으로 붙인다
     func arm(engine: PlayerEngine, snap: @escaping (Double) -> Void) {
         work?.cancel()
         let w = DispatchWorkItem {
@@ -406,7 +435,7 @@ final class Magnet {
             snap(s)
         }
         work = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: w)
     }
 }
 
@@ -428,6 +457,8 @@ func signedTime(_ d: Double) -> String {
 struct SubtitleLines: View {
     let current: String
     let next: String
+    /// 자막 빈 구간이면 바로 앞 줄 (첫 줄에 작고 흐리게)
+    var previous: String = ""
     /// 재생바 탐색 중이면 그 지점 자막 (다음 자막 자리에 파란색으로)
     var preview: String? = nil
     var title: String? = nil
@@ -438,14 +469,30 @@ struct SubtitleLines: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Text(title ?? current.replacingOccurrences(of: "\n", with: " "))
-                .font(.system(size: fontSize, weight: .bold))
-                .foregroundStyle(color)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.45)
-                .frame(maxWidth: .infinity)
-                .frame(height: fontSize * 2.6)
+            ZStack(alignment: .top) {
+                if title == nil && current.isEmpty && !previous.isEmpty {
+                    // 빈 구간: 지난 줄을 첫 줄에 작게
+                    Text(previous.replacingOccurrences(of: "\n", with: " "))
+                        .font(.system(size: fontSize * 0.8, weight: .medium))
+                        .foregroundStyle(color.opacity(0.5))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity)
+                        .transition(.opacity)
+                } else {
+                    Text(title ?? current.replacingOccurrences(of: "\n", with: " "))
+                        .font(.system(size: fontSize, weight: .bold))
+                        .foregroundStyle(color)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.45)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.18), value: current.isEmpty)
+            .frame(height: fontSize * 2.6)
             Text(preview.map { $0.replacingOccurrences(of: "\n", with: " ") }
                  ?? (title == nil ? next.replacingOccurrences(of: "\n", with: " ") : ""))
                 .font(.system(size: fontSize * 0.8, weight: preview == nil ? .medium : .bold))
