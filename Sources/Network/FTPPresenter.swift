@@ -415,7 +415,8 @@ struct MiniProgress: View {
 /// 재생바 탐색 (미니 플레이어·재생 화면 공용)
 /// - 누른 자리에서부터 상대적으로 움직인다 (막대 전체 폭 = 전체 길이)
 /// - 1초 멈추면 그 지점 자막 줄 시작에 자석처럼 붙는다
-/// - 거기서 1초 더 멈추면 세밀 조정(¼ 속도)으로 바뀌고, 자석에 붙기 전 원래 지점으로 돌아간다
+/// - 붙고 나서 2초 더 멈추면 세밀 조정(¼ 속도)으로 바뀌고, 자석에 붙기 전 원래 지점으로 돌아간다
+/// - 붙을 자막이 없으면(영상 등) 2초 멈추면 바로 세밀 조정
 /// - 세밀 조정 중에는 자석이 붙지 않는다
 @Observable
 final class Scrubber {
@@ -437,18 +438,23 @@ final class Scrubber {
         "\(formatTime(value)) (\(signedTime(value - origin)))" + (fine ? " ×¼" : "")
     }
 
-    func begin(at t: Double) {
+    func begin(at t: Double, startTx: CGFloat = 0) {
         gen += 1
         active = true; fine = false; preSnap = nil
-        value = t; origin = t; anchorValue = t; anchorTx = 0; lastTx = 0
+        value = t; origin = t; anchorValue = t; anchorTx = startTx; lastTx = startTx
         PlaybackClock.shared.scrub = t
     }
 
     func move(tx: CGFloat, width: CGFloat, duration d: Double, engine: PlayerEngine) {
+        move(tx: tx, width: width, span: d, total: d, engine: engine)
+    }
+
+    /// span: 폭 전체를 밀었을 때 움직이는 시간, total: 전체 길이
+    func move(tx: CGFloat, width: CGFloat, span: Double, total d: Double, engine: PlayerEngine) {
         guard active, d > 0 else { return }
         lastTx = tx
         let k = fine ? Self.fineFactor : 1
-        value = min(max(0, anchorValue + Double((tx - anchorTx) / max(1, width)) * d * k), d)
+        value = min(max(0, anchorValue + Double((tx - anchorTx) / max(1, width)) * span * k), max(0, d - 0.5))
         PlaybackClock.shared.scrub = value
         preSnap = nil
         arm(engine)
@@ -457,14 +463,6 @@ final class Scrubber {
     private func arm(_ engine: PlayerEngine) {
         fineWork?.cancel(); snapWork?.cancel()
         guard !fine else { return }
-        let snap = DispatchWorkItem { [weak self] in
-            guard let self, self.active, !self.fine, let s = engine.cueStart(atTime: self.value), abs(s - self.value) > 0.05 else { return }
-            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.8)
-            self.preSnap = self.value
-            self.set(s)
-        }
-        snapWork = snap
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: snap)
         let toFine = DispatchWorkItem { [weak self] in
             guard let self, self.active, !self.fine else { return }
             if let p = self.preSnap { self.set(p); self.preSnap = nil }   // 자석 전 원래 지점으로
@@ -473,7 +471,21 @@ final class Scrubber {
             UIImpactFeedbackGenerator(style: .soft).impactOccurred()
         }
         fineWork = toFine
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: toFine)
+        let snap = DispatchWorkItem { [weak self] in
+            guard let self, self.active, !self.fine else { return }
+            if let s = engine.cueStart(atTime: self.value), abs(s - self.value) > 0.05 {
+                UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.8)
+                self.preSnap = self.value
+                self.set(s)
+                // 붙고 나서 2초 더 멈추면 세밀 조정
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: toFine)
+            } else {
+                // 붙을 자막이 없으면 처음 멈춘 때부터 2초
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: toFine)
+            }
+        }
+        snapWork = snap
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: snap)
     }
 
     private func set(_ v: Double) {

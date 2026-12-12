@@ -40,10 +40,7 @@ struct VideoPlayerScreen: View {
     @State private var subEditWork: DispatchWorkItem?
     @State private var zoom = ZoomState()
     @State private var hideWork: DispatchWorkItem?
-    @State private var swipeStart: Double?
-    @State private var swipeValue: Double?
-    private var swipeOrigin: Double? { swipeStart ?? (swipeValue != nil ? lastSwipeOrigin : nil) }
-    @State private var lastSwipeOrigin: Double = 0
+    @State private var swipe = Scrubber()
     @AppStorage("subFontSize") private var subFontSize = 22.0
 
     var body: some View {
@@ -67,33 +64,24 @@ struct VideoPlayerScreen: View {
                 DragGesture(minimumDistance: 18)
                     .onChanged { v in
                         // 가로로 민 경우만 (세로는 내리기·자막 옮기기)
-                        if swipeStart == nil {
+                        if !swipe.active {
                             guard abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
-                            swipeStart = PlaybackClock.shared.time
-                            lastSwipeOrigin = PlaybackClock.shared.time
+                            swipe.begin(at: PlaybackClock.shared.time, startTx: v.translation.width)
                         }
-                        guard let s = swipeStart else { return }
                         let d = engine.duration
-                        // 화면 폭만큼 밀면 90초 (짧은 영상은 전체 길이의 절반까지)
+                        // 화면 폭만큼 밀면 90초 (짧은 영상은 전체 길이의 절반까지). 2초 멈추면 세밀 조정
                         let span = d > 0 ? min(90, d / 2) : 90
-                        let w = max(1, windowSize().width)
-                        let t = min(max(0, s + Double(v.translation.width / w) * span), max(0, d - 0.5))
-                        swipeValue = t
-                        PlaybackClock.shared.scrub = t
+                        swipe.move(tx: v.translation.width, width: max(1, windowSize().width), span: span, total: d, engine: engine)
                     }
-                    .onEnded { _ in
-                        guard swipeStart != nil, let t = swipeValue else { swipeStart = nil; return }
-                        swipeStart = nil
-                        engine.seek(to: t) { PlaybackClock.shared.scrub = nil; swipeValue = nil }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if swipeStart == nil { PlaybackClock.shared.scrub = nil; swipeValue = nil } }
-                    }
+                    .onEnded { _ in swipe.end(engine: engine) }
             )
 
-            if let t = swipeValue, let s0 = swipeOrigin {
+            if swipe.active {
                 // 밀어서 이동 중: 목표 시각과 차이
                 VStack(spacing: 4) {
-                    Text(formatTime(t)).font(.system(size: 34, weight: .bold).monospacedDigit())
-                    Text(signedTime(t - s0)).font(.headline.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
+                    Text(formatTime(swipe.value)).font(.system(size: 34, weight: .bold).monospacedDigit())
+                    Text(signedTime(swipe.value - swipe.origin) + (swipe.fine ? "  ×¼ 세밀" : ""))
+                        .font(.headline.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 22).padding(.vertical, 14)
@@ -182,8 +170,8 @@ struct VideoPlayerScreen: View {
                 Spacer()
                 VideoTransport(onInteract: scheduleHide)
                     // 좌우로 밀어 이동하는 동안은 가운데 버튼을 감춘다 (시간 표시와 겹치지 않게)
-                    .opacity(swipeValue != nil ? 0 : 1)
-                    .animation(.easeOut(duration: 0.15), value: swipeValue != nil)
+                    .opacity(swipe.active ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: swipe.active)
                 Spacer()
 
                 VStack(spacing: 6) {
@@ -407,6 +395,8 @@ struct VideoTransport: View {
     var onInteract: () -> Void
     @State private var skip = 0            // 누적 초 (음수 = 뒤로)
     @State private var skipTick = 0
+    @State private var backTick = 0
+    @State private var fwdTick = 0
     @State private var skipReset: DispatchWorkItem?
     @State private var toast: String?
     @State private var toastWork: DispatchWorkItem?
@@ -422,7 +412,8 @@ struct VideoTransport: View {
                         .font(.system(size: 34, weight: .bold))
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 88, height: 88)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .glassEffect(.clear.interactive(), in: .circle)
+                        .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
                         .contentShape(Circle())
                 }
                 skipButton(10)
@@ -449,7 +440,8 @@ struct VideoTransport: View {
             Image(systemName: name)
                 .font(.system(size: icon, weight: .bold))
                 .frame(width: size, height: size)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .glassEffect(.clear.interactive(), in: .circle)
+                .shadow(color: .black.opacity(0.2), radius: 5, y: 2)
                 .contentShape(Circle())
         }
     }
@@ -460,6 +452,7 @@ struct VideoTransport: View {
             // 같은 방향으로 연달아 누르면 누적
             skip = (skip != 0 && (skip > 0) == (by > 0)) ? skip + by : by
             skipTick += 1
+            if by < 0 { backTick += 1 } else { fwdTick += 1 }
             skipReset?.cancel()
             let w = DispatchWorkItem { withAnimation(.easeOut(duration: 0.25)) { skip = 0 } }
             skipReset = w
@@ -468,9 +461,10 @@ struct VideoTransport: View {
         } label: {
             Image(systemName: by < 0 ? "gobackward.10" : "goforward.10")
                 .font(.system(size: 24, weight: .semibold))
-                .symbolEffect(.bounce, value: (by < 0) == (skip < 0) ? skipTick : 0)
+                .symbolEffect(.bounce, value: by < 0 ? backTick : fwdTick)   // 누른 쪽만 튄다
                 .frame(width: 64, height: 64)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .glassEffect(.clear.interactive(), in: .circle)
+                .shadow(color: .black.opacity(0.22), radius: 6, y: 3)
                 .contentShape(Circle())
         }
         .overlay(alignment: .top) {
@@ -487,7 +481,7 @@ struct VideoTransport: View {
                     .allowsHitTesting(false)
             }
         }
-        .animation(.spring(duration: 0.25, bounce: 0.5), value: skipTick)
+        .animation(.spring(duration: 0.25, bounce: 0.5), value: by < 0 ? backTick : fwdTick)
     }
 
     private func change(next: Bool) {
