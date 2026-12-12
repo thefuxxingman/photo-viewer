@@ -22,7 +22,8 @@ final class LyricPiPController: NSObject, ObservableObject {
     private var pip: AVPictureInPictureController?
     private var possibleObs: NSKeyValueObservation?
     private var timebase: CMTimebase?
-    private let size = CGSize(width: 960, height: 540)
+    /// 가로로 길고 납작한 띠 (3:1) → PIP 창도 이 모양으로 뜬다
+    private let size = CGSize(width: 1200, height: 400)
     private var lastKey = ""
     private var lastCurrent = ""
     private var lastNext = ""
@@ -95,21 +96,19 @@ final class LyricPiPController: NSObject, ObservableObject {
         fmt.scale = 1
         fmt.opaque = true
         let rect = CGRect(origin: .zero, size: size)
+        let fontPt = CGFloat(UserDefaults.standard.object(forKey: "pipFont") as? Double ?? 64)
         let image = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
-            UIColor(white: 0.05, alpha: 1).setFill()
+            UIColor.black.setFill()
             UIRectFill(rect)
-
-            let header = artist.isEmpty ? title : "\(title) · \(artist)"
-            drawText(header, in: CGRect(x: 40, y: 26, width: size.width - 80, height: 44),
-                     font: .systemFont(ofSize: 28, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
-
-            let mainText = current   // 자막 없는 구간은 비워 둔다
-            drawText(mainText, in: CGRect(x: 40, y: 90, width: size.width - 80, height: 300),
-                     font: .systemFont(ofSize: 60, weight: .bold), color: .white, maxLines: 4, shrink: true)
-
+            // 위 두 줄분: 지금 자막 (한 줄이면 가운데, 길면 두 줄 + 자동 축소)
+            drawText(current.replacingOccurrences(of: "\n", with: " "),
+                     in: CGRect(x: 36, y: 24, width: size.width - 72, height: size.height * 0.64),
+                     font: .systemFont(ofSize: fontPt, weight: .bold), color: .white, maxLines: 2, shrink: true)
+            // 아래 한 줄분: 다음 자막 (길면 … 생략)
             if !next.isEmpty {
-                drawText(next, in: CGRect(x: 40, y: 410, width: size.width - 80, height: 100),
-                         font: .systemFont(ofSize: 34, weight: .regular), color: UIColor(white: 0.5, alpha: 1), maxLines: 2, shrink: true)
+                drawText(next.replacingOccurrences(of: "\n", with: " "),
+                         in: CGRect(x: 36, y: size.height * 0.70, width: size.width - 72, height: size.height * 0.24),
+                         font: .systemFont(ofSize: fontPt * 0.62, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
             }
         }
         DispatchQueue.main.async { self.preview = image }

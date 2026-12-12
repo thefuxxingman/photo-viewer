@@ -235,24 +235,19 @@ struct ViewerHost: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Picker("재생 속도", selection: Binding(get: { hub.speed }, set: { hub.speed = $0 })) {
-                    ForEach([2.0, 1.5, 1.25, 1.0, 0.75, 0.5], id: \.self) { v in
-                        Text(v == 1 ? "보통 (1×)" : String(format: "%g×", v)).tag(v)
-                    }
-                }
-            } label: {
-                if hub.speed == 1 {
-                    Image(systemName: "gauge.with.dots.needle.50percent")
-                } else {
-                    Text(String(format: "%g×", hub.speed)).font(.subheadline.weight(.bold)).monospacedDigit()
-                }
-            }
+            Button { Orientation.toggle() } label: { Image(systemName: "arrow.trianglehead.2.clockwise.rotate.90") }
         }
         ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button("가로 / 세로 전환", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") { Orientation.toggle() }
+                Picker(selection: Binding(get: { hub.speed }, set: { hub.speed = $0 })) {
+                    ForEach([2.0, 1.5, 1.25, 1.0, 0.75, 0.5], id: \.self) { v in
+                        Text(v == 1 ? "보통 (1×)" : String(format: "%g×", v)).tag(v)
+                    }
+                } label: {
+                    Label(hub.speed == 1 ? "재생 속도" : String(format: "재생 속도 %g×", hub.speed), systemImage: "gauge.with.dots.needle.50percent")
+                }
+                .pickerStyle(.menu)
                 Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
                 Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
                 Section("소리") {

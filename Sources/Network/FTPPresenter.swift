@@ -38,18 +38,28 @@ struct FTPFullPlayerOverlay: View {
         PlayerScreen()
             .background(Color(.systemBackground).ignoresSafeArea())
             .offset(y: max(0, p.dragY))
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 24)
-                    .onChanged { v in
-                        guard v.translation.height > 0, abs(v.translation.height) > abs(v.translation.width) * 1.3 else { return }
-                        p.dragY = v.translation.height
-                    }
-                    .onEnded { v in
-                        if p.dragY > 120 || v.predictedEndTranslation.height > 300 { p.minimize() }
-                        else { withAnimation(.snappy) { p.dragY = 0 } }
-                    }
-            )
+            .modifier(MiniDismissDrag(enabled: PlayerEngine.shared.isVideo))
             .transition(.move(edge: .bottom))
+    }
+}
+
+/// 아래로 쓸어내리면 미니 플레이어로 (음악 화면은 가사 목록 바깥에서만)
+struct MiniDismissDrag: ViewModifier {
+    var enabled = true
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onChanged { v in
+                    guard v.translation.height > 0, abs(v.translation.height) > abs(v.translation.width) * 1.3 else { return }
+                    FTPPresenter.shared.dragY = v.translation.height
+                }
+                .onEnded { v in
+                    let p = FTPPresenter.shared
+                    if p.dragY > 120 || v.predictedEndTranslation.height > 300 { p.minimize() }
+                    else { withAnimation(.snappy) { p.dragY = 0 } }
+                },
+            including: enabled ? .all : .subviews
+        )
     }
 }
 
@@ -61,6 +71,8 @@ struct FTPMiniPlayer: View {
     @AppStorage("ftpMiniX") private var posX = 0.0
     @AppStorage("ftpMiniY") private var posY = -90.0
     @AppStorage("ftpMiniFont") private var fontSize = 16.0
+    @AppStorage("ftpMiniOpacity") private var bgOpacity = 1.0
+    @AppStorage("ftpMiniInvert") private var invert = false
     @State private var drag: CGSize = .zero
     @State private var resize: CGFloat = 0
 
@@ -97,31 +109,29 @@ struct FTPMiniPlayer: View {
     }
 
     private func panel(width w: Double) -> some View {
-        VStack(spacing: 6) {
-            // 내용: 영상 창 또는 세 줄 자막. 탭 = 조작 줄, 두 번 탭 = 전체 화면
-            ZStack {
-                Group {
-                    if engine.isVideo {
-                        VideoLayerView(player: engine.player)
-                            .aspectRatio(16 / 9, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                    } else {
-                        SubtitleLines(current: engine.subtitleText,
-                                      next: engine.nextSubtitleText,
-                                      title: engine.subtitle == nil ? engine.metaTitle : nil,
-                                      fontSize: fontSize,
-                                      onTapNext: { engine.seekToNextSubtitle() })
-                            .frame(height: fontSize * 4.2)
-                    }
+        let fg: Color = invert ? .white : .primary
+        return VStack(spacing: 6) {
+            // 내용: 영상 창 또는 세 줄 자막. 탭 = 조작 줄 열고 닫기, 두 번 탭 = 전체 화면
+            Group {
+                if engine.isVideo {
+                    VideoLayerView(player: engine.player)
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                } else {
+                    SubtitleLines(current: engine.subtitleText,
+                                  next: engine.nextSubtitleText,
+                                  title: engine.subtitle == nil ? engine.metaTitle : nil,
+                                  fontSize: fontSize,
+                                  color: fg,
+                                  onTapNext: { engine.seekToNextSubtitle(); if showControls { poke() } })
+                        .frame(height: fontSize * 4.2)
                 }
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) { FTPPresenter.shared.showFull() }
-                .onTapGesture {
-                    withAnimation(.easeOut(duration: 0.2)) { showControls.toggle() }
-                    if showControls { poke() }
-                }
-
-                if showControls { controls.transition(.opacity) }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { FTPPresenter.shared.showFull() }
+            .onTapGesture {
+                withAnimation(.snappy(duration: 0.22)) { showControls.toggle() }
+                if showControls { poke() }
             }
 
             // 얇은 진행 막대 + 시간
@@ -129,8 +139,8 @@ struct FTPMiniPlayer: View {
                 GeometryReader { g in
                     let f = engine.duration > 0 ? min(1, max(0, engine.currentTime / engine.duration)) : 0
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.15))
-                        Capsule().fill(Color.primary.opacity(0.7)).frame(width: g.size.width * f)
+                        Capsule().fill(fg.opacity(0.18))
+                        Capsule().fill(fg.opacity(0.75)).frame(width: g.size.width * f)
                     }
                 }
                 .frame(height: 3)
@@ -140,16 +150,29 @@ struct FTPMiniPlayer: View {
                     Text(formatTime(engine.duration))
                 }
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(fg.opacity(0.6))
+            }
+
+            // 탭하면 아래로 덧붙는 조작 줄
+            if showControls {
+                controls(fg).transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .padding(10)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .background {
+            if invert {
+                RoundedRectangle(cornerRadius: 20).fill(.black.opacity(bgOpacity))
+            } else {
+                RoundedRectangle(cornerRadius: 20).fill(.clear)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                    .opacity(bgOpacity)
+            }
+        }
         // 오른쪽 아래 모서리를 끌어 크기 조절
         .overlay(alignment: .bottomTrailing) {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(fg.opacity(0.35))
                 .padding(5)
                 .contentShape(Rectangle().inset(by: -10))
                 .gesture(
@@ -160,43 +183,48 @@ struct FTPMiniPlayer: View {
         }
     }
 
-    /// 탭하면 내용 위에 덮이는 조작 줄: 위 [펼치기 … ㅡ ✕], 아래 [⏮ -10 ⏯ +10 ⏭]
-    private var controls: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12).fill(.black.opacity(0.55))
-                .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showControls = false } }
-            VStack(spacing: 4) {
-                HStack {
-                    Button { FTPPresenter.shared.showFull() } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 40, height: 30)
-                    }
-                    Spacer()
-                    Button { FTPPresenter.shared.collapse() } label: { Image(systemName: "minus").frame(width: 40, height: 30) }
-                    Button { FTPPresenter.shared.close() } label: { Image(systemName: "xmark").frame(width: 40, height: 30) }
+    /// 조작 줄: [⤢] [⏮ -10 ⏯ +10 ⏭] [⋯ ㅡ ✕]
+    private func controls(_ fg: Color) -> some View {
+        VStack(spacing: 2) {
+            HStack {
+                Spacer(minLength: 0)
+                Button { engine.previous(); poke() } label: { Image(systemName: "backward.end.fill").frame(width: 44, height: 38) }
+                Spacer(minLength: 0)
+                Button { engine.seek(by: -10); poke() } label: { Image(systemName: "gobackward.10").frame(width: 44, height: 38) }
+                Spacer(minLength: 0)
+                Button { engine.togglePlay(); poke() } label: {
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill").font(.title2).frame(width: 48, height: 38)
                 }
-                .font(.subheadline.weight(.bold))
-                HStack {
-                    Spacer(minLength: 0)
-                    Button { engine.previous(); poke() } label: { Image(systemName: "backward.end.fill").frame(width: 44, height: 40) }
-                    Spacer(minLength: 0)
-                    Button { engine.seek(by: -10); poke() } label: { Image(systemName: "gobackward.10").frame(width: 44, height: 40) }
-                    Spacer(minLength: 0)
-                    Button { engine.togglePlay(); poke() } label: {
-                        Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill").font(.title2).frame(width: 48, height: 40)
-                    }
-                    Spacer(minLength: 0)
-                    Button { engine.seek(by: 10); poke() } label: { Image(systemName: "goforward.10").frame(width: 44, height: 40) }
-                    Spacer(minLength: 0)
-                    Button { engine.next(); poke() } label: { Image(systemName: "forward.end.fill").frame(width: 44, height: 40) }
-                        .disabled(engine.index + 1 >= engine.playlist.count)
-                    Spacer(minLength: 0)
-                }
-                .font(.title3)
+                Spacer(minLength: 0)
+                Button { engine.seek(by: 10); poke() } label: { Image(systemName: "goforward.10").frame(width: 44, height: 38) }
+                Spacer(minLength: 0)
+                Button { engine.next(); poke() } label: { Image(systemName: "forward.end.fill").frame(width: 44, height: 38) }
+                    .disabled(engine.index + 1 >= engine.playlist.count)
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 4)
+            .font(.title3)
+            HStack {
+                Button { FTPPresenter.shared.showFull() } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 40, height: 30)
+                }
+                Spacer()
+                Menu {
+                    Picker("배경 투명도", selection: $bgOpacity) {
+                        Text("불투명").tag(1.0); Text("80%").tag(0.8); Text("60%").tag(0.6); Text("40%").tag(0.4); Text("20%").tag(0.2)
+                    }
+                    Toggle("검은 배경 · 흰 글씨", isOn: $invert)
+                    Picker("글씨 크기", selection: $fontSize) {
+                        ForEach([13.0, 15, 16, 18, 20, 23, 26], id: \.self) { Text("\(Int($0))").tag($0) }
+                    }
+                } label: { Image(systemName: "ellipsis").frame(width: 40, height: 30) }
+                .simultaneousGesture(TapGesture().onEnded { poke() })
+                Button { FTPPresenter.shared.collapse() } label: { Image(systemName: "minus").frame(width: 40, height: 30) }
+                Button { FTPPresenter.shared.close() } label: { Image(systemName: "xmark").frame(width: 40, height: 30) }
+            }
+            .font(.subheadline.weight(.bold))
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(fg)
     }
 }
 
@@ -224,10 +252,13 @@ struct SubtitleLines: View {
                 .foregroundStyle(color.opacity(0.5))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: .infinity)
-                .frame(height: fontSize * 1.2)
+                .fixedSize(horizontal: false, vertical: true)
+                // 다음 자막 글자 위만 '그 자막으로 이동' (나머지는 일반 탭)
+                .padding(.horizontal, 6).padding(.vertical, 2)
                 .contentShape(Rectangle())
                 .highPriorityGesture(TapGesture().onEnded { onTapNext?() }, including: onTapNext == nil ? .none : .all)
+                .frame(maxWidth: .infinity)
+                .frame(height: fontSize * 1.2)
         }
     }
 }

@@ -170,10 +170,12 @@ struct AudioPlayerScreen: View {
             }
             .padding(.horizontal)
             .padding(.top, 8)
+            .modifier(MiniDismissDrag())
 
             if let sub = engine.subtitle {
                 LyricPreview(controller: engine.lyricPiP)
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .aspectRatio(3.0, contentMode: .fit)
+                    .modifier(MiniDismissDrag())
                     .overlay(alignment: .topTrailing) {
                         if pip.isPossible {
                             Button { pip.toggle() } label: {
@@ -201,6 +203,7 @@ struct AudioPlayerScreen: View {
 
             SeekBar().padding(.horizontal)
             TransportButtons(large: false)
+                .modifier(MiniDismissDrag())
             HStack {
                 SpeedMenu()
                 Spacer()

@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 30
     env:
       BUILD_NO: ${{ github.run_number }}
-      VERSION: 0.1.${{ github.run_number }}
+      VERSION: 0.2.${{ github.run_number }}
       REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
