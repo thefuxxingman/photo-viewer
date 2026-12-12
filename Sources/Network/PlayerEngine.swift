@@ -12,6 +12,8 @@ final class PlaybackClock {
     var time: Double = 0
     /// 초 단위 (시간 글자는 이것만 보면 1초에 한 번만 갱신)
     var second: Int = 0
+    /// 재생바를 끌어 탐색 중인 위치 (자막 미리보기용, 탐색 중이 아니면 nil)
+    var scrub: Double?
 }
 
 final class PlayerEngine: ObservableObject {
@@ -159,6 +161,7 @@ final class PlayerEngine: ObservableObject {
         let asset = AVURLAsset(url: url)
         let pi = AVPlayerItem(asset: asset)
         pi.audioTimePitchAlgorithm = .timeDomain
+        AudioFX.apply(to: pi)
 
         pi.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
@@ -395,6 +398,20 @@ final class PlayerEngine: ObservableObject {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
+
+    /// 음향 효과 설정이 바뀌었을 때 지금 항목에 다시 적용
+    func applyAudioFX() { if let it = player.currentItem { AudioFX.apply(to: it) } }
+
+    /// 탐색 중 미리보기: t 시점의 자막 (exact = 그 순간 떠 있는 자막만, 아니면 마지막으로 시작된 줄)
+    func subtitlePreview(at t: Double, exact: Bool) -> String {
+        guard let sub = subtitle else { return "" }
+        let tt = t - subtitleOffset
+        if exact { return sub.text(at: tt) }
+        guard let i = sub.lyricIndex(at: tt) else { return "" }
+        return sub.cues[i].text
+    }
+
+    func lyricIndex(atTime t: Double) -> Int? { subtitle?.lyricIndex(at: t - subtitleOffset) }
 
     /// 제어센터 정보를 다시 올린다 (사진 동영상이 주인 자리를 내놓았을 때)
     func refreshNowPlaying() { syncExternal() }

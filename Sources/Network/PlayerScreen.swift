@@ -47,7 +47,9 @@ struct VideoPlayerScreen: View {
 
             VStack {
                 Spacer()
-                if !engine.subtitleText.isEmpty || subEditing {
+                let scrubText = PlaybackClock.shared.scrub.map { engine.subtitlePreview(at: $0, exact: true) }
+                let subText = scrubText ?? engine.subtitleText
+                if !subText.isEmpty || subEditing {
                     // 자막: 탭하면 크기 조절 버튼이 뜨고, 위아래로 끌어 위치를 옮긴다
                     VStack(spacing: 6) {
                         if subEditing {
@@ -61,9 +63,9 @@ struct VideoPlayerScreen: View {
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .glassEffect(.regular.interactive(), in: .capsule)
                         }
-                        Text(engine.subtitleText.isEmpty ? "자막 위치" : engine.subtitleText)
+                        Text(subText.isEmpty ? "자막 위치" : subText)
                             .font(.system(size: subFontSize, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(scrubText != nil ? .blue : .white)
                             .multilineTextAlignment(.center)
                             .shadow(color: .black, radius: 1, x: 1, y: 1)
                             .shadow(color: .black, radius: 3)
@@ -101,6 +103,7 @@ struct VideoPlayerScreen: View {
                     Text(engine.current?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
                     Spacer()
                     FolderJumpButton().font(.title3)
+                    AudioFXMenu()
                     SubtitleMenu(showFontSize: true)
                     LandscapeButton().font(.title3)
                     if pip.isPossible {
@@ -168,6 +171,7 @@ struct AudioPlayerScreen: View {
                 }
                 Spacer()
                 FolderJumpButton().font(.title3).padding(.trailing, 8)
+                AudioFXMenu().padding(.trailing, 8)
                 SubtitleMenu(showFontSize: false)
             }
             .padding(.horizontal)
@@ -242,13 +246,16 @@ struct LyricList: View {
     let track: SubtitleTrack
 
     var body: some View {
+        // 재생바를 끌어 탐색 중이면 그 지점 줄을 파란색으로 보여 준다
+        let preview = PlaybackClock.shared.scrub.flatMap { engine.lyricIndex(atTime: $0) }
+        let shownIndex = PlaybackClock.shared.scrub != nil ? preview : engine.lyricIndex
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 14) {
                     ForEach(Array(track.cues.enumerated()), id: \.offset) { i, cue in
                         Text(cue.text)
-                            .font(.system(size: 18, weight: i == engine.lyricIndex ? .bold : .regular))
-                            .foregroundStyle(i == engine.lyricIndex ? Color.primary : Color.secondary)
+                            .font(.system(size: 18, weight: i == shownIndex ? .bold : .regular))
+                            .foregroundStyle(i == shownIndex ? (preview != nil ? Color.blue : Color.primary) : Color.secondary)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
                             .id(i)
@@ -259,8 +266,12 @@ struct LyricList: View {
                 .padding(.horizontal)
             }
             .onChange(of: engine.lyricIndex) { idx in
-                guard let idx else { return }
+                guard PlaybackClock.shared.scrub == nil, let idx else { return }
                 withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(idx, anchor: .center) }
+            }
+            .onChange(of: preview) { idx in
+                guard let idx else { return }
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(idx, anchor: .center) }
             }
         }
         .mask(LinearGradient(colors: [.clear, .black, .black, .clear], startPoint: .top, endPoint: .bottom))
@@ -297,10 +308,18 @@ struct SeekBar: View {
     var body: some View {
         let shown = scrubbing ? value : PlaybackClock.shared.time
         VStack(spacing: 2) {
-            Slider(value: Binding(get: { shown }, set: { value = $0 }),
+            Slider(value: Binding(get: { shown }, set: { value = $0; if scrubbing { PlaybackClock.shared.scrub = $0 } }),
                    in: 0...max(engine.duration, 1),
                    onEditingChanged: { editing in
-                       if editing { scrubbing = true } else { engine.seek(to: value); scrubbing = false }
+                       if editing {
+                           value = PlaybackClock.shared.time
+                           scrubbing = true
+                           PlaybackClock.shared.scrub = value
+                       } else {
+                           scrubbing = false
+                           // 이동이 끝나면 파란 미리보기를 거두고 정상 표시로
+                           engine.seek(to: value) { PlaybackClock.shared.scrub = nil }
+                       }
                    })
             HStack {
                 Text(formatTime(shown))

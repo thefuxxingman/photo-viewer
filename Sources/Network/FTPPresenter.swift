@@ -147,6 +147,7 @@ struct FTPMiniPlayer: View {
                 } else {
                     SubtitleLines(current: engine.subtitleText,
                                   next: engine.nextSubtitleText,
+                                  preview: PlaybackClock.shared.scrub.map { engine.subtitlePreview(at: $0, exact: false) },
                                   title: engine.subtitle == nil ? engine.metaTitle : nil,
                                   fontSize: fontSize,
                                   color: fg,
@@ -168,7 +169,7 @@ struct FTPMiniPlayer: View {
             }
 
             // 얇은 진행 막대 + 시간. 탭 = 조작 줄, 꾹 누르면 부풀고 좌우로 밀어 위치 이동
-            MiniProgress(fg: fg, onTap: toggleControls) { active in
+            MiniProgress(fg: fg, showPlay: !showControls, onTap: toggleControls) { active in
                 if active { hideWork?.cancel() } else if showControls { poke() }
             }
 
@@ -213,7 +214,7 @@ struct FTPMiniPlayer: View {
         }
     }
 
-    /// 위 줄: [⤢]  …  [⋯] [ㅡ] [✕]
+    /// 위 줄: [⤢]  …  [⋯] [✕]   (ㅡ는 재생바 줄 오른쪽에 항상)
     private func topRow(_ fg: Color) -> some View {
         HStack(spacing: 0) {
             Button { FTPPresenter.shared.showFull() } label: { icon("arrow.up.left.and.arrow.down.right") }
@@ -222,7 +223,6 @@ struct FTPMiniPlayer: View {
                 withAnimation(.snappy(duration: 0.22)) { showSettings.toggle() }
                 poke()
             } label: { icon(showSettings ? "ellipsis.circle.fill" : "ellipsis") }
-            Button { FTPPresenter.shared.collapse() } label: { icon("minus") }
             Button { FTPPresenter.shared.close() } label: { icon("xmark") }
         }
         .font(.subheadline.weight(.bold))
@@ -287,33 +287,59 @@ struct FTPMiniPlayer: View {
 struct MiniProgress: View {
     @EnvironmentObject private var engine: PlayerEngine
     let fg: Color
+    /// 조작 줄이 닫혀 있을 때만 왼쪽 ⏯ (열리면 사라지고 막대가 늘어난다)
+    var showPlay = true
     var onTap: () -> Void
     var onScrub: (Bool) -> Void
     @State private var scrubbing = false
     @State private var start = 0.0
     @State private var value = 0.0
     @State private var width: CGFloat = 1
+    @State private var endWork: DispatchWorkItem?
 
     var body: some View {
+        HStack(spacing: 2) {
+            if showPlay {
+                Button { engine.togglePlay() } label: {
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+            bar
+            Button { FTPPresenter.shared.collapse() } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 14, weight: .bold))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(fg)
+    }
+
+    private var bar: some View {
         let clock = PlaybackClock.shared
         let d = engine.duration
         let shown = scrubbing ? value : clock.time
         let f = d > 0 ? min(1, max(0, shown / d)) : 0
-        VStack(spacing: 3) {
+        return VStack(spacing: 3) {
             ZStack(alignment: .leading) {
                 Capsule().fill(fg.opacity(scrubbing ? 0.25 : 0.18))
-                Capsule().fill(fg.opacity(scrubbing ? 0.95 : 0.75)).frame(width: width * f)
+                Capsule().fill(scrubbing ? Color.blue : fg.opacity(0.75)).frame(width: width * f)
             }
             .frame(height: scrubbing ? 9 : 3)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
             HStack {
                 Text(formatTime(scrubbing ? value : Double(clock.second)))
                     .fontWeight(scrubbing ? .bold : .medium)
+                    .foregroundStyle(scrubbing ? Color.blue : fg.opacity(0.6))
                 Spacer()
-                Text(formatTime(d))
+                Text(formatTime(d)).foregroundStyle(fg.opacity(0.6))
             }
             .font(.system(size: 10, weight: .medium).monospacedDigit())
-            .foregroundStyle(fg.opacity(scrubbing ? 0.9 : 0.6))
         }
         .animation(.spring(duration: 0.28, bounce: 0.45), value: scrubbing)
         .padding(.vertical, 4)
@@ -325,24 +351,28 @@ struct MiniProgress: View {
                 .onChanged { v in
                     guard case .second(true, let drag) = v else { return }
                     if !scrubbing {
+                        endWork?.cancel()
                         start = clock.time
                         value = start
                         scrubbing = true
+                        clock.scrub = start
                         onScrub(true)
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     }
                     if let drag, d > 0 {
                         // 막대 전체 폭 = 곡 전체 길이. 누른 자리에서부터 상대적으로 움직인다
                         value = min(max(0, start + Double(drag.translation.width / width) * d), d)
+                        clock.scrub = value
                     }
                 }
                 .onEnded { _ in
                     guard scrubbing else { return }
-                    let target = value
-                    engine.seek(to: target) { scrubbing = false }
-                    // 이동이 늦어져도 막대는 곧 원래대로
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { scrubbing = false }
                     onScrub(false)
+                    let finish = DispatchWorkItem { scrubbing = false; clock.scrub = nil }
+                    endWork = finish
+                    // 이동이 끝나면 파란 미리보기를 거두고 정상 표시로
+                    engine.seek(to: value) { finish.perform() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: finish)
                 }
         )
     }
@@ -352,6 +382,8 @@ struct MiniProgress: View {
 struct SubtitleLines: View {
     let current: String
     let next: String
+    /// 재생바 탐색 중이면 그 지점 자막 (다음 자막 자리에 파란색으로)
+    var preview: String? = nil
     var title: String? = nil
     var fontSize: Double = 16
     var color: Color = .primary
@@ -368,9 +400,10 @@ struct SubtitleLines: View {
                 .minimumScaleFactor(0.45)
                 .frame(maxWidth: .infinity)
                 .frame(height: fontSize * 2.6)
-            Text(title == nil ? next.replacingOccurrences(of: "\n", with: " ") : "")
-                .font(.system(size: fontSize * 0.8, weight: .medium))
-                .foregroundStyle(color.opacity(0.5))
+            Text(preview.map { $0.isEmpty ? "♪" : $0.replacingOccurrences(of: "\n", with: " ") }
+                 ?? (title == nil ? next.replacingOccurrences(of: "\n", with: " ") : ""))
+                .font(.system(size: fontSize * 0.8, weight: preview == nil ? .medium : .bold))
+                .foregroundStyle(preview == nil ? color.opacity(0.5) : Color.blue)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: true)
