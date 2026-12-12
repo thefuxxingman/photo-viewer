@@ -278,19 +278,38 @@ final class PlayerEngine: ObservableObject {
         player.playImmediately(atRate: rate)
     }
 
+    /// 이동이 끝날 때까지 화면 시간은 목표 시각에 고정 (그사이 들어오는 옛 위치는 무시).
+    /// 연달아 누르면 이전 이동은 취소되고 마지막 목표만 남는다
+    private var seekTarget: Double?
+    private var seekGen = 0
+
     func seek(to t: Double) {
         let target = max(0, duration > 0 ? min(t, duration - 0.5) : t)
+        seekGen += 1
+        let gen = seekGen
+        seekTarget = target
         currentTime = target
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self] _ in
-            DispatchQueue.main.async { self?.syncExternal() }
+        player.currentItem?.cancelPendingSeeks()
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                    toleranceBefore: CMTime(value: 1, timescale: 10), toleranceAfter: CMTime(value: 1, timescale: 10)) { [weak self] finished in
+            DispatchQueue.main.async {
+                guard let self, gen == self.seekGen else { return }
+                if finished { self.seekTarget = nil }
+                self.syncExternal()
+            }
         }
         refreshSubtitle(force: true)
     }
 
-    func seek(by delta: Double) { seek(to: currentTime + delta) }
+    func seek(by delta: Double) { seek(to: (seekTarget ?? currentTime) + delta) }
 
     private func tick(_ t: Double) {
         guard t.isFinite else { return }
+        if let target = seekTarget {
+            // 이동 중: 목표 근처에 도착하기 전 값은 무시
+            if abs(t - target) > 1.0 { return }
+            seekTarget = nil
+        }
         currentTime = t
         if duration == 0, let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
         refreshSubtitle()

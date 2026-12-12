@@ -22,7 +22,7 @@ struct ServerListView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if s.lockWithBiometrics { Image(systemName: "faceid").foregroundStyle(.secondary) }
+                            if s.lock != 0 { Image(systemName: ServerLock.needsUnlock(s) ? "lock.fill" : "lock.open").foregroundStyle(.secondary) }
                         }
                         .padding(.vertical, 4)
                     }
@@ -49,7 +49,7 @@ struct ServerListView: View {
                 }
             }
             .navigationDestination(for: BrowseTarget.self) { t in
-                BrowserView(target: t, showPlayer: $showPlayer)
+                BrowserView(target: t, showPlayer: $showPlayer, stack: $path)
             }
             .safeAreaInset(edge: .bottom) {
                 if engine.hasItem { MiniPlayerBar(showPlayer: $showPlayer) }
@@ -76,10 +76,11 @@ struct ServerListView: View {
 
     private func open(_ s: ServerConfig) {
         let target = BrowseTarget(server: s, pathData: s.rootPathData, title: s.displayTitle)
-        guard s.lockWithBiometrics else { path.append(target); return }
+        guard ServerLock.needsUnlock(s) else { path.append(target); return }
+        // Face ID, 안 되면 아이폰 암호로
         let ctx = LAContext()
         ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "\(s.displayTitle) 열기") { ok, _ in
-            if ok { DispatchQueue.main.async { path.append(target) } }
+            if ok { DispatchQueue.main.async { ServerLock.passed(s); path.append(target) } }
         }
     }
 }

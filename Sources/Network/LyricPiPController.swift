@@ -100,7 +100,7 @@ final class LyricPiPController: NSObject, ObservableObject {
             drawText(header, in: CGRect(x: 40, y: 26, width: size.width - 80, height: 44),
                      font: .systemFont(ofSize: 28, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
 
-            let mainText = current.isEmpty ? "♪" : current
+            let mainText = current   // 자막 없는 구간은 비워 둔다
             drawText(mainText, in: CGRect(x: 40, y: 90, width: size.width - 80, height: 300),
                      font: .systemFont(ofSize: 60, weight: .bold), color: .white, maxLines: 4, shrink: true)
 

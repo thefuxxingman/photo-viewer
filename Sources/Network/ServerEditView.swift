@@ -32,7 +32,15 @@ struct ServerEditView: View {
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
                     row("암호") { SecureField("", text: $password) }
-                    Toggle("암호 잠금 (Face ID)", isOn: $s.lockWithBiometrics)
+                    Picker("잠금", selection: Binding(get: { s.lock }, set: { s.lockMode = $0; s.lockWithBiometrics = $0 != 0 })) {
+                        Text("없음").tag(0)
+                        Text("이 기기에서 한 번만").tag(1)
+                        Text("앱을 켤 때마다").tag(2)
+                        Text("열 때마다").tag(3)
+                    }
+                    if s.lock == 1 {
+                        Button("이 기기에서 다시 잠그기") { ServerLock.reset(s) }
+                    }
                 }
 
                 Section("고급") {

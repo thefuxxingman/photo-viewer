@@ -3,6 +3,7 @@ import SwiftUI
 struct BrowserView: View {
     let target: BrowseTarget
     @Binding var showPlayer: Bool
+    @Binding var stack: [BrowseTarget]
     @EnvironmentObject var engine: PlayerEngine
 
     @State private var items: [RemoteItem] = []
@@ -47,11 +48,13 @@ struct BrowserView: View {
             }
         }
         .listStyle(.plain)
+        .safeAreaInset(edge: .top, spacing: 0) { pathBar }
         .overlay { if loading && items.isEmpty { ProgressView() } }
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic))
         .navigationTitle(target.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) { SidebarButton() }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Toggle("미디어/자막만 보기", isOn: $mediaOnly)
@@ -66,6 +69,39 @@ struct BrowserView: View {
             Button("확인", role: .cancel) {}
         } message: {
             Text("\(unsupported?.ext.uppercased() ?? "") 파일은 기본 엔진(AVPlayer)이 지원하지 않습니다. MKV 등은 VLC 엔진을 붙이면 재생 가능해요.")
+        }
+    }
+
+    /// 파일 탐색기처럼 지금 경로: 🏠 › 서버 › 폴더 › … (누르면 그 단계로 바로)
+    private var pathBar: some View {
+        let depth = stack.firstIndex(of: target).map { $0 + 1 } ?? stack.count
+        let crumbs = Array(stack.prefix(depth))
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    Button { stack = [] } label: { Image(systemName: "house.fill") }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 6)
+                    ForEach(Array(crumbs.enumerated()), id: \.offset) { i, c in
+                        Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
+                        Button {
+                            if i < crumbs.count - 1 { stack = Array(stack.prefix(i + 1)) }
+                        } label: {
+                            Text(c.title).lineLimit(1)
+                                .fontWeight(i == crumbs.count - 1 ? .semibold : .regular)
+                                .foregroundStyle(i == crumbs.count - 1 ? Color.primary : Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .id(i)
+                    }
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .scrollIndicators(.hidden)
+            .background(.bar)
+            .onAppear { proxy.scrollTo(crumbs.count - 1, anchor: .trailing) }
         }
     }
 

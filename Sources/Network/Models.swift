@@ -25,6 +25,10 @@ struct ServerConfig: Codable, Identifiable, Hashable {
     var encoding: FTPEncoding = .auto
     var useFTPS: Bool = false
     var lockWithBiometrics: Bool = false
+    /// 잠금 방식: 0 없음, 1 이 기기에서 한 번만, 2 앱을 켤 때마다, 3 열 때마다 (nil = 예전 설정 따름)
+    var lockMode: Int? = nil
+
+    var lock: Int { lockMode ?? (lockWithBiometrics ? 3 : 0) }
 
     var displayTitle: String { title.isEmpty ? host : title }
     var password: String { Keychain.get(id.uuidString) }
@@ -69,6 +73,31 @@ final class ServerStore: ObservableObject {
 
     private func save() {
         if let d = try? JSONEncoder().encode(servers) { UserDefaults.standard.set(d, forKey: key) }
+    }
+}
+
+/// 서버 잠금 통과 기록
+enum ServerLock {
+    nonisolated(unsafe) private static var thisLaunch: Set<UUID> = []
+
+    static func needsUnlock(_ s: ServerConfig) -> Bool {
+        switch s.lock {
+        case 1: return Keychain.get("trust-" + s.id.uuidString) != "1"
+        case 2: return !thisLaunch.contains(s.id)
+        case 3: return true
+        default: return false
+        }
+    }
+
+    static func passed(_ s: ServerConfig) {
+        thisLaunch.insert(s.id)
+        if s.lock == 1 { Keychain.set("1", for: "trust-" + s.id.uuidString) }
+    }
+
+    /// '다시 잠그기': 이 기기 통과 기록 지우기
+    static func reset(_ s: ServerConfig) {
+        thisLaunch.remove(s.id)
+        Keychain.set("", for: "trust-" + s.id.uuidString)
     }
 }
 
