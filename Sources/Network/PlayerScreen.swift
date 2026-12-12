@@ -16,6 +16,20 @@ struct PlayerScreen: View {
 
 // MARK: - 비디오
 
+/// 재생 화면 왼쪽 위 '내리기': 누르는 영역을 넉넉하게 (아이콘 그림만 눌리던 문제)
+struct MinimizeButton: View {
+    var body: some View {
+        Button { FTPPresenter.shared.minimize() } label: {
+            Image(systemName: "chevron.down")
+                .font(.title2.weight(.semibold))
+                .frame(width: 48, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, -12)
+    }
+}
+
 struct VideoPlayerScreen: View {
     @EnvironmentObject var engine: PlayerEngine
     @ObservedObject private var pip = VideoPiPHolder.shared
@@ -86,6 +100,16 @@ struct VideoPlayerScreen: View {
             .animation(.easeOut(duration: 0.2), value: showControls)
 
             if engine.isBuffering { ProgressView().tint(.white).scaleEffect(1.5) }
+            if let issue = engine.videoIssue {
+                // 소리는 나는데 화면이 검은 경우: 아이폰이 못 푸는 영상 형식
+                VStack(spacing: 8) {
+                    Image(systemName: "eye.slash").font(.title)
+                    Text(issue).font(.subheadline).multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.white.opacity(0.85))
+                .padding(20)
+                .allowsHitTesting(false)
+            }
             if showControls { controls.transition(.opacity) }
         }
         .statusBarHidden(!showControls)
@@ -100,7 +124,7 @@ struct VideoPlayerScreen: View {
                 .allowsHitTesting(false)
             VStack {
                 HStack(spacing: 18) {
-                    Button { FTPPresenter.shared.minimize() } label: { Image(systemName: "chevron.down").font(.title2) }
+                    MinimizeButton()
                     Text(engine.current?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
                     Spacer()
                     FolderJumpButton().font(.title3)
@@ -108,9 +132,9 @@ struct VideoPlayerScreen: View {
                     AudioFXMenu()
                     SubtitleMenu(showFontSize: true)
                     LandscapeButton().font(.title3)
-                    if pip.isPossible {
-                        Button { pip.toggle() } label: { Image(systemName: "pip.enter").font(.title3) }
-                    }
+                    Button { pip.toggle() } label: { Image(systemName: pip.isActive ? "pip.exit" : "pip.enter").font(.title3) }
+                        .disabled(!pip.isPossible)
+                        .opacity(pip.isPossible ? 1 : 0.4)
                 }
                 .padding(.horizontal).padding(.top, 8)
 
@@ -167,7 +191,7 @@ struct AudioPlayerScreen: View {
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Button { FTPPresenter.shared.minimize() } label: { Image(systemName: "chevron.down").font(.title2) }
+                MinimizeButton()
                 Spacer()
                 if engine.playlist.count > 1 {
                     Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)

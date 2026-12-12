@@ -22,7 +22,10 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
         controller = c
     }
 
-    func detach() {
+    /// layer: 사라지는 화면의 레이어. 그 레이어에 붙은 PIP일 때만 뗀다
+    /// (전체 화면 ↔ 미니 플레이어 전환 때 새 화면이 먼저 붙고 옛 화면이 나중에 사라지면서 PIP를 떼 버리던 문제)
+    func detach(_ layer: AVPlayerLayer) {
+        guard controller?.playerLayer === layer else { return }
         if controller?.isPictureInPictureActive == true { return }
         controller?.canStartPictureInPictureAutomaticallyFromInline = false
         controller = nil
@@ -66,13 +69,15 @@ final class FTPPlayerUIView: UIView {
 
 struct VideoLayerView: UIViewRepresentable {
     let player: AVPlayer
+    /// PIP 원본으로 쓸지 (전체 화면만. 미니 플레이어 창은 PIP 원본으로 쓰지 않는다)
+    var pipSource = true
 
     func makeUIView(context: Context) -> FTPPlayerUIView {
         let v = FTPPlayerUIView()
         v.backgroundColor = .black
         v.playerLayer.player = player
         v.playerLayer.videoGravity = .resizeAspect
-        VideoPiPHolder.shared.attach(v.playerLayer)
+        if pipSource { VideoPiPHolder.shared.attach(v.playerLayer) }
         return v
     }
 
@@ -81,7 +86,7 @@ struct VideoLayerView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ v: FTPPlayerUIView, coordinator: ()) {
-        VideoPiPHolder.shared.detach()
+        VideoPiPHolder.shared.detach(v.playerLayer)
         v.playerLayer.player = nil
     }
 }

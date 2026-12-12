@@ -157,25 +157,34 @@ final class LocalStreamServer {
         guard sendSync(conn, Data(h.utf8)) else { return conn.cancel() }
         if method == "HEAD" { return close(conn) }
 
-        // 본문: FTP에서 읽어서 흘려보냄
+        // 본문: FTP에서 읽어서 흘려보냄.
+        // 중간에 FTP 연결이 끊기면 보낸 데까지 이어서 새 연결로 다시 받는다 (최대 3번).
+        // 예전엔 그냥 끊어서, AVPlayer가 '열 수 없음'으로 재생을 포기하는 경우가 있었다
         var remaining = length
         var clientGone = false
-        let pump: (FTPConnection) throws -> Void = { ftp in
-            try ftp.retrieve(item.pathData, offset: start) { chunk in
-                let n = Int(min(Int64(chunk.count), remaining))
-                let d = Data(bytes: chunk.baseAddress!, count: n)
-                if !self.sendSync(conn, d) { clientGone = true; return false }
-                remaining -= Int64(n)
-                // 파일 끝까지 요청이면 EOF까지 정상 수신 (불필요한 ABOR 방지)
-                return remaining > 0 || end == total - 1
+        var attempt = 0
+        while remaining > 0 && !clientGone {
+            let offset = end - remaining + 1
+            let pump: (FTPConnection) throws -> Void = { ftp in
+                try ftp.retrieve(item.pathData, offset: offset) { chunk in
+                    let n = Int(min(Int64(chunk.count), remaining))
+                    let d = Data(bytes: chunk.baseAddress!, count: n)
+                    if !self.sendSync(conn, d) { clientGone = true; return false }
+                    remaining -= Int64(n)
+                    // 파일 끝까지 요청이면 EOF까지 정상 수신 (불필요한 ABOR 방지)
+                    return remaining > 0 || end == total - 1
+                }
             }
+            do {
+                try FTPPool.shared.with(server, pump)
+                if remaining > 0 && !clientGone { attempt += 1 }   // 서버가 일찍 끝냄
+            } catch {
+                attempt += 1
+            }
+            if attempt > 3 { break }
+            if remaining > 0 && !clientGone { Thread.sleep(forTimeInterval: 0.3 * Double(attempt)) }
         }
-        do {
-            try FTPPool.shared.with(server, pump)
-        } catch {
-            // 중간에 실패: 이미 헤더는 보냈으니 그냥 끊음 (AVPlayer가 재요청함)
-        }
-        if clientGone { conn.cancel() } else { close(conn) }
+        if clientGone || remaining > 0 { conn.cancel() } else { close(conn) }
     }
 
     private func sendSync(_ conn: NWConnection, _ data: Data) -> Bool {

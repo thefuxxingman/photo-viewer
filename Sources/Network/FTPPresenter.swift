@@ -179,7 +179,7 @@ struct FTPMiniPlayer: View {
             // 내용: 영상 창 또는 세 줄 자막. 탭 = 조작 줄 열고 닫기, 두 번 탭 = 전체 화면
             Group {
                 if engine.isVideo {
-                    VideoLayerView(player: engine.player)
+                    VideoLayerView(player: engine.player, pipSource: false)
                         .aspectRatio(16 / 9, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 } else {

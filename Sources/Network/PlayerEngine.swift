@@ -159,6 +159,8 @@ final class PlayerEngine: ObservableObject {
         currentTime = 0; duration = 0
         metaTitle = item.baseName; metaArtist = ""; artwork = nil
         errorMessage = nil
+        videoIssue = nil
+        recoverTries = 0
         lyricPiP.setEnabled(false)
 
         do { try LocalStreamServer.shared.ensureRunning() } catch {
@@ -186,7 +188,18 @@ final class PlayerEngine: ObservableObject {
                     self.pendingResume = nil
                     self.syncExternal()
                 case .failed:
-                    self.errorMessage = "재생 실패: \(pi.error?.localizedDescription ?? "알 수 없음")"
+                    // 잠깐 끊긴 경우가 많아서, 같은 자리에서 두 번까지 다시 열어 본다
+                    if self.recoverTries < 2, let cur = self.current {
+                        self.recoverTries += 1
+                        let at = self.currentTime
+                        let wasPlaying = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6 * Double(self.recoverTries)) {
+                            guard self.current == cur else { return }
+                            self.reopen(at: at, play: wasPlaying)
+                        }
+                    } else {
+                        self.errorMessage = "재생 실패: \(pi.error?.localizedDescription ?? "알 수 없음")"
+                    }
                 default: break
                 }
             }
@@ -198,9 +211,50 @@ final class PlayerEngine: ObservableObject {
         player.replaceCurrentItem(with: pi)
         player.playImmediately(atRate: rate)
 
-        if item.kind == .audio { loadMetadata(asset) }
+        if item.kind == .audio { loadMetadata(asset) } else { checkVideoCodec(asset) }
         autoLoadSubtitle(for: item)
         syncExternal()
+    }
+
+    /// 같은 파일을 새로 열어 t부터 (재생 실패 자동 복구용)
+    private var recoverTries = 0
+    private var recoverAt: Double?
+    private func reopen(at t: Double, play: Bool) {
+        guard let item = current else { return }
+        let tries = recoverTries
+        load(item)
+        recoverTries = tries
+        pendingResume = t > 1 ? t : nil
+        recoverAt = t
+    }
+
+    /// 화면이 안 나올 때 이유 (아이폰이 못 푸는 영상 형식)
+    @Published private(set) var videoIssue: String?
+
+    private func checkVideoCodec(_ asset: AVURLAsset) {
+        Task { [weak self] in
+            guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return }
+            let decodable = (try? await track.load(.isDecodable)) ?? true
+            let fds = (try? await track.load(.formatDescriptions)) ?? []
+            var issue: String?
+            if let fd = fds.first {
+                let sub = CMFormatDescriptionGetMediaSubType(fd)
+                let fourcc = String(bytes: [24, 16, 8, 0].map { UInt8((sub >> $0) & 0xFF) }, encoding: .ascii) ?? "?"
+                if sub == kCMVideoCodecType_H264,
+                   let ext = CMFormatDescriptionGetExtension(fd, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any],
+                   let avcC = ext["avcC"] as? Data, avcC.count > 1, [110, 122, 244].contains(Int(avcC[avcC.startIndex + 1])) {
+                    issue = "H.264 10비트 영상(Hi10P)이라 아이폰이 화면을 그리지 못해요. 소리만 나와요."
+                } else if !decodable {
+                    issue = "이 영상 형식(\(fourcc.trimmingCharacters(in: .whitespaces)))은 아이폰이 화면을 그리지 못해요."
+                }
+            } else if !decodable {
+                issue = "이 영상은 아이폰이 화면을 그리지 못해요."
+            }
+            await MainActor.run { [weak self] in
+                guard let self, self.current?.kind == .video else { return }
+                self.videoIssue = issue
+            }
+        }
     }
 
     private func loadMetadata(_ asset: AVURLAsset) {
@@ -376,6 +430,7 @@ final class PlayerEngine: ObservableObject {
             seekTarget = nil
         }
         currentTime = t
+        if recoverTries > 0, let a = recoverAt, t > a + 15 { recoverTries = 0; recoverAt = nil }
         if duration == 0, let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
         refreshSubtitle()
         lyricPiP.syncClock(time: t, rate: isPlaying ? rate : 0)

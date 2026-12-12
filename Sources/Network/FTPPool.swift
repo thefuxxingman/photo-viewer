@@ -6,6 +6,18 @@ final class FTPPool {
     private let lock = NSLock()
     private var idle: [UUID: [FTPConnection]] = [:]
     private let maxIdle = 3
+    /// 서버당 동시에 쓰는 연결 수 제한 (영상은 AVPlayer가 여러 구간을 한꺼번에 요청해서,
+    /// 서버의 '동시 접속 수 초과'로 끊기는 일이 잦았다)
+    private let maxActive = 4
+    private var slots: [UUID: DispatchSemaphore] = [:]
+
+    private func slot(_ id: UUID) -> DispatchSemaphore {
+        lock.lock(); defer { lock.unlock() }
+        if let s = slots[id] { return s }
+        let s = DispatchSemaphore(value: maxActive)
+        slots[id] = s
+        return s
+    }
 
     private func takeIdle(_ id: UUID) -> FTPConnection? {
         lock.lock(); defer { lock.unlock() }
@@ -38,13 +50,21 @@ final class FTPPool {
     }
 
     func fresh(_ server: ServerConfig) throws -> FTPConnection {
-        let c = FTPConnection(config: server, password: server.password)
-        do { try c.connect() } catch { c.close(); throw error }
-        return c
+        // 접속이 몰려 거절되면(421 등) 잠깐 쉬었다 다시 (최대 3번 더)
+        var lastError: Error?
+        for attempt in 0..<4 {
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.5 * Double(attempt)) }
+            let c = FTPConnection(config: server, password: server.password)
+            do { try c.connect(); return c } catch { c.close(); lastError = error }
+        }
+        throw lastError ?? FTPError("연결 실패")
     }
 
     /// 블로킹. 재사용 연결이 죽어 있으면 새 연결로 한 번 재시도.
     func with<T>(_ server: ServerConfig, _ body: (FTPConnection) throws -> T) throws -> T {
+        let s = slot(server.id)
+        if s.wait(timeout: .now() + 25) == .timedOut { throw FTPError("서버 연결이 밀려 있어요") }
+        defer { s.signal() }
         if let c = takeIdle(server.id) {
             do {
                 let r = try body(c)
