@@ -400,6 +400,9 @@ struct GridContent: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        if !searchMode && !sel.selecting {
+            ToolbarItem(placement: .topBarLeading) { SidebarButton() }
+        }
         if !searchMode && !isAlbum && !sel.selecting {
             ToolbarItem(placement: .topBarLeading) {
                 NavigationLink {

@@ -28,5 +28,11 @@ targets:
         UILaunchScreen: {}
         NSPhotoLibraryUsageDescription: 사진과 동영상을 보여주기 위해 접근합니다.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
+        UIBackgroundModes: [audio]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: 같은 네트워크의 FTP 서버에 접속합니다.
+        NSFaceIDUsageDescription: 잠긴 서버를 열 때 Face ID를 사용합니다.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

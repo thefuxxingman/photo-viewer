@@ -1,0 +1,334 @@
+import SwiftUI
+
+struct PlayerScreen: View {
+    @EnvironmentObject var engine: PlayerEngine
+
+    var body: some View {
+        Group {
+            if engine.isVideo { VideoPlayerScreen() } else { AudioPlayerScreen() }
+        }
+        .alert("오류", isPresented: Binding(get: { engine.errorMessage != nil },
+                                          set: { if !$0 { engine.errorMessage = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: { Text(engine.errorMessage ?? "") }
+    }
+}
+
+// MARK: - 비디오
+
+struct VideoPlayerScreen: View {
+    @EnvironmentObject var engine: PlayerEngine
+    @ObservedObject private var pip = VideoPiPHolder.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var showControls = true
+    @State private var hideWork: DispatchWorkItem?
+    @AppStorage("subFontSize") private var subFontSize = 22.0
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VideoLayerView(player: engine.player).ignoresSafeArea()
+
+            // 제스처: 좌/우 더블탭 = ∓10초, 탭 = 컨트롤 토글
+            HStack(spacing: 0) {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture(count: 2) { engine.seek(by: -10); flash() }
+                    .onTapGesture { toggleControls() }
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture(count: 2) { engine.seek(by: 10); flash() }
+                    .onTapGesture { toggleControls() }
+            }
+            .ignoresSafeArea()
+
+            VStack {
+                Spacer()
+                if !engine.subtitleText.isEmpty {
+                    Text(engine.subtitleText)
+                        .font(.system(size: subFontSize, weight: .semibold))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .shadow(color: .black, radius: 1, x: 1, y: 1)
+                        .shadow(color: .black, radius: 3)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, showControls ? 110 : 28)
+                }
+            }
+            .allowsHitTesting(false)
+            .animation(.easeOut(duration: 0.2), value: showControls)
+
+            if engine.isBuffering { ProgressView().tint(.white).scaleEffect(1.5) }
+            if showControls { controls.transition(.opacity) }
+        }
+        .statusBarHidden(!showControls)
+        .persistentSystemOverlays(showControls ? .automatic : .hidden)
+        .onAppear { scheduleHide() }
+    }
+
+    private var controls: some View {
+        ZStack {
+            LinearGradient(colors: [.black.opacity(0.6), .clear, .clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            VStack {
+                HStack(spacing: 18) {
+                    Button { engine.pause(); dismiss() } label: { Image(systemName: "chevron.down").font(.title2) }
+                    Text(engine.current?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Spacer()
+                    SubtitleMenu(showFontSize: true)
+                    if pip.isPossible {
+                        Button { pip.toggle() } label: { Image(systemName: "pip.enter").font(.title3) }
+                    }
+                }
+                .padding(.horizontal).padding(.top, 8)
+
+                Spacer()
+                TransportButtons(large: true)
+                Spacer()
+
+                VStack(spacing: 6) {
+                    SeekBar()
+                    HStack {
+                        SpeedMenu()
+                        Spacer()
+                        if engine.playlist.count > 1 {
+                            Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal).padding(.bottom, 8)
+            }
+            .foregroundStyle(.white)
+        }
+        .simultaneousGesture(TapGesture().onEnded { scheduleHide() })
+    }
+
+    private func toggleControls() {
+        withAnimation { showControls.toggle() }
+        if showControls { scheduleHide() }
+    }
+
+    private func flash() { scheduleHide() }
+
+    private func scheduleHide() {
+        hideWork?.cancel()
+        let w = DispatchWorkItem { withAnimation { showControls = false } }
+        hideWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: w)
+    }
+}
+
+// MARK: - 오디오
+
+struct AudioPlayerScreen: View {
+    @EnvironmentObject var engine: PlayerEngine
+    @ObservedObject private var pip = PlayerEngine.shared.lyricPiP
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title2) }
+                Spacer()
+                if engine.playlist.count > 1 {
+                    Text("\(engine.index + 1) / \(engine.playlist.count)").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                SubtitleMenu(showFontSize: false)
+            }
+            .padding(.horizontal)
+            .padding(.top, 8)
+
+            if let sub = engine.subtitle {
+                LyricLayerView(controller: engine.lyricPiP, active: true)
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .overlay(alignment: .topTrailing) {
+                        if pip.isPossible {
+                            Button { pip.toggle() } label: {
+                                Image(systemName: pip.isActive ? "pip.exit" : "pip.enter")
+                                    .padding(8).background(.ultraThinMaterial, in: Circle())
+                            }
+                            .padding(8)
+                        }
+                    }
+                    .padding(.horizontal)
+                LyricList(track: sub)
+            } else {
+                Spacer()
+                artwork
+                Spacer()
+            }
+
+            VStack(spacing: 4) {
+                Text(engine.metaTitle).font(.title3.weight(.bold)).lineLimit(2).multilineTextAlignment(.center)
+                if !engine.metaArtist.isEmpty {
+                    Text(engine.metaArtist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .padding(.horizontal)
+
+            SeekBar().padding(.horizontal)
+            TransportButtons(large: false)
+            HStack {
+                SpeedMenu()
+                Spacer()
+                if engine.subtitle != nil {
+                    Text(pip.isActive ? "PiP 자막 표시 중" : "홈으로 나가면 PiP로 자막 표시")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+        }
+    }
+
+    private var artwork: some View {
+        Group {
+            if let art = engine.artwork {
+                Image(uiImage: art).resizable().scaledToFit()
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 20).fill(Color.pink.opacity(0.15))
+                    Image(systemName: "music.note").font(.system(size: 80)).foregroundStyle(.pink)
+                }
+                .aspectRatio(1, contentMode: .fit)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal, 40)
+        .shadow(radius: 20)
+    }
+}
+
+struct LyricList: View {
+    @EnvironmentObject var engine: PlayerEngine
+    let track: SubtitleTrack
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    ForEach(Array(track.cues.enumerated()), id: \.offset) { i, cue in
+                        Text(cue.text)
+                            .font(.system(size: 18, weight: i == engine.lyricIndex ? .bold : .regular))
+                            .foregroundStyle(i == engine.lyricIndex ? Color.primary : Color.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .id(i)
+                            .onTapGesture { engine.seek(to: cue.start + engine.subtitleOffset) }
+                    }
+                }
+                .padding(.vertical, 40)
+                .padding(.horizontal)
+            }
+            .onChange(of: engine.lyricIndex) { idx in
+                guard let idx else { return }
+                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(idx, anchor: .center) }
+            }
+        }
+        .mask(LinearGradient(colors: [.clear, .black, .black, .clear], startPoint: .top, endPoint: .bottom))
+    }
+}
+
+// MARK: - 공용 컨트롤
+
+struct TransportButtons: View {
+    @EnvironmentObject var engine: PlayerEngine
+    let large: Bool
+
+    var body: some View {
+        HStack(spacing: large ? 44 : 30) {
+            Button { engine.previous() } label: { Image(systemName: "backward.end.fill") }
+            Button { engine.seek(by: -10) } label: { Image(systemName: "gobackward.10") }
+            Button { engine.togglePlay() } label: {
+                Image(systemName: engine.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: large ? 64 : 60))
+            }
+            Button { engine.seek(by: 10) } label: { Image(systemName: "goforward.10") }
+            Button { engine.next() } label: { Image(systemName: "forward.end.fill") }
+                .disabled(engine.index + 1 >= engine.playlist.count)
+        }
+        .font(.title2)
+    }
+}
+
+struct SeekBar: View {
+    @EnvironmentObject var engine: PlayerEngine
+    @State private var scrubbing = false
+    @State private var value = 0.0
+
+    var body: some View {
+        let shown = scrubbing ? value : engine.currentTime
+        VStack(spacing: 2) {
+            Slider(value: Binding(get: { shown }, set: { value = $0 }),
+                   in: 0...max(engine.duration, 1),
+                   onEditingChanged: { editing in
+                       if editing { scrubbing = true } else { engine.seek(to: value); scrubbing = false }
+                   })
+            HStack {
+                Text(formatTime(shown))
+                Spacer()
+                Text("-" + formatTime(max(0, engine.duration - shown)))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct SpeedMenu: View {
+    @EnvironmentObject var engine: PlayerEngine
+    private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+
+    var body: some View {
+        Menu {
+            ForEach(speeds, id: \.self) { s in
+                Button { engine.rate = s } label: {
+                    if s == engine.rate { Label(label(s), systemImage: "checkmark") } else { Text(label(s)) }
+                }
+            }
+        } label: {
+            Text(label(engine.rate))
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Color.secondary.opacity(0.25), in: Capsule())
+        }
+    }
+
+    private func label(_ s: Float) -> String { String(format: s == Float(Int(s)) ? "%.0fx" : "%gx", s) }
+}
+
+struct SubtitleMenu: View {
+    @EnvironmentObject var engine: PlayerEngine
+    let showFontSize: Bool
+    @AppStorage("subFontSize") private var subFontSize = 22.0
+
+    var body: some View {
+        Menu {
+            Section("자막 파일") {
+                Button { engine.loadSubtitle(nil) } label: {
+                    if engine.subtitle == nil { Label("자막 끄기", systemImage: "checkmark") } else { Text("자막 끄기") }
+                }
+                ForEach(engine.subtitleFiles) { f in
+                    Button { engine.loadSubtitle(f) } label: {
+                        if engine.subtitle?.name == f.name { Label(f.name, systemImage: "checkmark") } else { Text(f.name) }
+                    }
+                }
+            }
+            Section("싱크 \(String(format: "%+.1f", engine.subtitleOffset))초") {
+                Button { engine.subtitleOffset -= 0.5 } label: { Label("0.5초 빠르게", systemImage: "minus") }
+                Button { engine.subtitleOffset += 0.5 } label: { Label("0.5초 느리게", systemImage: "plus") }
+                Button { engine.subtitleOffset = 0 } label: { Label("초기화", systemImage: "arrow.counterclockwise") }
+            }
+            if showFontSize {
+                Section("글자 크기 \(Int(subFontSize))") {
+                    Button { subFontSize = min(48, subFontSize + 2) } label: { Label("크게", systemImage: "textformat.size.larger") }
+                    Button { subFontSize = max(12, subFontSize - 2) } label: { Label("작게", systemImage: "textformat.size.smaller") }
+                }
+            }
+        } label: {
+            Image(systemName: engine.subtitle == nil ? "captions.bubble" : "captions.bubble.fill").font(.title3)
+        }
+    }
+}

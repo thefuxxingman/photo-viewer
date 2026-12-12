@@ -1,0 +1,388 @@
+import Foundation
+import Darwin
+
+struct FTPError: LocalizedError {
+    let message: String
+    init(_ m: String) { message = m }
+    var errorDescription: String? { message }
+}
+
+/// 동기식(블로킹) FTP/FTPS 연결. 반드시 백그라운드 스레드에서 사용.
+/// - FTPS는 Explicit(AUTH TLS) 방식, 데이터 채널은 PROT P
+/// - 패시브 전용 (iOS에선 액티브 모드가 사실상 불가능)
+/// - 경로는 서버가 준 바이트를 그대로 되돌려 보내므로 인코딩이 꼬이지 않음
+final class FTPConnection {
+    let config: ServerConfig
+    private let password: String
+
+    private var input: InputStream?
+    private var output: OutputStream?
+    private var readBuf: [UInt8] = []
+    private var features: Set<String> = []
+
+    private(set) var isBroken = false
+    private(set) var lastUsed = Date()
+
+    // 워치독: I/O가 timeout초 이상 멈추면 소켓을 shutdown 해서 블로킹 read를 깨움
+    private let lock = NSLock()
+    private var fds: Set<Int32> = []
+    private var ioActive = false
+    private var lastActivity = Date()
+    private var timeout: TimeInterval = 20
+    private var watchdog: DispatchSourceTimer?
+
+    struct Response {
+        let code: Int
+        let lines: [String]
+        var text: String { lines.joined(separator: "\n") }
+    }
+
+    init(config: ServerConfig, password: String) {
+        self.config = config
+        self.password = password
+    }
+
+    deinit { close() }
+
+    // MARK: 연결
+
+    func connect() throws {
+        startWatchdog()
+        let (i, o) = try openStreams(port: config.port)
+        input = i; output = o
+
+        let greet = try readResponse()
+        guard greet.code == 220 else { throw FTPError("서버 응답 오류: \(greet.text)") }
+
+        if config.useFTPS {
+            let r = try send("AUTH TLS")
+            guard r.code == 234 else { throw FTPError("서버가 FTPS(AUTH TLS)를 지원하지 않습니다: \(r.text)") }
+            enableTLS(i, o)
+        }
+
+        let user = config.user.isEmpty ? "anonymous" : config.user
+        let u = try send("USER", Data(user.utf8))
+        if u.code == 331 || u.code == 332 {
+            let p = try send("PASS", Data(password.utf8))
+            guard p.code == 230 || p.code == 202 else { throw FTPError("로그인 실패: \(p.text)") }
+        } else if u.code != 230 {
+            throw FTPError("로그인 실패: \(u.text)")
+        }
+
+        if config.useFTPS {
+            _ = try send("PBSZ 0")
+            let p = try send("PROT P")
+            guard p.code == 200 else { throw FTPError("PROT P 거부됨: \(p.text)") }
+        }
+
+        if let f = try? send("FEAT"), f.code == 211 {
+            for line in f.lines.dropFirst().dropLast() {
+                let t = line.trimmingCharacters(in: .whitespaces).uppercased()
+                if let first = t.split(separator: " ").first { features.insert(String(first)) }
+            }
+        }
+        if config.encoding != .cp949 && features.contains("UTF8") {
+            _ = try? send("OPTS UTF8 ON")
+        }
+        let t = try send("TYPE I")
+        guard t.code == 200 else { throw FTPError("TYPE I 실패: \(t.text)") }
+    }
+
+    func close() {
+        watchdog?.cancel(); watchdog = nil
+        if let o = output, !isBroken {
+            // QUIT은 응답 안 기다림
+            let d = Array("QUIT\r\n".utf8)
+            _ = o.write(d, maxLength: d.count)
+        }
+        input?.close(); output?.close()
+        input = nil; output = nil
+        lock.lock(); fds.removeAll(); lock.unlock()
+        isBroken = true
+    }
+
+    func markBroken() { isBroken = true }
+
+    // MARK: 명령
+
+    func noop() -> Bool {
+        guard !isBroken, let r = try? send("NOOP") else { return false }
+        return r.code == 200
+    }
+
+    func size(_ path: Data) throws -> Int64? {
+        let r = try send("SIZE", path)
+        guard r.code == 213 else { return nil }
+        let s = r.lines.last?.dropFirst(4).trimmingCharacters(in: .whitespaces) ?? ""
+        return Int64(s)
+    }
+
+    func list(_ path: Data) throws -> [RemoteItem] {
+        let cwd = try send("CWD", path)
+        guard cwd.code == 250 || cwd.code == 200 else { throw FTPError("폴더를 열 수 없습니다: \(cwd.text)") }
+
+        let useMLSD = features.contains("MLSD")
+        var raw = Data()
+        try transfer(useMLSD ? "MLSD" : "LIST", arg: nil, offset: 0) { chunk in
+            raw.append(chunk.baseAddress!, count: chunk.count)
+            return true
+        }
+        return FTPListParser.parse(raw, mlsd: useMLSD, parent: path, encoding: config.encoding)
+    }
+
+    /// 작은 파일(자막 등) 통째로 받기
+    func download(_ path: Data, maxBytes: Int = 20 * 1024 * 1024) throws -> Data {
+        var out = Data()
+        let done = try transfer("RETR", arg: path, offset: 0) { chunk in
+            out.append(chunk.baseAddress!, count: chunk.count)
+            return out.count <= maxBytes
+        }
+        if !done { throw FTPError("파일이 너무 큽니다") }
+        return out
+    }
+
+    /// offset부터 스트리밍. handler가 false를 돌려주면 중단(ABOR) 후 false 반환.
+    @discardableResult
+    func retrieve(_ path: Data, offset: Int64, handler: (UnsafeBufferPointer<UInt8>) -> Bool) throws -> Bool {
+        try transfer("RETR", arg: path, offset: offset, handler: handler)
+    }
+
+    // MARK: 데이터 전송 공통
+
+    @discardableResult
+    private func transfer(_ verb: String, arg: Data?, offset: Int64,
+                          handler: (UnsafeBufferPointer<UInt8>) -> Bool) throws -> Bool {
+        let (di, dout) = try openDataStreams()
+        var dataOpen = true
+        func closeData() {
+            guard dataOpen else { return }
+            dataOpen = false
+            unregisterFD(of: di)
+            di.close(); dout.close()
+        }
+        defer { closeData() }
+
+        if offset > 0 {
+            let r = try send("REST", Data(String(offset).utf8))
+            guard r.code == 350 else { throw FTPError("이어받기(REST) 미지원: \(r.text)") }
+        }
+        let r = try send(verb, arg)
+        guard r.code == 150 || r.code == 125 else { throw FTPError("전송 시작 실패: \(r.text)") }
+
+        var buf = [UInt8](repeating: 0, count: 128 * 1024)
+        while true {
+            // TLS 데이터 채널은 close_notify 없이 끊기는 서버가 많아서 읽기 오류 = 데이터 끝으로 보고,
+            // 성공 여부는 컨트롤 채널의 226 응답으로 판단
+            let n = (try? ioRead(di, &buf, fatal: false)) ?? 0
+            if n == 0 { break }
+            let keepGoing = buf.withUnsafeBufferPointer { handler(UnsafeBufferPointer(rebasing: $0[0..<n])) }
+            if !keepGoing {
+                closeData()
+                abortTransfer()
+                return false
+            }
+        }
+        closeData()
+        let done = try readResponse()
+        guard done.code == 226 || done.code == 250 else { throw FTPError("전송 실패: \(done.text)") }
+        lastUsed = Date()
+        return true
+    }
+
+    /// 전송 도중 끊은 뒤 컨트롤 채널을 재사용 가능한 상태로 복구 시도
+    private func abortTransfer() {
+        let saved = timeout
+        timeout = 4
+        defer { timeout = saved }
+        do {
+            try writeAll(Data("ABOR\r\n".utf8))
+            var aborted = false
+            for _ in 0..<3 {
+                let r = try readResponse()
+                if r.code == 225 || r.code == 226 { aborted = true; break }
+                if r.code == 426 || r.code == 450 || r.code == 451 { continue }
+                break
+            }
+            guard aborted else { isBroken = true; return }
+            // 응답이 하나 더 남아 있을 수 있으니 NOOP으로 동기화 (200이 나올 때까지 버림)
+            try writeAll(Data("NOOP\r\n".utf8))
+            for _ in 0..<3 {
+                let r = try readResponse()
+                if r.code == 200 { lastUsed = Date(); return }
+            }
+            isBroken = true
+        } catch {
+            isBroken = true
+        }
+    }
+
+    private func openDataStreams() throws -> (InputStream, OutputStream) {
+        var port: Int?
+        if let r = try? send("EPSV"), r.code == 229 { port = Self.parseEPSV(r.text) }
+        if isBroken { throw FTPError("연결이 끊어졌습니다") }
+        if port == nil {
+            let r = try send("PASV")
+            guard r.code == 227, let p = Self.parsePASV(r.text) else { throw FTPError("패시브 모드 실패: \(r.text)") }
+            port = p   // PASV가 내부 IP(192.168.x)를 주는 공유기 대비, 항상 컨트롤 호스트로 접속
+        }
+        let (i, o) = try openStreams(port: port!)
+        if config.useFTPS { enableTLS(i, o) }
+        return (i, o)
+    }
+
+    static func parseEPSV(_ s: String) -> Int? {
+        guard let a = s.range(of: "(|||"), let b = s.range(of: "|)", range: a.upperBound..<s.endIndex) else { return nil }
+        return Int(s[a.upperBound..<b.lowerBound])
+    }
+
+    static func parsePASV(_ s: String) -> Int? {
+        guard let a = s.firstIndex(of: "("), let b = s.firstIndex(of: ")"), a < b else {
+            // 괄호 없는 서버 대비: 숫자 6개 찾기
+            let nums = s.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+            guard nums.count >= 7 else { return nil }   // 227 + 6개
+            let n = Array(nums.suffix(6))
+            return n[4] * 256 + n[5]
+        }
+        let parts = s[s.index(after: a)..<b].split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard parts.count == 6 else { return nil }
+        return parts[4] * 256 + parts[5]
+    }
+
+    // MARK: 스트림 / TLS
+
+    private func openStreams(port: Int) throws -> (InputStream, OutputStream) {
+        var i: InputStream?
+        var o: OutputStream?
+        Stream.getStreamsToHost(withName: config.host, port: port, inputStream: &i, outputStream: &o)
+        guard let i, let o else { throw FTPError("소켓 생성 실패") }
+        i.open(); o.open()
+
+        let deadline = Date().addingTimeInterval(12)
+        while i.streamStatus == .opening || o.streamStatus == .opening {
+            if Date() > deadline { i.close(); o.close(); throw FTPError("접속 시간 초과 (\(config.host):\(port))") }
+            usleep(5_000)
+        }
+        if i.streamStatus == .error || o.streamStatus == .error {
+            let msg = (i.streamError ?? o.streamError)?.localizedDescription ?? "알 수 없는 오류"
+            throw FTPError("접속 실패 (\(config.host):\(port)): \(msg)")
+        }
+        registerFD(of: i)
+        return (i, o)
+    }
+
+    private func enableTLS(_ i: InputStream, _ o: OutputStream) {
+        // 공유기/NAS 자체서명 인증서 + DDNS 호스트명 불일치를 허용 (개인용)
+        let settings: [String: Any] = [
+            "kCFStreamSSLLevel": "kCFStreamSocketSecurityLevelNegotiatedSSL",
+            "kCFStreamSSLValidatesCertificateChain": false,
+            "kCFStreamSSLPeerName": config.host,
+        ]
+        let key = Stream.PropertyKey(rawValue: kCFStreamPropertySSLSettings as String)
+        i.setProperty(settings, forKey: key)
+        o.setProperty(settings, forKey: key)
+    }
+
+    // MARK: 저수준 I/O
+
+    private func registerFD(of s: InputStream) {
+        let key = Stream.PropertyKey(rawValue: kCFStreamPropertySocketNativeHandle as String)
+        guard let d = s.property(forKey: key) as? Data, d.count >= MemoryLayout<Int32>.size else { return }
+        let fd = d.withUnsafeBytes { $0.load(as: Int32.self) }
+        lock.lock(); fds.insert(fd); lock.unlock()
+    }
+
+    private func unregisterFD(of s: InputStream) {
+        let key = Stream.PropertyKey(rawValue: kCFStreamPropertySocketNativeHandle as String)
+        guard let d = s.property(forKey: key) as? Data, d.count >= MemoryLayout<Int32>.size else { return }
+        let fd = d.withUnsafeBytes { $0.load(as: Int32.self) }
+        lock.lock(); fds.remove(fd); lock.unlock()
+    }
+
+    private func startWatchdog() {
+        let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        t.schedule(deadline: .now() + 1, repeating: 1)
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            if self.ioActive && Date().timeIntervalSince(self.lastActivity) > self.timeout {
+                for fd in self.fds { Darwin.shutdown(fd, SHUT_RDWR) }
+                self.isBroken = true
+            }
+            self.lock.unlock()
+        }
+        t.resume()
+        watchdog = t
+    }
+
+    private func beginIO() { lock.lock(); ioActive = true; lastActivity = Date(); lock.unlock() }
+    private func endIO() { lock.lock(); ioActive = false; lock.unlock() }
+
+    private func ioRead(_ s: InputStream, _ buf: inout [UInt8], fatal: Bool = true) throws -> Int {
+        beginIO(); defer { endIO() }
+        let cap = buf.count
+        let n = buf.withUnsafeMutableBufferPointer { s.read($0.baseAddress!, maxLength: cap) }
+        if n < 0 {
+            if fatal { isBroken = true }
+            throw FTPError(s.streamError?.localizedDescription ?? "읽기 실패 (시간 초과)")
+        }
+        return n
+    }
+
+    private func writeAll(_ data: Data) throws {
+        guard let o = output else { throw FTPError("연결 안 됨") }
+        beginIO(); defer { endIO() }
+        let bytes = [UInt8](data)
+        var off = 0
+        while off < bytes.count {
+            let n = bytes.withUnsafeBufferPointer { o.write($0.baseAddress! + off, maxLength: bytes.count - off) }
+            if n <= 0 {
+                isBroken = true
+                throw FTPError(o.streamError?.localizedDescription ?? "쓰기 실패")
+            }
+            off += n
+        }
+    }
+
+    private func readLine() throws -> Data {
+        guard let i = input else { throw FTPError("연결 안 됨") }
+        while true {
+            if let nl = readBuf.firstIndex(of: 0x0A) {
+                var line = Array(readBuf[0..<nl])
+                readBuf.removeSubrange(0...nl)
+                if line.last == 0x0D { line.removeLast() }
+                return Data(line)
+            }
+            var tmp = [UInt8](repeating: 0, count: 4096)
+            let n = try ioRead(i, &tmp)
+            if n == 0 { isBroken = true; throw FTPError("서버가 연결을 닫았습니다") }
+            readBuf.append(contentsOf: tmp[0..<n])
+        }
+    }
+
+    func readResponse() throws -> Response {
+        let first = TextDecoding.decodeName(try readLine(), encoding: config.encoding)
+        guard first.count >= 3, let code = Int(first.prefix(3)) else { throw FTPError("잘못된 응답: \(first)") }
+        var lines = [first]
+        let chars = Array(first)
+        if chars.count > 3 && chars[3] == "-" {
+            while true {
+                let l = TextDecoding.decodeName(try readLine(), encoding: config.encoding)
+                lines.append(l)
+                if l.hasPrefix("\(code) ") || l == "\(code)" { break }
+            }
+        }
+        return Response(code: code, lines: lines)
+    }
+
+    @discardableResult
+    func send(_ verb: String, _ arg: Data? = nil) throws -> Response {
+        var d = Data(verb.utf8)
+        if let arg { d.append(0x20); d.append(arg) }
+        d.append(contentsOf: [0x0D, 0x0A])
+        try writeAll(d)
+        let r = try readResponse()
+        if r.code == 421 { isBroken = true }
+        lastUsed = Date()
+        return r
+    }
+}

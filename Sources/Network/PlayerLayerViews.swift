@@ -1,0 +1,117 @@
+import SwiftUI
+import AVKit
+
+// MARK: - 비디오 (AVPlayerLayer + 기본 PiP)
+
+final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
+    static let shared = VideoPiPHolder()
+    @Published var isPossible = false
+    @Published var isActive = false
+    private(set) var controller: AVPictureInPictureController?
+    private var obs: NSKeyValueObservation?
+
+    func attach(_ layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if controller?.playerLayer === layer { return }
+        let c = AVPictureInPictureController(playerLayer: layer)
+        c?.delegate = self
+        c?.canStartPictureInPictureAutomaticallyFromInline = true
+        obs = c?.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
+            DispatchQueue.main.async { self?.isPossible = c.isPictureInPicturePossible }
+        }
+        controller = c
+    }
+
+    func detach() {
+        if controller?.isPictureInPictureActive == true { return }
+        controller?.canStartPictureInPictureAutomaticallyFromInline = false
+        controller = nil
+        obs = nil
+        isPossible = false
+    }
+
+    func toggle() {
+        guard let c = controller else { return }
+        c.isPictureInPictureActive ? c.stopPictureInPicture() : c.startPictureInPicture()
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
+        DispatchQueue.main.async { self.isActive = true }
+    }
+    func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+        DispatchQueue.main.async { self.isActive = false }
+    }
+    func pictureInPictureController(_ c: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(true)
+    }
+}
+
+final class PlayerUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+struct VideoLayerView: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerUIView {
+        let v = PlayerUIView()
+        v.backgroundColor = .black
+        v.playerLayer.player = player
+        v.playerLayer.videoGravity = .resizeAspect
+        VideoPiPHolder.shared.attach(v.playerLayer)
+        return v
+    }
+
+    func updateUIView(_ v: PlayerUIView, context: Context) {
+        if v.playerLayer.player !== player { v.playerLayer.player = player }
+    }
+
+    static func dismantleUIView(_ v: PlayerUIView, coordinator: ()) {
+        VideoPiPHolder.shared.detach()
+        v.playerLayer.player = nil
+    }
+}
+
+// MARK: - 가사 카드 (AVSampleBufferDisplayLayer → PiP 소스)
+
+final class LyricHostView: UIView {
+    weak var hosted: CALayer?
+
+    func claim(_ l: CALayer) {
+        if l.superlayer !== layer { layer.addSublayer(l) }   // 다른 뷰에서 자동으로 떼어짐
+        hosted = l
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let hosted, hosted.superlayer === layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hosted.frame = bounds
+        CATransaction.commit()
+    }
+}
+
+/// PiP 소스 레이어는 한 번에 한 뷰에만 붙을 수 있어서,
+/// 전체 플레이어 화면과 미니바 중 active인 쪽이 레이어를 가져감.
+struct LyricLayerView: UIViewRepresentable {
+    let controller: LyricPiPController
+    var active: Bool = true
+
+    func makeUIView(context: Context) -> LyricHostView {
+        let v = LyricHostView()
+        v.backgroundColor = .black
+        v.layer.cornerRadius = 12
+        v.clipsToBounds = true
+        if active { v.claim(controller.displayLayer) }
+        DispatchQueue.main.async { controller.attachIfNeeded() }
+        return v
+    }
+
+    func updateUIView(_ v: LyricHostView, context: Context) {
+        if active { v.claim(controller.displayLayer) }
+    }
+}

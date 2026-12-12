@@ -1,0 +1,134 @@
+import SwiftUI
+
+struct ServerEditView: View {
+    @EnvironmentObject var store: ServerStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var s: ServerConfig
+    @State private var password: String
+    @State private var portText: String
+    @State private var testing = false
+    @State private var testResult: String?
+    private let isNew: Bool
+
+    init(server: ServerConfig) {
+        _s = State(initialValue: server)
+        _password = State(initialValue: server.password)
+        _portText = State(initialValue: String(server.port))
+        isNew = server.host.isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    row("제목") { TextField("선택", text: $s.title) }
+                    row("호스트") {
+                        TextField("example.iptime.org", text: $s.host)
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    row("사용자") {
+                        TextField("anonymous", text: $s.user)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    row("암호") { SecureField("", text: $password) }
+                    Toggle("암호 잠금 (Face ID)", isOn: $s.lockWithBiometrics)
+                }
+
+                Section("고급") {
+                    row("포트") { TextField("21", text: $portText).keyboardType(.numberPad) }
+                    row("경로") {
+                        TextField("/", text: $s.path)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    Picker("인코딩", selection: $s.encoding) {
+                        ForEach(FTPEncoding.allCases) { Text($0.label).tag($0) }
+                    }
+                    HStack {
+                        Text("전송 모드")
+                        Spacer()
+                        Text("패시브").foregroundStyle(.secondary)
+                    }
+                    Toggle("FTPS (Explicit TLS)", isOn: $s.useFTPS)
+                }
+
+                Section {
+                    Button {
+                        test()
+                    } label: {
+                        HStack {
+                            Text("연결 테스트")
+                            Spacer()
+                            if testing { ProgressView() }
+                        }
+                    }
+                    .disabled(testing || s.host.isEmpty)
+                    if let testResult {
+                        Text(testResult).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+
+                if !isNew {
+                    Section {
+                        Button("삭제", role: .destructive) { store.delete(s); dismiss() }
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .navigationTitle("FTP")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("저장") { save() }.bold().disabled(s.host.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func row<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
+        HStack(spacing: 16) {
+            Text(label).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+            content()
+        }
+    }
+
+    private func normalized() -> ServerConfig {
+        var c = s
+        c.host = c.host.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "ftp://", with: "").replacingOccurrences(of: "ftps://", with: "")
+        c.port = Int(portText) ?? 21
+        return c
+    }
+
+    private func save() {
+        store.upsert(normalized(), password: password)
+        dismiss()
+    }
+
+    private func test() {
+        let c = normalized()
+        let pw = password
+        testing = true
+        testResult = nil
+        Task {
+            let started = Date()
+            let result: String
+            do {
+                let items = try await runBlocking { () -> [RemoteItem] in
+                    let conn = FTPConnection(config: c, password: pw)
+                    defer { conn.close() }
+                    try conn.connect()
+                    return try conn.list(c.rootPathData)
+                }
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                result = "✅ 성공 (\(ms)ms) — 항목 \(items.count)개"
+            } catch {
+                result = "❌ \(error.localizedDescription)"
+            }
+            await MainActor.run { testResult = result; testing = false }
+        }
+    }
+}

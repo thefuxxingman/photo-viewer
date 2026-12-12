@@ -1,0 +1,127 @@
+import SwiftUI
+import LocalAuthentication
+
+struct ServerListView: View {
+    @EnvironmentObject var store: ServerStore
+    @EnvironmentObject var engine: PlayerEngine
+    @State private var editing: ServerConfig?
+    @State private var path: [BrowseTarget] = []
+    @State private var showPlayer = false
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List {
+                ForEach(store.servers) { s in
+                    Button { open(s) } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: s.useFTPS ? "lock.shield" : "externaldrive.connected.to.line.below")
+                                .font(.title2).foregroundStyle(.yellow).frame(width: 34)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(s.displayTitle).font(.headline).foregroundStyle(.primary)
+                                Text("\(s.useFTPS ? "ftps" : "ftp")://\(s.host):\(s.port)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if s.lockWithBiometrics { Image(systemName: "faceid").foregroundStyle(.secondary) }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) { store.delete(s) } label: { Label("삭제", systemImage: "trash") }
+                        Button { editing = s } label: { Label("편집", systemImage: "pencil") }.tint(.gray)
+                    }
+                    .contextMenu {
+                        Button { editing = s } label: { Label("편집", systemImage: "pencil") }
+                    }
+                }
+                .onMove { store.move(from: $0, to: $1) }
+
+                if store.servers.isEmpty {
+                    Text("오른쪽 위 + 버튼으로 FTP 서버를 추가하세요")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("FTP")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { SidebarButton() }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { editing = ServerConfig() } label: { Image(systemName: "plus") }
+                }
+            }
+            .navigationDestination(for: BrowseTarget.self) { t in
+                BrowserView(target: t, showPlayer: $showPlayer)
+            }
+            .safeAreaInset(edge: .bottom) {
+                if engine.hasItem { MiniPlayerBar(showPlayer: $showPlayer) }
+            }
+        }
+        .onChange(of: path) { _, p in SidebarModel.shared.ftpDepth = p.count }
+        .onChange(of: FTPRouter.shared.pendingOpen) { _, s in
+            guard let s else { return }
+            FTPRouter.shared.pendingOpen = nil
+            path = []
+            open(s)
+        }
+        .sheet(item: $editing) { s in
+            ServerEditView(server: s)
+        }
+        .fullScreenCover(isPresented: $showPlayer) {
+            PlayerScreen()
+        }
+        .alert("오류", isPresented: Binding(get: { engine.errorMessage != nil && !showPlayer },
+                                          set: { if !$0 { engine.errorMessage = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: { Text(engine.errorMessage ?? "") }
+    }
+
+    private func open(_ s: ServerConfig) {
+        let target = BrowseTarget(server: s, pathData: s.rootPathData, title: s.displayTitle)
+        guard s.lockWithBiometrics else { path.append(target); return }
+        let ctx = LAContext()
+        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "\(s.displayTitle) 열기") { ok, _ in
+            if ok { DispatchQueue.main.async { path.append(target) } }
+        }
+    }
+}
+
+struct BrowseTarget: Hashable {
+    let server: ServerConfig
+    let pathData: Data
+    let title: String
+}
+
+struct MiniPlayerBar: View {
+    @EnvironmentObject var engine: PlayerEngine
+    @Binding var showPlayer: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if !engine.isVideo && engine.subtitle != nil {
+                // 자막 있는 오디오: PiP 소스 레이어를 여기서 들고 있어야 홈으로 나갈 때 PiP가 뜸
+                LyricLayerView(controller: engine.lyricPiP, active: !showPlayer)
+                    .frame(width: 64, height: 36)
+            } else {
+                Image(systemName: engine.isVideo ? "film" : "music.note")
+                    .frame(width: 36, height: 36)
+                    .background(Color.yellow.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(engine.metaTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(engine.subtitleText.isEmpty ? "\(formatTime(engine.currentTime)) / \(formatTime(engine.duration))"
+                                                 : engine.subtitleText.replacingOccurrences(of: "\n", with: " "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Button { engine.togglePlay() } label: {
+                Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill").font(.title3)
+            }
+            Button { engine.next() } label: { Image(systemName: "forward.fill") }
+                .disabled(engine.index + 1 >= engine.playlist.count)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 10).padding(.bottom, 4)
+        .contentShape(Rectangle())
+        .onTapGesture { showPlayer = true }
+    }
+}

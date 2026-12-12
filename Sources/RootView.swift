@@ -5,33 +5,56 @@ struct RootView: View {
     @EnvironmentObject private var library: PhotoLibrary
     @Environment(ViewerController.self) private var viewer
     @State private var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-    @State private var tab = 0
+    @Bindable private var side = SidebarModel.shared
+    @StateObject private var servers = ServerStore()
+    @StateObject private var ftpEngine = PlayerEngine.shared
+    @State private var ftpLoaded = false
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         Group {
             switch status {
             case .authorized, .limited:
-                TabView(selection: $tab) {
+                ZStack {
+                TabView(selection: $side.tab) {
                     Tab("보관함", systemImage: "photo.on.rectangle", value: 0) {
-                        NavigationStack { GridContent(title: "보관함", source: .all) }.modifier(TabSwipe(tab: $tab))
+                        NavigationStack { GridContent(title: "보관함", source: .all) }.modifier(TabSwipe(tab: $side.tab))
                     }
                     Tab("즐겨찾기", systemImage: "heart.fill", value: 1) {
-                        NavigationStack { FavoritesScreen() }.modifier(TabSwipe(tab: $tab))
+                        NavigationStack { FavoritesScreen() }.modifier(TabSwipe(tab: $side.tab))
                     }
                     Tab("동영상", systemImage: "video", value: 2) {
-                        NavigationStack { GridContent(title: "동영상", source: .videos) }.modifier(TabSwipe(tab: $tab))
+                        NavigationStack { GridContent(title: "동영상", source: .videos) }.modifier(TabSwipe(tab: $side.tab))
                     }
                     Tab("움직이는 항목", systemImage: "square.stack.3d.forward.dottedline", value: 3) {
-                        NavigationStack { GridContent(title: "움직이는 항목", source: .animated) }.modifier(TabSwipe(tab: $tab))
+                        NavigationStack { GridContent(title: "움직이는 항목", source: .animated) }.modifier(TabSwipe(tab: $side.tab))
                     }
                     Tab("앨범", systemImage: "rectangle.stack", value: 4) {
                         // 앨범은 칩을 가로로 많이 넘기므로 스와이프 탭 전환을 쓰지 않는다
                         NavigationStack { AlbumsScreen() }
                     }
                 }
+                .opacity(side.section == .photos ? 1 : 0)
+                .allowsHitTesting(side.section == .photos)
+                // FTP: 한 번 열면 계속 살려 둔다 (사진 ↔ FTP를 오가도 위치 유지)
+                if ftpLoaded || side.section == .ftp {
+                    FTPRoot()
+                        .opacity(side.section == .ftp ? 1 : 0)
+                        .allowsHitTesting(side.section == .ftp)
+                        .onAppear { ftpLoaded = true }
+                }
+                }
                 .onAppear { library.start() }
                 .overlay(alignment: .bottom) {
-                    if viewer.session == nil { ActivityPill().padding(.bottom, 72) }
+                    if viewer.session == nil && side.section == .photos { ActivityPill().padding(.bottom, 72) }
+                }
+                .overlay { SidebarOverlay() }
+                .gesture(SidebarEdgePan(enabled: viewer.session == nil && !viewer.selectionActive))
+                .environmentObject(servers)
+                .environmentObject(ftpEngine)
+                .onChange(of: phase) { _, p in
+                    // 오래 백그라운드에 있다 돌아오면 스트리밍용 로컬 서버가 죽어 있을 수 있음
+                    if p == .active { try? LocalStreamServer.shared.ensureRunning() }
                 }
                 .overlay {
                     if let session = viewer.session {
@@ -66,6 +89,7 @@ struct TabSwipe: ViewModifier {
             DragGesture(minimumDistance: 40)
                 .onEnded { v in
                     guard !viewer.selectionActive, viewer.session == nil else { return }
+                    guard v.startLocation.x > 30 else { return }   // 왼쪽 끝은 사이드 탭
                     let dx = v.translation.width, dy = v.translation.height
                     let pdx = v.predictedEndTranslation.width
                     guard abs(dx) > abs(dy) * 2.5, abs(dx) > 80 || abs(pdx) > 220 else { return }

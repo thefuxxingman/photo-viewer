@@ -1,0 +1,205 @@
+import SwiftUI
+import UIKit
+
+/// 사이드 탭: 사진(보관함·즐겨찾기·동영상·움직이는 항목·앨범) ↔ 네트워크(FTP) 전환
+@Observable
+final class SidebarModel {
+    static let shared = SidebarModel()
+    enum Section: Equatable { case photos, ftp }
+
+    var section: Section = .photos
+    var tab = 0                 // 사진 쪽 하단 탭
+    var isOpen = false
+    var dragX: CGFloat? = nil   // 왼쪽 끝에서 끌어 여는 중 (열린 너비)
+    var ftpDepth = 0            // FTP 화면이 몇 단계 들어가 있는지
+
+    static let width: CGFloat = 290
+
+    func open() { withAnimation(.snappy(duration: 0.28)) { isOpen = true; dragX = nil } }
+    func close() { withAnimation(.snappy(duration: 0.25)) { isOpen = false; dragX = nil } }
+
+    func go(_ s: Section, tab t: Int? = nil) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            section = s
+            if let t { tab = t }
+        }
+        close()
+    }
+}
+
+/// 왼쪽 위 메뉴 버튼 (들어간 화면에서도 사이드 탭을 열 수 있게)
+struct SidebarButton: View {
+    var body: some View {
+        Button { SidebarModel.shared.open() } label: { Image(systemName: "sidebar.left") }
+    }
+}
+
+/// 사이드 탭 화면
+struct SidebarOverlay: View {
+    @Bindable var model = SidebarModel.shared
+    @EnvironmentObject private var servers: ServerStore
+
+    private var openWidth: CGFloat {
+        if let d = model.dragX { return min(SidebarModel.width, max(0, d)) }
+        return model.isOpen ? SidebarModel.width : 0
+    }
+
+    var body: some View {
+        let w = openWidth
+        ZStack(alignment: .leading) {
+            if w > 0 {
+                Color.black.opacity(0.35 * Double(w / SidebarModel.width))
+                    .ignoresSafeArea()
+                    .onTapGesture { model.close() }
+                    .gesture(DragGesture().onEnded { v in if v.translation.width < -40 { model.close() } })
+            }
+            panel
+                .frame(width: SidebarModel.width)
+                .offset(x: w - SidebarModel.width)
+                .gesture(DragGesture().onChanged { v in
+                    if v.translation.width < 0 { model.dragX = SidebarModel.width + v.translation.width }
+                }.onEnded { v in
+                    if v.translation.width < -60 || v.predictedEndTranslation.width < -150 { model.close() } else { model.open() }
+                })
+        }
+        .allowsHitTesting(w > 0)
+    }
+
+    private var panel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    header("사진")
+                    row("보관함", "photo.on.rectangle", on: model.section == .photos && model.tab == 0) { model.go(.photos, tab: 0) }
+                    row("즐겨찾기", "heart.fill", on: model.section == .photos && model.tab == 1) { model.go(.photos, tab: 1) }
+                    row("동영상", "video", on: model.section == .photos && model.tab == 2) { model.go(.photos, tab: 2) }
+                    row("움직이는 항목", "square.stack.3d.forward.dottedline", on: model.section == .photos && model.tab == 3) { model.go(.photos, tab: 3) }
+                    row("앨범", "rectangle.stack", on: model.section == .photos && model.tab == 4) { model.go(.photos, tab: 4) }
+                    header("네트워크").padding(.top, 14)
+                    row("FTP 서버", "externaldrive.connected.to.line.below", on: model.section == .ftp) { model.go(.ftp) }
+                    ForEach(servers.servers) { s in
+                        HStack(spacing: 8) {
+                            Image(systemName: s.useFTPS ? "lock.shield" : "server.rack").font(.caption)
+                            Text(s.displayTitle).font(.subheadline).lineLimit(1)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 40).padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                        .onTapGesture { FTPRouter.shared.pendingOpen = s; model.go(.ftp) }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 60)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(.regularMaterial)
+        .ignoresSafeArea()
+        .shadow(color: .black.opacity(0.25), radius: 12)
+    }
+
+    private func header(_ t: String) -> some View {
+        Text(t).font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 2)
+    }
+
+    private func row(_ title: String, _ icon: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).frame(width: 24)
+                Text(title).font(.body.weight(on ? .semibold : .regular))
+                Spacer()
+            }
+            .padding(.horizontal, 10).padding(.vertical, 11)
+            .background(on ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 12))
+            .foregroundStyle(on ? Color.accentColor : Color.primary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 사이드 탭에서 서버를 바로 고르면 FTP 화면이 그 서버를 연다
+@Observable
+final class FTPRouter {
+    static let shared = FTPRouter()
+    var pendingOpen: ServerConfig?
+}
+
+/// 화면 왼쪽 끝에서 오른쪽으로 밀면 사이드 탭. 들어간 화면(뒤로 가기가 있는 곳)에서는 동작하지 않는다
+struct SidebarEdgePan: UIGestureRecognizerRepresentable {
+    var enabled: Bool
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var enabled = true
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard enabled else { return false }
+            let m = SidebarModel.shared
+            if m.section == .ftp { return m.ftpDepth == 0 && !NavProbe.somethingPresented() }
+            return NavProbe.photosAtRoot()
+        }
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { false }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIScreenEdgePanGestureRecognizer {
+        let g = UIScreenEdgePanGestureRecognizer()
+        g.edges = .left
+        g.delegate = context.coordinator
+        return g
+    }
+
+    func updateUIGestureRecognizer(_ g: UIScreenEdgePanGestureRecognizer, context: Context) {
+        context.coordinator.enabled = enabled
+    }
+
+    func handleUIGestureRecognizerAction(_ g: UIScreenEdgePanGestureRecognizer, context: Context) {
+        let m = SidebarModel.shared
+        let x = g.translation(in: g.view).x
+        switch g.state {
+        case .began, .changed:
+            m.dragX = x
+        case .ended:
+            let v = g.velocity(in: g.view).x
+            if x > SidebarModel.width * 0.35 || v > 500 { m.open() } else { m.close() }
+        case .cancelled, .failed:
+            m.close()
+        default: break
+        }
+    }
+}
+
+/// 지금 보이는 사진 탭이 맨 위 화면인지 (UIKit 계층에서 확인)
+enum NavProbe {
+    static func somethingPresented() -> Bool {
+        guard let root = keyWindow()?.rootViewController else { return false }
+        return root.presentedViewController != nil
+    }
+
+    static func photosAtRoot() -> Bool {
+        guard let root = keyWindow()?.rootViewController else { return true }
+        if root.presentedViewController != nil { return false }
+        guard let tabs = find(UITabBarController.self, in: root),
+              let sel = tabs.selectedViewController else { return true }
+        if let nav = find(UINavigationController.self, in: sel) { return nav.viewControllers.count <= 1 }
+        return true
+    }
+
+    private static func keyWindow() -> UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first { $0.isKeyWindow }
+    }
+
+    private static func find<T: UIViewController>(_ type: T.Type, in vc: UIViewController) -> T? {
+        if let t = vc as? T { return t }
+        for c in vc.children { if let t = find(type, in: c) { return t } }
+        return nil
+    }
+}
+
+
+/// 사이드 탭의 FTP 화면
+struct FTPRoot: View {
+    var body: some View { ServerListView() }
+}

@@ -1,0 +1,223 @@
+import Foundation
+import AVKit
+import UIKit
+import CoreMedia
+
+/// 오디오 + 자막(가사)을 PiP 창에 띄우는 컨트롤러.
+/// 자막 텍스트를 이미지로 그려 AVSampleBufferDisplayLayer에 넣고,
+/// 그 레이어를 PiP 소스로 사용 (iOS 15+).
+final class LyricPiPController: NSObject, ObservableObject {
+    weak var engine: PlayerEngine?
+
+    let displayLayer = AVSampleBufferDisplayLayer()
+    @Published private(set) var isActive = false
+    @Published private(set) var isPossible = false
+    @Published private(set) var isEnabled = false
+
+    var title = ""
+    var artist = ""
+
+    private var pip: AVPictureInPictureController?
+    private var possibleObs: NSKeyValueObservation?
+    private var timebase: CMTimebase?
+    private let size = CGSize(width: 960, height: 540)
+    private var lastKey = ""
+    private var lastCurrent = ""
+    private var lastNext = ""
+
+    override init() {
+        super.init()
+        displayLayer.videoGravity = .resizeAspect
+        displayLayer.backgroundColor = UIColor.black.cgColor
+        var tb: CMTimebase?
+        CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &tb)
+        if let tb {
+            CMTimebaseSetTime(tb, time: .zero)
+            CMTimebaseSetRate(tb, rate: 0)
+            displayLayer.controlTimebase = tb
+            timebase = tb
+        }
+    }
+
+    /// 레이어가 화면(뷰 계층)에 붙은 뒤 호출
+    func attachIfNeeded() {
+        guard pip == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
+        let c = AVPictureInPictureController(contentSource: source)
+        c.delegate = self
+        c.canStartPictureInPictureAutomaticallyFromInline = isEnabled
+        possibleObs = c.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
+            DispatchQueue.main.async { self?.isPossible = c.isPictureInPicturePossible }
+        }
+        pip = c
+        render(current: lastCurrent, next: lastNext, force: true)
+    }
+
+    func setEnabled(_ on: Bool) {
+        isEnabled = on
+        pip?.canStartPictureInPictureAutomaticallyFromInline = on
+        if !on, let pip, pip.isPictureInPictureActive { pip.stopPictureInPicture() }
+        if on { render(current: lastCurrent, next: lastNext, force: true) }
+    }
+
+    func toggle() {
+        guard let pip else { return }
+        if pip.isPictureInPictureActive { pip.stopPictureInPicture() } else { pip.startPictureInPicture() }
+    }
+
+    func invalidate() { pip?.invalidatePlaybackState() }
+
+    func syncClock(time: Double, rate: Float) {
+        guard let tb = timebase, time.isFinite else { return }
+        let cur = CMTimebaseGetTime(tb).seconds
+        if abs(cur - time) > 0.3 || CMTimebaseGetRate(tb) != Float64(rate) {
+            CMTimebaseSetTime(tb, time: CMTime(seconds: time, preferredTimescale: 600))
+            CMTimebaseSetRate(tb, rate: Float64(rate))
+        }
+    }
+
+    // MARK: 렌더링
+
+    func render(current: String, next: String, force: Bool = false) {
+        lastCurrent = current; lastNext = next
+        let key = "\(title)\u{1}\(artist)\u{1}\(current)\u{1}\(next)"
+        guard force || key != lastKey else { return }
+        lastKey = key
+        guard let pb = drawFrame(current: current, next: next) else { return }
+        enqueue(pb)
+    }
+
+    private func drawFrame(current: String, next: String) -> CVPixelBuffer? {
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = true
+        let rect = CGRect(origin: .zero, size: size)
+        let image = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
+            UIColor(white: 0.05, alpha: 1).setFill()
+            UIRectFill(rect)
+
+            let header = artist.isEmpty ? title : "\(title) · \(artist)"
+            drawText(header, in: CGRect(x: 40, y: 26, width: size.width - 80, height: 44),
+                     font: .systemFont(ofSize: 28, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
+
+            let mainText = current.isEmpty ? "♪" : current
+            drawText(mainText, in: CGRect(x: 40, y: 90, width: size.width - 80, height: 300),
+                     font: .systemFont(ofSize: 60, weight: .bold), color: .white, maxLines: 4, shrink: true)
+
+            if !next.isEmpty {
+                drawText(next, in: CGRect(x: 40, y: 410, width: size.width - 80, height: 100),
+                         font: .systemFont(ofSize: 34, weight: .regular), color: UIColor(white: 0.5, alpha: 1), maxLines: 2, shrink: true)
+            }
+        }
+        guard let cg = image.cgImage else { return nil }
+
+        let attrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+        ]
+        var pbOut: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pbOut)
+        guard let pb = pbOut else { return nil }
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb),
+                                  width: Int(size.width), height: Int(size.height),
+                                  bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        ctx.draw(cg, in: rect)
+        return pb
+    }
+
+    private func drawText(_ text: String, in box: CGRect, font: UIFont, color: UIColor, maxLines: Int, shrink: Bool = false) {
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        para.lineBreakMode = .byTruncatingTail
+        var f = font
+        var attrs: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: color, .paragraphStyle: para]
+        var bounds = (text as NSString).boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude),
+                                                     options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
+        while shrink && bounds.height > box.height && f.pointSize > 22 {
+            f = f.withSize(f.pointSize - 4)
+            attrs[.font] = f
+            bounds = (text as NSString).boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude),
+                                                     options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
+        }
+        let h = min(bounds.height, box.height, f.lineHeight * CGFloat(maxLines) + 2)
+        let r = CGRect(x: box.minX, y: box.midY - h / 2, width: box.width, height: h)
+        (text as NSString).draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
+    }
+
+    private func enqueue(_ pb: CVPixelBuffer) {
+        if displayLayer.status == .failed { displayLayer.flush() }
+        var fmtDesc: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &fmtDesc)
+        guard let fmtDesc else { return }
+        let now = timebase.map { CMTimebaseGetTime($0) } ?? .zero
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: now, decodeTimeStamp: .invalid)
+        var sbOut: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb,
+                                                 formatDescription: fmtDesc, sampleTiming: &timing, sampleBufferOut: &sbOut)
+        guard let sb = sbOut else { return }
+        if let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true), CFArrayGetCount(arr) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict,
+                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        displayLayer.enqueue(sb)
+    }
+}
+
+// MARK: - PiP 델리게이트
+
+extension LyricPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
+    func pictureInPictureController(_ c: AVPictureInPictureController, setPlaying playing: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            if playing { self?.engine?.resume() } else { self?.engine?.pause() }
+        }
+    }
+
+    func pictureInPictureControllerTimeRangeForPlayback(_ c: AVPictureInPictureController) -> CMTimeRange {
+        let d = engine?.duration ?? 0
+        if d > 0 { return CMTimeRange(start: .zero, duration: CMTime(seconds: d, preferredTimescale: 600)) }
+        return CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
+    }
+
+    func pictureInPictureControllerIsPlaybackPaused(_ c: AVPictureInPictureController) -> Bool {
+        !(engine?.isPlaying ?? false)
+    }
+
+    func pictureInPictureController(_ c: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+
+    func pictureInPictureController(_ c: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            self?.engine?.seek(by: skipInterval.seconds)
+            completionHandler()
+        }
+    }
+}
+
+extension LyricPiPController: AVPictureInPictureControllerDelegate {
+    func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isActive = true
+            self.render(current: self.lastCurrent, next: self.lastNext, force: true)
+        }
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+        DispatchQueue.main.async { [weak self] in self?.isActive = false }
+    }
+
+    func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        DispatchQueue.main.async { [weak self] in self?.engine?.errorMessage = "PiP 시작 실패: \(error.localizedDescription)" }
+    }
+
+    func pictureInPictureController(_ c: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(true)
+    }
+}

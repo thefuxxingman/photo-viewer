@@ -15,6 +15,16 @@ final class VideoModel {
     var isPlaying = false
     var isMuted = false
     var ready = false
+    @ObservationIgnored private var bgObserver: Any?
+
+    init() {
+        // 백그라운드 소리 재생이 켜져 있어도 사진 보관함 영상은 앱을 내리면 멈춘다
+        bgObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                                            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pause() }
+        }
+    }
+    deinit { if let bgObserver { NotificationCenter.default.removeObserver(bgObserver) } }
 
     func load(_ asset: PHAsset) async {
         guard !loading else { return }

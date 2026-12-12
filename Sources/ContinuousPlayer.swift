@@ -66,6 +66,9 @@ struct ContinuousPlayerView: View {
     var body: some View {
         ZStack {
             Color.black.opacity(1 - dragProgress).ignoresSafeArea()
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    paused = true   // 앱을 내리면 연속재생도 멈춤
+                }
             if !segments.isEmpty {
                 Group {
                     switch segments[segIndex] {

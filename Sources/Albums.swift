@@ -114,6 +114,7 @@ struct AlbumsScreen: View {
         }
         .navigationTitle("앨범")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) { SidebarButton() }
             ToolbarItem(placement: .topBarLeading) {
                 // 최근 삭제된 항목은 사진 앱에서만 열 수 있어 사진 앱으로 보낸다
                 Button {

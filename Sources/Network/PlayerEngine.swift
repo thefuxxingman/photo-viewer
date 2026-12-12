@@ -1,0 +1,340 @@
+import Foundation
+import AVFoundation
+import MediaPlayer
+import Combine
+import UIKit
+
+/// 재생 상태 전체를 관리 (메인 스레드에서 사용)
+final class PlayerEngine: ObservableObject {
+    static let shared = PlayerEngine()
+
+    let player = AVPlayer()
+    let lyricPiP = LyricPiPController()
+
+    @Published private(set) var server: ServerConfig?
+    @Published private(set) var current: RemoteItem?
+    @Published private(set) var playlist: [RemoteItem] = []
+    @Published private(set) var index = 0
+    @Published private(set) var siblings: [RemoteItem] = []
+
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isBuffering = false
+    @Published private(set) var currentTime: Double = 0
+    @Published private(set) var duration: Double = 0
+    @Published var rate: Float = 1 { didSet { if isPlaying { player.rate = rate }; syncExternal() } }
+
+    @Published private(set) var subtitle: SubtitleTrack?
+    @Published private(set) var subtitleText = ""
+    @Published private(set) var lyricIndex: Int?
+    @Published var subtitleOffset: Double = 0 { didSet { refreshSubtitle(force: true) } }
+
+    @Published private(set) var metaTitle = ""
+    @Published private(set) var metaArtist = ""
+    @Published private(set) var artwork: UIImage?
+    @Published var errorMessage: String?
+
+    var isVideo: Bool { current?.kind == .video }
+    var hasItem: Bool { current != nil }
+    var subtitleFiles: [RemoteItem] { siblings.filter { $0.kind == .subtitle } }
+
+    private var timeObserver: Any?
+    private var bag = Set<AnyCancellable>()
+    private var itemBag = Set<AnyCancellable>()
+    private var lastPositionSave = Date.distantPast
+    private var pendingResume: Double?
+
+    private init() {
+        lyricPiP.engine = self
+        player.automaticallyWaitsToMinimizeStalling = true
+
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
+            self?.tick(t.seconds)
+        }
+
+        player.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] st in
+                guard let self else { return }
+                self.isPlaying = st != .paused
+                self.isBuffering = st == .waitingToPlayAtSpecifiedRate
+                self.syncExternal()
+            }
+            .store(in: &bag)
+
+        NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] n in
+                guard let self, let item = n.object as? AVPlayerItem, item === self.player.currentItem else { return }
+                if let s = self.server, let c = self.current { PositionStore.clear(s, c) }
+                if self.index + 1 < self.playlist.count { self.next() } else { self.isPlaying = false }
+            }
+            .store(in: &bag)
+
+        NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] n in
+                guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      AVAudioSession.InterruptionType(rawValue: raw) == .ended,
+                      let optRaw = n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
+                      AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume) else { return }
+                self?.resume()
+            }
+            .store(in: &bag)
+
+        setupRemoteCommands()
+    }
+
+    // MARK: 재생 시작
+
+    func play(_ item: RemoteItem, folder: [RemoteItem], server: ServerConfig) {
+        self.server = server
+        siblings = folder
+        playlist = folder.filter { $0.kind == item.kind && $0.isNativePlayable }
+        index = playlist.firstIndex(of: item) ?? 0
+        if playlist.isEmpty { playlist = [item]; index = 0 }
+        load(playlist[index])
+    }
+
+    func next() {
+        guard index + 1 < playlist.count else { return }
+        index += 1; load(playlist[index])
+    }
+
+    func previous() {
+        if currentTime > 3 || index == 0 { seek(to: 0); return }
+        index -= 1; load(playlist[index])
+    }
+
+    func stop() {
+        savePosition()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        current = nil
+        subtitle = nil
+        subtitleText = ""
+        lyricPiP.setEnabled(false)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func load(_ item: RemoteItem) {
+        guard let server else { return }
+        savePosition()
+        itemBag.removeAll()
+
+        current = item
+        subtitle = nil; subtitleText = ""; lyricIndex = nil
+        subtitleOffset = 0
+        currentTime = 0; duration = 0
+        metaTitle = item.baseName; metaArtist = ""; artwork = nil
+        errorMessage = nil
+        lyricPiP.setEnabled(false)
+
+        do { try LocalStreamServer.shared.ensureRunning() } catch {
+            errorMessage = error.localizedDescription; return
+        }
+        AudioSettings.apply(muted: false)   // 앱 소리 설정(독점/섞기)을 따른다
+
+        let url = LocalStreamServer.shared.register(item, server: server)
+        let asset = AVURLAsset(url: url)
+        let pi = AVPlayerItem(asset: asset)
+        pi.audioTimePitchAlgorithm = .timeDomain
+
+        pi.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak pi] st in
+                guard let self, let pi else { return }
+                switch st {
+                case .readyToPlay:
+                    let d = pi.duration.seconds
+                    self.duration = d.isFinite ? d : 0
+                    if let r = self.pendingResume, r > 5, self.duration == 0 || r < self.duration - 10 {
+                        self.seek(to: r)
+                    }
+                    self.pendingResume = nil
+                    self.syncExternal()
+                case .failed:
+                    self.errorMessage = "재생 실패: \(pi.error?.localizedDescription ?? "알 수 없음")"
+                default: break
+                }
+            }
+            .store(in: &itemBag)
+
+        let saved = PositionStore.get(server, item)
+        pendingResume = saved > 0 ? saved : nil
+
+        player.replaceCurrentItem(with: pi)
+        player.playImmediately(atRate: rate)
+
+        if item.kind == .audio { loadMetadata(asset) }
+        autoLoadSubtitle(for: item)
+        syncExternal()
+    }
+
+    private func loadMetadata(_ asset: AVURLAsset) {
+        Task { [weak self] in
+            guard let meta = try? await asset.load(.commonMetadata) else { return }
+            var title: String?, artist: String?, art: UIImage?
+            for m in meta {
+                switch m.commonKey {
+                case .commonKeyTitle?: title = try? await m.load(.stringValue)
+                case .commonKeyArtist?: artist = try? await m.load(.stringValue)
+                case .commonKeyArtwork?:
+                    if let d = try? await m.load(.dataValue) { art = UIImage(data: d) }
+                default: break
+                }
+            }
+            await MainActor.run {
+                guard let self else { return }
+                if let title, !title.isEmpty { self.metaTitle = title }
+                if let artist { self.metaArtist = artist }
+                self.artwork = art
+                self.lyricPiP.title = self.metaTitle
+                self.lyricPiP.artist = self.metaArtist
+                self.refreshSubtitle(force: true)
+                self.syncExternal()
+            }
+        }
+    }
+
+    // MARK: 자막
+
+    private func autoLoadSubtitle(for item: RemoteItem) {
+        let base = item.baseName.lowercased()
+        let candidates = subtitleFiles.filter {
+            let b = $0.baseName.lowercased()
+            return b == base || b.hasPrefix(base + ".")
+        }
+        let order: [String] = item.kind == .audio ? ["lrc", "srt", "vtt", "smi", "sami", "ass", "ssa"]
+                                                  : ["smi", "sami", "srt", "vtt", "ass", "ssa", "lrc"]
+        let best = candidates.min { (order.firstIndex(of: $0.ext) ?? 99) < (order.firstIndex(of: $1.ext) ?? 99) }
+        if let best { loadSubtitle(best) }
+    }
+
+    func loadSubtitle(_ file: RemoteItem?) {
+        guard let file else {
+            subtitle = nil; subtitleText = ""; lyricIndex = nil
+            lyricPiP.setEnabled(false)
+            return
+        }
+        guard let server else { return }
+        let forItem = current
+        Task { [weak self] in
+            do {
+                let data = try await runBlocking { try FTPPool.shared.with(server) { try $0.download(file.pathData) } }
+                let track = SubtitleParser.parse(data: data, ext: file.ext, name: file.name)
+                await MainActor.run {
+                    guard let self, self.current == forItem else { return }
+                    guard let track else { self.errorMessage = "자막을 읽을 수 없습니다: \(file.name)"; return }
+                    self.subtitle = track
+                    self.lyricPiP.title = self.metaTitle
+                    self.lyricPiP.artist = self.metaArtist
+                    if self.current?.kind == .audio { self.lyricPiP.setEnabled(true) }
+                    self.refreshSubtitle(force: true)
+                }
+            } catch {
+                await MainActor.run { self?.errorMessage = "자막 다운로드 실패: \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    private func refreshSubtitle(force: Bool = false) {
+        guard let sub = subtitle else {
+            if !subtitleText.isEmpty { subtitleText = "" }
+            return
+        }
+        let t = currentTime - subtitleOffset
+        let text = sub.text(at: t)
+        if text != subtitleText { subtitleText = text }
+        let li = sub.lyricIndex(at: t)
+        if li != lyricIndex { lyricIndex = li }
+
+        if current?.kind == .audio {
+            let cur: String
+            let nxt: String
+            if sub.isLyrics {
+                cur = li.map { sub.cues[$0].text } ?? ""
+                let ni = (li ?? -1) + 1
+                nxt = ni < sub.cues.count ? sub.cues[ni].text : ""
+            } else {
+                cur = text
+                let ni = (li ?? -1) + 1
+                nxt = ni < sub.cues.count ? sub.cues[ni].text : ""
+            }
+            lyricPiP.render(current: cur, next: nxt, force: force)
+        }
+    }
+
+    // MARK: 컨트롤
+
+    func togglePlay() { isPlaying ? pause() : resume() }
+
+    func pause() {
+        player.pause()
+        savePosition()
+    }
+
+    func resume() {
+        AudioSettings.apply(muted: false)   // 앱 소리 설정(독점/섞기)을 따른다
+        player.playImmediately(atRate: rate)
+    }
+
+    func seek(to t: Double) {
+        let target = max(0, duration > 0 ? min(t, duration - 0.5) : t)
+        currentTime = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self] _ in
+            DispatchQueue.main.async { self?.syncExternal() }
+        }
+        refreshSubtitle(force: true)
+    }
+
+    func seek(by delta: Double) { seek(to: currentTime + delta) }
+
+    private func tick(_ t: Double) {
+        guard t.isFinite else { return }
+        currentTime = t
+        if duration == 0, let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
+        refreshSubtitle()
+        lyricPiP.syncClock(time: t, rate: isPlaying ? rate : 0)
+        if Date().timeIntervalSince(lastPositionSave) > 5 { savePosition() }
+    }
+
+    private func savePosition() {
+        lastPositionSave = Date()
+        guard let s = server, let c = current, currentTime > 5 else { return }
+        if duration > 0 && currentTime > duration - 10 { PositionStore.clear(s, c) } else { PositionStore.set(s, c, currentTime) }
+    }
+
+    // MARK: 잠금화면 / 제어센터 / PiP 상태 동기화
+
+    private func syncExternal() {
+        lyricPiP.syncClock(time: currentTime, rate: isPlaying ? rate : 0)
+        lyricPiP.invalidate()
+
+        guard current != nil else { return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: metaTitle,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(rate) : 0.0,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyMediaType: isVideo ? MPNowPlayingInfoMediaType.video.rawValue : MPNowPlayingInfoMediaType.audio.rawValue,
+        ]
+        if !metaArtist.isEmpty { info[MPMediaItemPropertyArtist] = metaArtist }
+        if let art = artwork {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: art.size) { _ in art }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func setupRemoteCommands() {
+        let c = MPRemoteCommandCenter.shared()
+        c.playCommand.addTarget { [weak self] _ in self?.resume(); return .success }
+        c.pauseCommand.addTarget { [weak self] _ in self?.pause(); return .success }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in self?.togglePlay(); return .success }
+        c.nextTrackCommand.addTarget { [weak self] _ in self?.next(); return .success }
+        c.previousTrackCommand.addTarget { [weak self] _ in self?.previous(); return .success }
+        c.changePlaybackPositionCommand.addTarget { [weak self] e in
+            guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            self?.seek(to: e.positionTime); return .success
+        }
+    }
+}

@@ -1,0 +1,149 @@
+import SwiftUI
+
+struct BrowserView: View {
+    let target: BrowseTarget
+    @Binding var showPlayer: Bool
+    @EnvironmentObject var engine: PlayerEngine
+
+    @State private var items: [RemoteItem] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var mediaOnly = true
+    @State private var sortByDate = false
+    @State private var search = ""
+    @State private var unsupported: RemoteItem?
+
+    private var shown: [RemoteItem] {
+        var list = items
+        if mediaOnly { list = list.filter { $0.kind != .other } }
+        if !search.isEmpty { list = list.filter { $0.name.localizedCaseInsensitiveContains(search) } }
+        return list.sorted { a, b in
+            if a.isDirectory != b.isDirectory { return a.isDirectory }
+            if sortByDate, let da = a.modified, let db = b.modified, da != db { return da > db }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    var body: some View {
+        List {
+            if let error {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("불러오기 실패", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Text(error).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                    Button("다시 시도") { Task { await load() } }
+                }
+            }
+            ForEach(shown) { item in
+                if item.isDirectory {
+                    NavigationLink(value: BrowseTarget(server: target.server, pathData: item.pathData, title: item.name)) {
+                        FileRow(item: item, isCurrent: false)
+                    }
+                } else {
+                    Button { tap(item) } label: {
+                        FileRow(item: item, isCurrent: engine.current == item)
+                    }
+                    .foregroundStyle(.primary)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .overlay { if loading && items.isEmpty { ProgressView() } }
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic))
+        .navigationTitle(target.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Toggle("미디어/자막만 보기", isOn: $mediaOnly)
+                    Toggle("최신순 정렬", isOn: $sortByDate)
+                    Button { Task { await load() } } label: { Label("새로고침", systemImage: "arrow.clockwise") }
+                } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+            }
+        }
+        .refreshable { await load() }
+        .task { if items.isEmpty { await load() } }
+        .alert("이 형식은 아직 재생할 수 없어요", isPresented: Binding(get: { unsupported != nil }, set: { if !$0 { unsupported = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text("\(unsupported?.ext.uppercased() ?? "") 파일은 기본 엔진(AVPlayer)이 지원하지 않습니다. MKV 등은 VLC 엔진을 붙이면 재생 가능해요.")
+        }
+    }
+
+    private func tap(_ item: RemoteItem) {
+        switch item.kind {
+        case .video, .audio:
+            guard item.isNativePlayable else { unsupported = item; return }
+            if engine.current == item { showPlayer = true; return }
+            engine.play(item, folder: items, server: target.server)
+            showPlayer = true
+        case .subtitle:
+            // 재생 중인 항목에 자막 수동 적용
+            if engine.current != nil { engine.loadSubtitle(item); showPlayer = true }
+        default: break
+        }
+    }
+
+    @MainActor private func load() async {
+        loading = true
+        defer { loading = false }
+        let t = target
+        do {
+            let list = try await runBlocking { try FTPPool.shared.with(t.server) { try $0.list(t.pathData) } }
+            items = list
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct FileRow: View {
+    let item: RemoteItem
+    let isCurrent: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(color)
+                .frame(width: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .font(.body.weight(isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isCurrent ? Color.yellow : Color.primary)
+                    .lineLimit(2)
+                if !item.isDirectory {
+                    HStack(spacing: 6) {
+                        Text(formatSize(item.size))
+                        if item.kind == .video && !item.isNativePlayable { Text("· 미지원") }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            if isCurrent { Image(systemName: "speaker.wave.2.fill").foregroundStyle(.yellow).font(.caption) }
+        }
+        .padding(.vertical, 2)
+        .opacity(item.kind == .other || (item.kind == .video && !item.isNativePlayable) ? 0.5 : 1)
+    }
+
+    private var icon: String {
+        switch item.kind {
+        case .folder: return "folder.fill"
+        case .video: return "film"
+        case .audio: return "music.note"
+        case .subtitle: return "captions.bubble"
+        case .other: return "doc"
+        }
+    }
+
+    private var color: Color {
+        switch item.kind {
+        case .folder: return .yellow
+        case .video: return .blue
+        case .audio: return .pink
+        case .subtitle: return .green
+        case .other: return .gray
+        }
+    }
+}
