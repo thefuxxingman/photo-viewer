@@ -24,6 +24,7 @@ struct VideoPlayerScreen: View {
     @State private var subDrag: CGFloat = 0
     @State private var subEditing = false
     @State private var subEditWork: DispatchWorkItem?
+    @State private var zoom = ZoomState()
     @State private var hideWork: DispatchWorkItem?
     @AppStorage("subFontSize") private var subFontSize = 22.0
 
@@ -31,15 +32,15 @@ struct VideoPlayerScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             VideoLayerView(player: engine.player).ignoresSafeArea()
-                .modifier(ZoomPan())
+                .modifier(ZoomPan(state: zoom, doubleTapResets: false))
 
             // 제스처: 좌/우 더블탭 = ∓10초, 탭 = 컨트롤 토글
             HStack(spacing: 0) {
                 Color.clear.contentShape(Rectangle())
-                    .onTapGesture(count: 2) { engine.seek(by: -10); flash() }
+                    .onTapGesture(count: 2) { if zoom.isZoomed { zoom.reset() } else { engine.seek(by: -10); flash() } }
                     .onTapGesture { toggleControls() }
                 Color.clear.contentShape(Rectangle())
-                    .onTapGesture(count: 2) { engine.seek(by: 10); flash() }
+                    .onTapGesture(count: 2) { if zoom.isZoomed { zoom.reset() } else { engine.seek(by: 10); flash() } }
                     .onTapGesture { toggleControls() }
             }
             .ignoresSafeArea()
@@ -171,7 +172,7 @@ struct AudioPlayerScreen: View {
             .padding(.top, 8)
 
             if let sub = engine.subtitle {
-                LyricLayerView(controller: engine.lyricPiP, active: true)
+                LyricPreview(controller: engine.lyricPiP)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .overlay(alignment: .topTrailing) {
                         if pip.isPossible {

@@ -127,3 +127,15 @@ struct LyricLayerView: UIViewRepresentable {
         if active { v.claim(controller.displayLayer) }
     }
 }
+
+/// 가사 PIP 미리보기 (레이어 대신 마지막으로 그린 그림)
+struct LyricPreview: View {
+    @ObservedObject var controller: LyricPiPController
+    var body: some View {
+        ZStack {
+            Color.black
+            if let img = controller.preview { Image(uiImage: img).resizable().scaledToFit() }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}

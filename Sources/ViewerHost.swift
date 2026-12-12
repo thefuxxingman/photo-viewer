@@ -252,6 +252,7 @@ struct ViewerHost: View {
         ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                Button("가로 / 세로 전환", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") { Orientation.toggle() }
                 Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
                 Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
                 Section("소리") {

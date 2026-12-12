@@ -10,19 +10,22 @@ final class FTPPresenter {
     var mode: Mode = .none
     var dragY: CGFloat = 0
 
-    func showFull() { withAnimation(.snappy(duration: 0.3)) { mode = .full; dragY = 0 } }
-    func minimize() { withAnimation(.snappy(duration: 0.3)) { mode = .mini; dragY = 0 } }
+    var mode2: Mode { mode }
+    func showFull() { withAnimation(.snappy(duration: 0.3)) { mode = .full; dragY = 0 }; MiniWindow.shared.update() }
+    func minimize() { withAnimation(.snappy(duration: 0.3)) { mode = .mini; dragY = 0 }; MiniWindow.shared.update() }
 
     /// ㅡ: 영상은 종료, 음악은 미니 플레이어만 숨기고 계속 재생
     func collapse() {
         let e = PlayerEngine.shared
         if e.isVideo { close() } else { withAnimation(.snappy) { mode = .hidden } }
+        MiniWindow.shared.update()
     }
 
     /// ✕: 재생까지 완전히 종료
     func close() {
         PlayerEngine.shared.stop()
         withAnimation(.snappy) { mode = .none }
+        MiniWindow.shared.update()
     }
 }
 
@@ -67,6 +70,7 @@ struct FTPMiniPlayer: View {
             let w = min(maxW, max(220, width + resize))
             panel(width: w)
                 .frame(width: w)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { PassthroughWindow.activeRect = $0 }
                 .position(x: geo.size.width / 2 + posX + drag.width,
                           y: geo.size.height + posY + drag.height - 60)
                 .gesture(
@@ -92,9 +96,6 @@ struct FTPMiniPlayer: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     } else {
                         ZStack {
-                            // PIP용 가사 화면 (홈으로 나가면 이 화면이 PIP로 뜬다)
-                            LyricLayerView(controller: engine.lyricPiP, active: true)
-                                .opacity(0.02)
                             SubtitleLines(current: engine.subtitleText,
                                           next: engine.nextSubtitleText,
                                           title: engine.subtitle == nil ? engine.metaTitle : nil,
@@ -238,36 +239,48 @@ struct LandscapeButton: View {
 // MARK: - 영상 확대·축소 (두 손가락으로 확대, 확대 중 두 손가락으로 이동, 원래 크기 아래로는 축소 안 함)
 
 struct ZoomPan: ViewModifier {
-    @State private var scale: CGFloat = 1
-    @State private var base: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var baseOffset: CGSize = .zero
+    var state: ZoomState? = nil
+    var doubleTapResets = true
+    @State private var own = ZoomState()
 
     func body(content: Content) -> some View {
+        let z = state ?? own
         GeometryReader { g in
             content
-                .scaleEffect(scale)
-                .offset(offset)
+                .scaleEffect(z.scale)
+                .offset(z.offset)
                 .frame(width: g.size.width, height: g.size.height)
                 .clipped()
                 .gesture(TwoFingerZoom(
                     onPinch: { s in
-                        scale = max(1, min(6, base * s))
-                        offset = clamp(offset, size: g.size)
+                        z.scale = max(1, min(6, z.base * s))
+                        z.offset = clamp(z.offset, z.scale, size: g.size)
                     },
                     onPan: { t in
-                        guard scale > 1 else { return }
-                        offset = clamp(CGSize(width: baseOffset.width + t.width, height: baseOffset.height + t.height), size: g.size)
+                        guard z.scale > 1 else { return }
+                        z.offset = clamp(CGSize(width: z.baseOffset.width + t.width, height: z.baseOffset.height + t.height), z.scale, size: g.size)
                     },
                     onEnd: {
-                        base = scale
-                        baseOffset = offset
-                        if scale <= 1.01 { withAnimation(.snappy) { scale = 1; base = 1; offset = .zero; baseOffset = .zero } }
+                        z.base = z.scale
+                        z.baseOffset = z.offset
+                        if z.scale <= 1.03 { z.reset() }
                     }))
+                .simultaneousGesture(TapGesture(count: 2).onEnded { if doubleTapResets && z.isZoomed { z.reset() } })
+                .overlay(alignment: .topTrailing) {
+                    if z.isZoomed {
+                        Text("\(Int((z.scale * 100).rounded()))%")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(.black.opacity(0.45), in: .capsule)
+                            .padding(.top, 54).padding(.trailing, 12)
+                            .allowsHitTesting(false)
+                    }
+                }
         }
     }
 
-    private func clamp(_ o: CGSize, size: CGSize) -> CGSize {
+    private func clamp(_ o: CGSize, _ scale: CGFloat, size: CGSize) -> CGSize {
         let mx = size.width * (scale - 1) / 2, my = size.height * (scale - 1) / 2
         return CGSize(width: min(mx, max(-mx, o.width)), height: min(my, max(-my, o.height)))
     }
@@ -320,5 +333,55 @@ struct TwoFingerZoom: UIGestureRecognizerRepresentable {
         case .ended, .cancelled: onEnd()
         default: break
         }
+    }
+}
+
+
+/// 미니 플레이어는 별도 창(맨 위)에 띄운다: 사진 열람·연속재생 같은 전체 화면 위에서도 보이게.
+/// 창 배경은 터치를 그대로 아래로 넘긴다
+final class MiniWindow {
+    static let shared = MiniWindow()
+    private var window: PassthroughWindow?
+
+    func update() {
+        let show = FTPPresenter.shared.mode == .mini
+        if show {
+            if window == nil {
+                guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+                let w = PassthroughWindow(windowScene: scene)
+                w.windowLevel = .alert + 1
+                w.backgroundColor = .clear
+                let host = UIHostingController(rootView: FTPMiniPlayer().environmentObject(PlayerEngine.shared))
+                host.view.backgroundColor = .clear
+                w.rootViewController = host
+                w.isHidden = false
+                window = w
+            }
+        } else {
+            window?.isHidden = true
+            window = nil
+        }
+    }
+}
+
+final class PassthroughWindow: UIWindow {
+    /// 미니 플레이어 판이 있는 영역만 터치를 받는다
+    nonisolated(unsafe) static var activeRect: CGRect = .zero
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard Self.activeRect.insetBy(dx: -12, dy: -12).contains(point) else { return nil }
+        return super.hitTest(point, with: event)
+    }
+}
+
+/// 확대 상태 (몇 %인지 표시하고, 두 번 탭으로 원래 크기로)
+@Observable
+final class ZoomState {
+    var scale: CGFloat = 1
+    var base: CGFloat = 1
+    var offset: CGSize = .zero
+    var baseOffset: CGSize = .zero
+    var isZoomed: Bool { scale > 1.01 }
+    func reset() {
+        withAnimation(.snappy) { scale = 1; base = 1; offset = .zero; baseOffset = .zero }
     }
 }

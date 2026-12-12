@@ -52,11 +52,18 @@ struct RootView: View {
                     // FTP 재생: 전체 화면 / 미니 플레이어 (앱 전체 위)
                     switch FTPPresenter.shared.mode {
                     case .full: FTPFullPlayerOverlay()
-                    case .mini: FTPMiniPlayer()
                     default: EmptyView()
                     }
                 }
                 .overlay { SidebarOverlay() }
+                .background(alignment: .topLeading) {
+                    // 음악 자막 PIP의 원본 레이어: 앱 전체에 하나만 붙여 둔다 (어느 화면에서 홈으로 나가도 PIP가 뜨게)
+                    if ftpEngine.hasItem && !ftpEngine.isVideo {
+                        LyricLayerView(controller: ftpEngine.lyricPiP, active: true)
+                            .frame(width: 4, height: 4)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .gesture(SidebarEdgePan(enabled: viewer.session == nil && !viewer.selectionActive))
                 .environmentObject(servers)
                 .environmentObject(ftpEngine)

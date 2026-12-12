@@ -166,6 +166,10 @@ struct VideoPage: View {
 /// 기본 사진 앱처럼 화면 아래 고정 위치에 떠 있는 글래스 막대: 재생/일시정지 · 재생바 · 음소거
 struct VideoBar: View {
     let model: VideoModel
+    static func fmt(_ t: Double) -> String {
+        let s = Int(t.isFinite ? max(0, t) : 0)
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+    }
     @Environment(PlaybackHub.self) private var hub
     @State private var dragging = false
 
@@ -209,9 +213,10 @@ struct VideoBar: View {
                 )
             }
             .frame(height: 28)
-            LandscapeButton()
-                .font(.body.weight(.semibold))
-                .frame(width: 28, height: 28)
+            Text("\(Self.fmt(model.time)) / \(Self.fmt(model.duration))")
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
             Button {
                 hub.muted.toggle()
                 model.setMuted(hub.muted)

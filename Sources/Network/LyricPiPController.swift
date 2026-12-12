@@ -13,6 +13,8 @@ final class LyricPiPController: NSObject, ObservableObject {
     @Published private(set) var isActive = false
     @Published private(set) var isPossible = false
     @Published private(set) var isEnabled = false
+    /// 앱 안 미리보기용 (PIP 소스 레이어는 앱 전체에 하나만 붙여 두고, 화면에는 이 그림을 보여준다)
+    @Published private(set) var preview: UIImage?
 
     var title = ""
     var artist = ""
@@ -110,6 +112,7 @@ final class LyricPiPController: NSObject, ObservableObject {
                          font: .systemFont(ofSize: 34, weight: .regular), color: UIColor(white: 0.5, alpha: 1), maxLines: 2, shrink: true)
             }
         }
+        DispatchQueue.main.async { self.preview = image }
         guard let cg = image.cgImage else { return nil }
 
         let attrs: [String: Any] = [
