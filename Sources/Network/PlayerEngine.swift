@@ -244,11 +244,15 @@ final class PlayerEngine: ObservableObject {
         if !keepMeasuring { AudioFX.measureGen &+= 1 }
         AudioFX.fileLUFS = nil
         AudioFX.loudSource = ""
+        if !keepMeasuring { AudioFX.maxShortLUFS = nil }
+        lastCapDB = nil
         AudioFX.rampSeconds = 0.05
         loudBaseSeconds = 0; loudChangedAt = 0; raisedOnce = false; storedSeconds = 0
         guard AudioFX.wantsMeasure, let item = current else { return }
         if let k = rgKey(item), let v = UserDefaults.standard.object(forKey: k) as? Double {
             storedSeconds = UserDefaults.standard.double(forKey: k + ".s")
+            // 전에 들을 때 나왔던 가장 큰 구간도 기억 (처음부터 그 대비로)
+            if let mx = UserDefaults.standard.object(forKey: k + ".max") as? Double { AudioFX.maxShortLUFS = max(AudioFX.maxShortLUFS ?? -200, Float(mx)) }
             if storedSeconds == 0 { storedSeconds = 120 }   // 예전 버전에서 2분 재서 저장한 값
             useLoudness(Float(v), source: "전에 잰 값", seconds: storedSeconds, ramp: 0.05)
             return
@@ -292,8 +296,14 @@ final class PlayerEngine: ObservableObject {
     /// - 처음 듣는 파일: 30초 재면 한 번, 3초에 걸쳐 맞춤
     /// - 그 뒤: 확실히 크게 잡았으면(2dB 넘게 커짐) 10초에 걸쳐 낮춤 · 확실히 작게 잡았으면(3분 이상 재고 3dB 넘게 작음) 한 번만 올림
     /// - 30초마다 더 오래 잰 값을 기억해 둠 (다음엔 처음부터 그 값으로)
+    private var lastCapDB: Float?
     private func checkMeasured() {
-        guard AudioFX.wantsMeasure, let item = current, let m = AudioFX.measuredLUFS else { return }
+        guard AudioFX.wantsMeasure, let item = current else { return }
+        // 큰 구간이 나와서 이득이 내려가야 하면 1.5초에 걸쳐 (리미터로 계속 누르지 않게)
+        let total = AudioFX.rgGainDB + AudioFX.effBoostDB
+        if let last = lastCapDB, total < last - 0.2 { AudioFX.rampSeconds = 1.5 }
+        lastCapDB = total
+        guard let m = AudioFX.measuredLUFS else { return }
         let secs = AudioFX.measuredSeconds
         if let used = AudioFX.fileLUFS {
             // 파일 정보나 10분 넘게 잰 값은 믿는다
@@ -313,6 +323,7 @@ final class PlayerEngine: ObservableObject {
             storedSeconds = secs
             UserDefaults.standard.set(Double(m), forKey: k)
             UserDefaults.standard.set(secs, forKey: k + ".s")
+            if let mx = AudioFX.maxShortLUFS { UserDefaults.standard.set(Double(mx), forKey: k + ".max") }
         }
     }
 

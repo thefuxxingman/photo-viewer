@@ -83,7 +83,11 @@ enum AudioFX {
         var lines: [String] = []
         if rgOn {
             if let f = fileLUFS {
-                lines.append(String(format: "리플레이 게인 %+.1fdB · 원래 %.0f LUFS (%@)", rgGainDB, f, loudSource))
+                var t = String(format: "리플레이 게인 %+.1fdB · 평균 %.0f LUFS (%@)", rgGainDB, f, loudSource)
+                if rgGainDB < rgWantDB - 0.5, let m = maxShortLUFS {
+                    t += String(format: "\n큰 구간(%.0f LUFS) 때문에 %.1fdB 낮춤", m, rgWantDB - rgGainDB)
+                }
+                lines.append(t)
             } else {
                 lines.append("리플레이 게인: 처음 듣는 파일, 재는 중 \(Int(measuredSeconds))/30초")
             }
@@ -96,7 +100,15 @@ enum AudioFX {
                 lines.append(String(format: "볼륨 %+.1fdB", got))
             }
         }
+        // 지금 실제로 주는 이득 (바뀌는 중이면 목표와 함께)
+        let target = rgGainDB + effBoostDB
+        if abs(appliedDB - target) > 0.3 {
+            lines.append(String(format: "지금 %+.1fdB → %+.1fdB로 바뀌는 중", appliedDB, target))
+        } else if abs(target) > 0.05 {
+            lines.append(String(format: "지금 %+.1fdB", appliedDB))
+        }
         var peak = "가장 큰 소리 \(db(r.inPeak)) → \(db(r.outPeak))dB"
+        if let st = shortLUFS { peak += String(format: " · 지금 %.0f LUFS", st) }
         if r.reduction < 0.9 { peak += " · \(db(r.reduction))dB 눌림" }
         lines.append(peak)
         s += "\n" + lines.joined(separator: "\n")
@@ -120,17 +132,36 @@ enum AudioFX {
     /// 파일이 바뀌면 올려서 처리기의 측정을 새로 시작시킨다
     nonisolated(unsafe) static var measureGen = 0
 
-    static var rgGainDB: Float {
+    /// 지금까지 나온 가장 큰 구간의 크기 (3초 단위 LUFS). 큰 부분이 나오면 올라가고 내려가지 않는다
+    nonisolated(unsafe) static var maxShortLUFS: Float?
+    /// 지금 3초 크기 (상태 표시용)
+    nonisolated(unsafe) static var shortLUFS: Float?
+    /// 처리기가 실제로 주고 있는 이득 (상태 표시용, 천천히 바뀌는 중인 값)
+    nonisolated(unsafe) static var appliedDB: Float = 0
+
+    /// 평균으로 맞춘 이득
+    static var rgWantDB: Float {
         guard rgOn, let f = fileLUFS else { return 0 }
-        // 아주 작게 녹음된 파일(ASMR 등)도 충분히 올라오게 +20dB까지 (넘치는 건 리미터가 막음)
-        return max(-12, min(20, rgTarget - f))
+        // 아주 작게 녹음된 파일(ASMR 등)도 올라오게 +30dB까지
+        return max(-12, min(30, rgTarget - f))
+    }
+
+    /// 실제 리플레이 게인: 평균으로 맞추되, 가장 큰 구간이 -8 LUFS를 넘지 않을 만큼만
+    /// (조용한 파일을 크게 올렸는데 중간에 큰 부분이 나오면, 리미터로 계속 누르는 대신 이득 자체를 낮춘다)
+    static var rgGainDB: Float {
+        guard rgOn, fileLUFS != nil else { return 0 }
+        var g = rgWantDB
+        if let m = maxShortLUFS { g = min(g, max(-12, -8 - m)) }
+        return g
     }
 
     /// 볼륨 키우기 자동 상한: 원래 큰 음원은 결과가 -9 LUFS를 넘지 않을 만큼만 (리미터 혹사 = 음색 뭉개짐 방지)
     static var effBoostDB: Float {
         let want = boostDB(boostPercent)
         guard want > 0, let f = fileLUFS else { return want }
-        return max(0, min(want, -9 - (f + rgGainDB)))
+        var g = min(want, -9 - (f + rgGainDB))
+        if let m = maxShortLUFS { g = min(g, -5 - (m + rgGainDB)) }
+        return max(0, g)
     }
 
     /// 처리기가 줄 전체 이득 (리플레이 게인 + 볼륨 키우기)
@@ -274,6 +305,7 @@ private final class FXContext {
     var subPower: [Float] = []     // 100ms 조각별 평균 제곱
     var subAcc: Float = 0, subN = 0
     var blocks: [Float] = []       // 400ms 묶음 평균 제곱 (75% 겹침)
+    var shortHist: [Float] = []    // 3초 크기용 100ms 조각
     var measGen = -1
     var gainCur: Float = 1
     // 미리 보고 누르는 리미터: 소리를 5ms 늦게 내보내면서 넘칠 부분을 미리 보고 부드럽게 줄인다
@@ -298,6 +330,16 @@ private final class FXContext {
         }
         if subPower.count > 8 { subPower.removeFirst(subPower.count - 4) }
         AudioFX.measuredSeconds += 0.1
+        // 3초 크기 (최근 30조각)
+        shortHist.append(subPower.last ?? 0)
+        if shortHist.count > 30 { shortHist.removeFirst() }
+        if shortHist.count >= 10 {
+            let p = shortHist.reduce(0, +) / Float(shortHist.count)
+            let st: Float = -0.691 + 10 * log10f(max(p, 1e-12))
+            AudioFX.shortLUFS = st
+            // 3초를 다 채운 뒤부터, 지금까지 가장 큰 구간 기록
+            if shortHist.count == 30, st > (AudioFX.maxShortLUFS ?? -200) { AudioFX.maxShortLUFS = st }
+        }
         if blocks.count % 10 == 0 { AudioFX.measuredLUFS = integrated() }
     }
 
@@ -354,7 +396,8 @@ private final class FXContext {
         // 파일이 바뀌었으면 측정 새로 시작
         if measGen != AudioFX.measureGen {
             measGen = AudioFX.measureGen
-            subPower.removeAll(); blocks.removeAll(); subAcc = 0; subN = 0
+            subPower.removeAll(); blocks.removeAll(); shortHist.removeAll(); subAcc = 0; subN = 0
+            AudioFX.shortLUFS = nil
             AudioFX.measuredLUFS = nil; AudioFX.measuredSeconds = 0
             gainCur = AudioFX.totalGainLin
         }
@@ -423,6 +466,7 @@ private final class FXContext {
             }
             // 리플레이 게인 + 볼륨 키우기: 파일 하나에 고정된 이득 (바뀔 때만 천천히)
             gainCur += (gainTarget - gainCur) * gainCoef
+            if i == 0 { AudioFX.appliedDB = 20 * log10f(max(gainCur, 1e-6)) }
             if abs(gainCur - 1) > 0.0005 { l *= gainCur; r *= gainCur }
 
             if eqOn {
