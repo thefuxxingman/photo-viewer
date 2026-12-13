@@ -70,7 +70,16 @@ enum AudioFX {
         func db(_ v: Float) -> String { v <= 0.0001 ? "-∞" : String(format: "%.1f", 20 * log10(v)) }
         let r = report
         let gain = 20 * log10(Double(boost)) + Double(rgGainDB ?? 0)
-        var s = String(format: "✓ 작동 중 · 지금 %+.1fdB 키우는 중", gain)
+        // 지금 켜져 있는 효과 이름 (볼륨 키우기를 꺼도 다른 효과 때문에 처리기는 돌 수 있다)
+        var on: [String] = []
+        if boost > 1.001 { on.append("볼륨 \(Int((boost * 100).rounded()))%") }
+        if rgOn { on.append("크기 맞추기") }
+        if eq != .off { on.append("이퀄라이저") }
+        if level { on.append("평준화") }
+        if widen { on.append("넓히기") }
+        if oneEar != 0 { on.append("한쪽 이어폰") }
+        var s = "✓ 작동 중: " + on.joined(separator: " · ")
+        if abs(gain) > 0.05 { s += String(format: "\n지금 %+.1fdB 키우는 중", gain) } else { s += "\n볼륨은 그대로 (키우기 꺼짐)" }
         s += "\n최근 3초 가장 큰 소리 \(db(r.inPeak))dB → \(db(r.outPeak))dB"
         if r.inPeak < 0.003 { s += " (아주 조용한 구간)" }
         if r.reduction < 0.9 { s += " · 넘쳐서 \(db(r.reduction))dB 눌림" }
