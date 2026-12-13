@@ -29,7 +29,8 @@ enum AudioSettings {
             // 소리가 안 나는 재생은 다른 앱 소리를 끊지 않는다
             try? s.setCategory(.ambient, mode: .default, options: [])
         } else {
-            try? s.setCategory(.playback, mode: .moviePlayback, options: [])
+            let music = PlayerEngine.shared.hasItem && !PlayerEngine.shared.isVideo
+            try? s.setCategory(.playback, mode: music ? .default : .moviePlayback, options: [])
         }
         if !muted { try? s.setActive(true) }
     }

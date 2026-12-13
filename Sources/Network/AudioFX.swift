@@ -55,6 +55,23 @@ enum AudioFX {
     nonisolated(unsafe) static var version = 0
     static var spatial: Bool { UserDefaults.standard.bool(forKey: spatialKey) }
 
+    // 처리기 상태 (오디오 스레드가 쓰고 메뉴가 읽음)
+    nonisolated(unsafe) static var tapSeen: CFTimeInterval = 0
+    nonisolated(unsafe) static var tapUnsupported = false
+    nonisolated(unsafe) static var report: (inPeak: Float, outPeak: Float, reduction: Float) = (0, 0, 1)
+
+    /// 음향 메뉴에 보여 줄 한 줄 상태
+    static var statusLine: String {
+        guard needsTap else { return "음향 효과 꺼짐" }
+        if tapUnsupported { return "⚠️ 이 파일의 소리 형식에서는 효과가 적용되지 않아요" }
+        guard CACurrentMediaTime() - tapSeen < 1.5 else { return "⚠️ 효과 처리기가 아직 작동하지 않아요 (재생 중에 확인)" }
+        func db(_ v: Float) -> String { v <= 0.0001 ? "-∞" : String(format: "%.1f", 20 * log10(v)) }
+        let r = report
+        var s = "✓ 작동 중 · 원래 최대 \(db(r.inPeak))dB → \(db(r.outPeak))dB"
+        if r.reduction < 0.9 { s += " · 넘쳐서 \(db(r.reduction))dB 눌림" }
+        return s
+    }
+
     static var needsTap: Bool { eq != .off || level || widen || oneEar != 0 || boost > 1.001 }
 
     /// 설정이 바뀌었을 때
@@ -175,8 +192,14 @@ private final class FXContext {
     var channels = 2
     var bands = [Biquad](repeating: Biquad(), count: 5)
     var seenVersion = -1
+    var lastReport: CFTimeInterval = 0
     var envelope: Float = 0
     var gain: Float = 1
+    /// 마지막 단 리미터: 넘칠 것 같은 순간에만 빠르게 줄였다가 천천히 되돌린다 (예전의 일괄 깎기보다 소리가 덜 뭉개지고 덜 작아짐)
+    var limGain: Float = 1
+    var peakIn: Float = 0
+    var peakOut: Float = 0
+    var reduction: Float = 1
 
     func prepare(_ f: AudioStreamBasicDescription) {
         sampleRate = Float(f.mSampleRate > 0 ? f.mSampleRate : 44100)
@@ -197,7 +220,18 @@ private final class FXContext {
     }
 
     func process(_ abl: UnsafeMutableAudioBufferListPointer, frames: Int) {
-        guard floatFormat, frames > 0, abl.count > 0 else { return }
+        AudioFX.tapSeen = CACurrentMediaTime()
+        guard floatFormat, frames > 0, abl.count > 0 else { AudioFX.tapUnsupported = true; return }
+        AudioFX.tapUnsupported = false
+        defer {
+            // 1초마다 상태 보고 (음향 메뉴에서 '제대로 작동 중인지' 확인용)
+            let now = CACurrentMediaTime()
+            if now - lastReport > 1 {
+                lastReport = now
+                AudioFX.report = (peakIn, peakOut, reduction)
+                peakIn = 0; peakOut = 0; reduction = 1
+            }
+        }
         if seenVersion != AudioFX.version { updateFilters() }
         let eqOn = AudioFX.eq != .off
         let levelOn = AudioFX.level
@@ -236,10 +270,12 @@ private final class FXContext {
         let ratio: Float = 3
         let makeup: Float = 2.0         // +6 dB
 
+        let limRelease = 1 - expf(-1 / (0.15 * sampleRate))
         for i in 0..<frames {
             let k = i * stride
             var l = L[k]
             var r = R?[k] ?? l
+            peakIn = max(peakIn, abs(l), abs(r))
 
             if eqOn {
                 for b in 0..<5 where bands[b].active {
@@ -268,11 +304,16 @@ private final class FXContext {
                 gain += (target - gain) * 0.002
                 l *= gain; r *= gain
             }
-            // 넘치는 소리는 부드럽게 눌러 찢어지지 않게
-            if eqOn || levelOn || widenOn || oneEar != 0 || boostOn {
-                if abs(l) > 0.9 { l = l > 0 ? 0.9 + 0.1 * tanhf((l - 0.9) * 10) : -0.9 + 0.1 * tanhf((l + 0.9) * 10) }
-                if abs(r) > 0.9 { r = r > 0 ? 0.9 + 0.1 * tanhf((r - 0.9) * 10) : -0.9 + 0.1 * tanhf((r + 0.9) * 10) }
-            }
+            // 리미터: 0.97을 넘으려는 순간 즉시 그만큼만 줄이고, 약 0.15초에 걸쳐 원래대로
+            let pk = max(abs(l), abs(r))
+            let need: Float = pk * limGain > 0.97 ? 0.97 / pk : 1
+            if need < limGain { limGain = need } else { limGain += (1 - limGain) * limRelease }
+            l *= limGain; r *= limGain
+            reduction = min(reduction, limGain)
+            // 그래도 넘치는 건 마지막으로 부드럽게
+            if abs(l) > 0.99 { l = l > 0 ? 0.99 : -0.99 }
+            if abs(r) > 0.99 { r = r > 0 ? 0.99 : -0.99 }
+            peakOut = max(peakOut, abs(l), abs(r))
             L[k] = l
             if let R { R[k] = r }
         }
@@ -314,6 +355,8 @@ struct AudioFXMenu: View {
                     .pickerStyle(.palette)
                     .menuActionDismissBehavior(.disabled)
                 }
+            } footer: {
+                Text(AudioFX.statusLine)
             }
             Section {
                 Toggle(isOn: $spatial) { Label("공간 음향", systemImage: "airpods") }
