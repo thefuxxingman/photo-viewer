@@ -69,7 +69,10 @@ enum AudioFX {
         guard CACurrentMediaTime() - tapSeen < 1.5 else { return "⚠️ 효과 처리기가 아직 작동하지 않아요 (재생 중에 확인)" }
         func db(_ v: Float) -> String { v <= 0.0001 ? "-∞" : String(format: "%.1f", 20 * log10(v)) }
         let r = report
-        var s = "✓ 작동 중 · 원래 최대 \(db(r.inPeak))dB → \(db(r.outPeak))dB"
+        let gain = 20 * log10(Double(boost)) + Double(rgGainDB ?? 0)
+        var s = String(format: "✓ 작동 중 · 지금 %+.1fdB 키우는 중", gain)
+        s += "\n최근 3초 가장 큰 소리 \(db(r.inPeak))dB → \(db(r.outPeak))dB"
+        if r.inPeak < 0.003 { s += " (아주 조용한 구간)" }
         if r.reduction < 0.9 { s += " · 넘쳐서 \(db(r.reduction))dB 눌림" }
         if rgOn {
             if let g = rgGainDB {
@@ -126,7 +129,9 @@ enum AudioFX {
     /// 재생 항목에 적용 (공간 음향 + 필요하면 처리기)
     static func apply(to item: AVPlayerItem) {
         item.allowedAudioSpatializationFormats = spatial ? .monoStereoAndMultichannel : .multichannel
-        guard needsTap else { item.audioMix = nil; return }
+        // 한 번 붙인 처리기는 효과를 다 꺼도 떼지 않는다 (재생 중에 붙였다 뗐다 하면 iOS 미디어 서비스가 꼬일 수 있음).
+        // 효과가 모두 꺼져 있으면 처리기는 소리를 건드리지 않고 그냥 통과시킨다
+        guard needsTap else { return }
         if item.audioMix != nil { return }   // 이미 붙어 있으면 설정만 바뀐 것 (처리기가 매번 읽는다)
         Task {
             guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
@@ -232,6 +237,7 @@ private final class FXContext {
     var bands = [Biquad](repeating: Biquad(), count: 5)
     var seenVersion = -1
     var lastReport: CFTimeInterval = 0
+    var hist: [(Float, Float, Float)] = []
     // 크기 재기 (EBU R128 / ITU-R BS.1770: K-가중 → 400ms 묶음 → 게이트)
     var kShelf = Biquad(), kHP = Biquad()
     var kReady = false
@@ -300,7 +306,10 @@ private final class FXContext {
             let now = CACurrentMediaTime()
             if now - lastReport > 1 {
                 lastReport = now
-                AudioFX.report = (peakIn, peakOut, reduction)
+                // 최근 3초 중 가장 큰 값 (조용한 구간 한 순간에 -∞로 보이지 않게)
+                hist.append((peakIn, peakOut, reduction))
+                if hist.count > 3 { hist.removeFirst() }
+                AudioFX.report = (hist.map(\.0).max() ?? 0, hist.map(\.1).max() ?? 0, hist.map(\.2).min() ?? 1)
                 peakIn = 0; peakOut = 0; reduction = 1
             }
         }

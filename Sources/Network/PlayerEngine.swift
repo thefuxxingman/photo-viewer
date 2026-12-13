@@ -26,7 +26,9 @@ final class PlaybackClock {
 final class PlayerEngine: ObservableObject {
     static let shared = PlayerEngine()
 
-    let player = AVPlayer()
+    /// 미디어 서비스가 재시작되면(-11819) 새로 만든다
+    @Published private(set) var player = AVPlayer()
+    private var playerBag = Set<AnyCancellable>()
     let lyricPiP = LyricPiPController()
 
     @Published private(set) var server: ServerConfig?
@@ -88,22 +90,12 @@ final class PlayerEngine: ObservableObject {
 
     private init() {
         lyricPiP.engine = self
-        player.automaticallyWaitsToMinimizeStalling = true
+        attachPlayer()
 
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
-            self?.tick(t.seconds)
-        }
-
-        player.publisher(for: \.timeControlStatus)
+        // iOS 미디어 서비스가 재시작되면 플레이어를 새로 만들고 같은 자리부터 다시
+        NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] st in
-                guard let self else { return }
-                // 값이 같아도 대입하면 이 객체를 보는 화면이 전부 다시 그려지므로, 바뀔 때만
-                let playing = st != .paused, buffering = st == .waitingToPlayAtSpecifiedRate
-                if self.isPlaying != playing { self.isPlaying = playing }
-                if self.isBuffering != buffering { self.isBuffering = buffering }
-                self.syncExternal()
-            }
+            .sink { [weak self] _ in self?.recoverFromMediaReset() }
             .store(in: &bag)
 
         NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)
@@ -201,6 +193,9 @@ final class PlayerEngine: ObservableObject {
                     }
                     self.pendingResume = nil
                     self.syncExternal()
+                case .failed where (pi.error as NSError?)?.code == -11819:
+                    // 미디어 서비스가 재시작됨: 플레이어부터 새로
+                    self.recoverFromMediaReset()
                 case .failed:
                     // 잠깐 끊긴 경우가 많아서, 같은 자리에서 두 번까지 다시 열어 본다
                     if self.recoverTries < 2, let cur = self.current {
@@ -565,6 +560,41 @@ final class PlayerEngine: ObservableObject {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: art.size) { _ in art }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func attachPlayer() {
+        player.automaticallyWaitsToMinimizeStalling = true
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
+            self?.tick(t.seconds)
+        }
+        player.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] st in
+                guard let self else { return }
+                // 값이 같아도 대입하면 이 객체를 보는 화면이 전부 다시 그려지므로, 바뀔 때만
+                let playing = st != .paused, buffering = st == .waitingToPlayAtSpecifiedRate
+                if self.isPlaying != playing { self.isPlaying = playing }
+                if self.isBuffering != buffering { self.isBuffering = buffering }
+                self.syncExternal()
+            }
+            .store(in: &playerBag)
+    }
+
+    private var lastMediaReset = Date.distantPast
+    /// 미디어 서비스 재시작(-11819): 소리 설정 다시 → 플레이어 새로 → 같은 자리에서 다시 열기
+    func recoverFromMediaReset() {
+        guard Date().timeIntervalSince(lastMediaReset) > 2 else { return }
+        lastMediaReset = Date()
+        let at = currentTime
+        if let o = timeObserver { player.removeTimeObserver(o); timeObserver = nil }
+        playerBag.removeAll()
+        player.replaceCurrentItem(with: nil)
+        player = AVPlayer()
+        attachPlayer()
+        guard current != nil else { return }
+        AudioSettings.apply(muted: false)
+        recoverTries = 0
+        reopen(at: at, play: true)
     }
 
     /// 음향 효과 설정이 바뀌었을 때 지금 항목에 다시 적용
