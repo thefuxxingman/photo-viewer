@@ -350,15 +350,14 @@ final class PlayerEngine: ObservableObject {
     func resetLoudness() {
         guard let item = current, let k = rgKey(item) else { return }
         for suffix in ["", ".s", ".max", ".pk"] { UserDefaults.standard.removeObject(forKey: k + suffix) }
-        LoudnessStore.remove(k)
-        // 서버에 있는 이 곡 기록도 지운다 (안 지우면 다시 받아와 합쳐짐)
-        if let server, server.syncLoudness, let rp = LoudnessStore.remotePaths(item) {
-            DispatchQueue.global(qos: .utility).async {
-                _ = try? FTPPool.shared.with(server) { c in try c.delete(rp.file) }
-            }
-        }
-        remoteState = LoudRecord(); remotePushAt = .distantPast
-        record = LoudRecord(); recordKey = k; recordDirty = false; recordEstimate = nil
+        // 빈 기록에 '지금 초기화함' 표시를 남겨 저장 → 서버에도 올린다.
+        // 다른 기기는 이 표시를 보고 자기 쪽 예전 기록을 버린다
+        var fresh = LoudRecord()
+        fresh.resetAt = Date().timeIntervalSince1970
+        LoudnessStore.save(fresh, k)
+        record = fresh; recordKey = k; recordDirty = false; recordEstimate = nil
+        remoteState = nil; remotePushAt = .distantPast
+        pushRemote(force: true)
         rgSkipTag = true
         prepareLoudness()
     }
@@ -383,7 +382,17 @@ final class PlayerEngine: ObservableObject {
     private func absorbRemote(_ remote: LoudRecord, key: String) {
         guard recordKey == key, var r = record else { return }
         remoteState = remote
+        let wasReset = r.resetAt
         guard r.merge(remote) else { return }
+        // 다른 기기에서 '다시 재기'를 했으면: 여기 기록도 버렸으니 처음부터 다시 잰다
+        if (r.resetAt ?? 0) > (wasReset ?? 0) {
+            record = r
+            LoudnessStore.save(r, key); recordDirty = false; recordSavedAt = Date()
+            recordEstimate = r.measuredSeconds >= 30 ? r.integrated : nil
+            rgSkipTag = true
+            prepareLoudness()
+            return
+        }
         record = r
         LoudnessStore.save(r, key); recordDirty = false; recordSavedAt = Date()
         recordEstimate = r.measuredSeconds >= 30 ? r.integrated : nil

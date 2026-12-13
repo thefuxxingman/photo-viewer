@@ -9,6 +9,8 @@ struct LoudRecord: Codable {
     var segs: [Int: Data] = [:]
     var maxShort: Float?
     var peak3: Float?
+    /// 마지막으로 '다시 재기'를 누른 때 (1970년부터 초). 이보다 오래된 기록은 합치지 않고 버린다
+    var resetAt: Double?
 
     static let segSeconds = 10.0
 
@@ -27,6 +29,10 @@ struct LoudRecord: Codable {
     /// 다른 기록 합치기: 없는 칸만 가져오고, 최대값들은 큰 쪽. 바뀐 게 있으면 true
     @discardableResult
     mutating func merge(_ o: LoudRecord) -> Bool {
+        // 어느 한쪽이 더 나중에 초기화됐으면 그쪽만 남긴다 (초기화 전 기록이 되살아나지 않게)
+        let a = resetAt ?? 0, b = o.resetAt ?? 0
+        if b > a { self = o; return true }
+        if a > b { return false }
         var changed = false
         for (i, d) in o.segs where segs[i] == nil { segs[i] = d; changed = true }
         if let m = o.maxShort, m > (maxShort ?? -200) { maxShort = m; changed = true }
@@ -36,7 +42,9 @@ struct LoudRecord: Codable {
 
     /// 상대 기록에 없는 게 이쪽에 있는지
     func hasMore(than o: LoudRecord?) -> Bool {
-        guard let o else { return !segs.isEmpty || maxShort != nil || peak3 != nil }
+        guard let o else { return !segs.isEmpty || maxShort != nil || peak3 != nil || resetAt != nil }
+        let a = resetAt ?? 0, b = o.resetAt ?? 0
+        if a != b { return a > b }
         if segs.keys.contains(where: { o.segs[$0] == nil }) { return true }
         if let m = maxShort, m > (o.maxShort ?? -200) { return true }
         if let p = peak3, p > (o.peak3 ?? 0) { return true }
