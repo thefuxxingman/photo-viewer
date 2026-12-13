@@ -119,6 +119,9 @@ enum AudioFX {
             let want = boostDB(boostPercent), got = effBoostDB
             rows.append(("볼륨 키우기", got + 0.05 < want ? String(format: "%+.1fdB (원래 큰 소리라 %+.1f까지만)", got, got) : String(format: "%+.1fdB", got)))
         }
+        if compOn {
+            rows.append(("큰 부분 다듬기", compGR > 0.3 ? String(format: "지금 %.1fdB 줄이는 중 (%.0f:1)", compGR, compRatio) : String(format: "대기 중 (기준 %.0fdB, %.0f:1)", compThresholdDB, compRatio)))
+        }
         let target = rgGainDB + effBoostDB
         rows.append(("지금 이득", abs(appliedDB - target) > 0.3 ? String(format: "%+.1f → %+.1fdB로 바뀌는 중", appliedDB, target) : String(format: "%+.1fdB", appliedDB)))
         let r = report
@@ -221,6 +224,19 @@ enum AudioFX {
         default: return 6
         }
     }
+
+    // MARK: 큰 부분 다듬기 (리플레이 게인 보통·크게)
+    /// 게인을 올린 뒤에도 목표보다 확실히 큰 부분만, 넘은 만큼의 일부를 천천히 줄인다 (속삭임은 건드리지 않음).
+    /// 리미터로 몇 초씩 누르면 납작해지는 걸, 부드러운 컴프레서로 대신한다
+    static var compOn: Bool { rgOn && rgTarget > -18 }
+    /// 기준: 목표 크기보다 보통 +6, 크게 +4 (dBFS RMS 기준)
+    static var compThresholdDB: Float { rgTarget + (rgTarget >= -14 ? 4 : 6) }
+    /// 넘은 만큼 얼마나 남길지: 보통 2:1, 크게 3:1
+    static var compRatio: Float { rgTarget >= -14 ? 3 : 2 }
+    /// 다듬기가 맡아 주는 만큼 파일 전체를 덜 낮춰도 된다 (상한 계산에 더함)
+    static var compAllowance: Float { compOn ? (rgTarget >= -14 ? 6 : 4) : 0 }
+    /// 지금 다듬는 양 (dB, 상태 표시용)
+    nonisolated(unsafe) static var compGR: Float = 0
     static var stepName: String {
         switch rgTarget { case ...(-18): "작게"; case (-14)...: "크게"; default: "보통" }
     }
@@ -228,7 +244,7 @@ enum AudioFX {
     /// 피크 기준 상한 (dB): 이만큼 넘게 올리면 리미터가 6dB 넘게 눌러야 함
     static var peakCapDB: Float? {
         guard let p = peak3, p > 0.0001 else { return nil }
-        return -20 * log10(p) + limiterAllowance
+        return -20 * log10(p) + limiterAllowance + compAllowance
     }
 
     /// 실제 리플레이 게인: 평균으로 맞추되
@@ -237,7 +253,7 @@ enum AudioFX {
     static var rgGainDB: Float {
         guard rgOn, fileLUFS != nil else { return 0 }
         var g = rgWantDB
-        if let m = maxShortLUFS { g = min(g, max(-12, -8 - m)) }
+        if let m = maxShortLUFS { g = min(g, max(-12, -8 + compAllowance / 2 - m)) }
         if let c = peakCapDB { g = min(g, max(-12, c)) }
         return g
     }
@@ -395,6 +411,10 @@ private final class FXContext {
     var blocks: [Float] = []       // 400ms 묶음 평균 제곱 (75% 겹침)
     var shortHist: [Float] = []    // 3초 크기용 100ms 조각
     var subPeak: Float = 0         // 이번 100ms 조각의 최대치 (원래 소리)
+    var compEnv: Float = 0         // 큰 부분 다듬기: 최근 30ms 평균 제곱
+    var compGain: Float = 1
+    var compTarget: Float = 1
+    var compMaxGR: Float = 0
     var top3: [Float] = []         // 조각 최대치 중 큰 것 3개
     var measGen = -1
     var gainCur: Float = 1
@@ -485,6 +505,7 @@ private final class FXContext {
                 hist.append((peakIn, peakOut, reduction))
                 if hist.count > 3 { hist.removeFirst() }
                 AudioFX.report = (hist.map(\.0).max() ?? 0, hist.map(\.1).max() ?? 0, hist.map(\.2).min() ?? 1)
+                AudioFX.compGR = compMaxGR; compMaxGR = 0
                 peakIn = 0; peakOut = 0; reduction = 1
             }
         }
@@ -545,6 +566,11 @@ private final class FXContext {
         let makeup: Float = 2.0         // +6 dB
 
         let limRelease = 1 - expf(-1 / (0.15 * sampleRate))
+        let compOn = AudioFX.compOn
+        let compThr = AudioFX.compThresholdDB, compRatio = AudioFX.compRatio
+        let compEnvCoef = 1 - expf(-1 / (0.03 * sampleRate))
+        let compAtk = 1 - expf(-1 / (0.01 * sampleRate))
+        let compRel = 1 - expf(-1 / (0.3 * sampleRate))
         if ringL.isEmpty { let d = max(16, Int(sampleRate * 0.005)); ringL = [Float](repeating: 0, count: d); ringR = ringL; ringIdx = 0 }
         let D = ringL.count
         let limAttack = 1 - expf(-3 / Float(D))   // 5ms 안에 거의 다 줄어든다
@@ -592,6 +618,21 @@ private final class FXContext {
                 }
                 gain += (target - gain) * 0.002
                 l *= gain; r *= gain
+            }
+            // 큰 부분 다듬기: 기준을 넘은 만큼만 일부 줄임 (부드러운 무릎 4dB)
+            if compOn {
+                compEnv += ((l * l + r * r) * 0.5 - compEnv) * compEnvCoef
+                if i & 15 == 0 {
+                    let lv = 10 * log10f(max(compEnv, 1e-12)) + 3   // 평균 제곱 → 대략 최대치 기준
+                    let over = lv - compThr
+                    var gr: Float = 0
+                    if over > 2 { gr = over * (1 - 1 / compRatio) }
+                    else if over > -2 { let x = over + 2; gr = (1 - 1 / compRatio) * x * x / 8 }
+                    compTarget = powf(10, -gr / 20)
+                    compMaxGR = max(compMaxGR, gr)
+                }
+                compGain += (compTarget - compGain) * (compTarget < compGain ? compAtk : compRel)
+                l *= compGain; r *= compGain
             }
             // 미리 보고 누르는 리미터 (5ms): 들어온 소리가 넘칠 것 같으면 그 소리가 나가기 전에 미리 줄여 둔다
             let pk = max(abs(l), abs(r))
@@ -659,7 +700,7 @@ struct AudioFXMenu: View {
                 Toggle(isOn: onOff($rg, last: $rgLast, off: 0)) {
                     Label {
                         Text("리플레이 게인")
-                        Text(rg == -20 ? "작게: 원음 우선 · 덜 커짐" : rg == -12 ? "크게: 속삭임까지 크게 · 큰 부분은 눌림" : "파일끼리 크기를 맞춤 · 크고 작음은 그대로")
+                        Text(rg == -20 ? "작게: 원음 그대로 · 덜 커짐" : rg == -12 ? "크게: 속삭임까지 크게 · 큰 부분은 많이 다듬음" : "보통: 파일끼리 크기 맞춤 · 큰 부분만 살짝 다듬음")
                     } icon: { Image(systemName: "equal.square") }
                 }
                 .menuActionDismissBehavior(.disabled)
