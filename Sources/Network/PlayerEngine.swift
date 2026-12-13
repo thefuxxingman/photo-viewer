@@ -144,6 +144,7 @@ final class PlayerEngine: ObservableObject {
 
     func stop() {
         savePosition()
+        storeLoudness(force: true)
         player.pause()
         player.replaceCurrentItem(with: nil)
         current = nil
@@ -156,6 +157,7 @@ final class PlayerEngine: ObservableObject {
     private func load(_ item: RemoteItem) {
         guard let server else { return }
         savePosition()
+        storeLoudness(force: true)   // 다른 파일로 넘어가기 전에, 지금 파일에서 잰 값 저장
         itemBag.removeAll()
 
         current = item
@@ -274,6 +276,23 @@ final class PlayerEngine: ObservableObject {
         AudioFX.loudSource = source
         loudBaseSeconds = seconds
         loudChangedAt = AudioFX.measuredSeconds
+        // 재생하며 잰 값으로 바꿨으면 바로 저장 (예전엔 30초마다만 저장해서, 바뀐 직후 닫으면 옛 값이 남았다)
+        if source == "재생하며 잰 값" { storeLoudness(force: true) }
+    }
+
+    /// 잰 값 저장: 이번에 잰 게 기억된 값보다 오래 잰 것이거나, 기억된 값을 이번에 고쳐 썼으면
+    private func storeLoudness(force: Bool) {
+        guard let item = current, let k = rgKey(item), loudBaseSeconds.isFinite else { return }
+        let secs = AudioFX.measuredSeconds
+        let corrected = AudioFX.loudSource == "재생하며 잰 값"
+        guard secs >= 30, let m = AudioFX.measuredLUFS else { return }
+        guard secs > storedSeconds + (force ? 0 : 30) || (force && corrected) else { return }
+        // 이번에 고쳐 쓴 값이 있으면 그걸, 아니면 이번에 잰 평균
+        let v = corrected ? (AudioFX.fileLUFS ?? m) : m
+        storedSeconds = max(storedSeconds, secs)
+        UserDefaults.standard.set(Double(v), forKey: k)
+        UserDefaults.standard.set(storedSeconds, forKey: k + ".s")
+        if let mx = AudioFX.maxShortLUFS { UserDefaults.standard.set(Double(mx), forKey: k + ".max") }
     }
 
     /// 파일 속 'REPLAYGAIN_TRACK_GAIN' (mp3 ID3 TXXX, m4a iTunes 자유 항목 등)
@@ -318,13 +337,9 @@ final class PlayerEngine: ObservableObject {
         } else if secs >= 30 {
             useLoudness(m, source: "재생하며 잰 값", seconds: secs, ramp: 3)
         }
-        // 기억해 두기 (파일 정보가 있는 파일은 필요 없음)
-        if loudBaseSeconds.isFinite, secs >= 30, secs > storedSeconds + 30, let k = rgKey(item) {
-            storedSeconds = secs
-            UserDefaults.standard.set(Double(m), forKey: k)
-            UserDefaults.standard.set(secs, forKey: k + ".s")
-            if let mx = AudioFX.maxShortLUFS { UserDefaults.standard.set(Double(mx), forKey: k + ".max") }
-        }
+        // 기억해 두기 (파일 정보가 있는 파일은 필요 없음): 30초마다
+        _ = item
+        storeLoudness(force: false)
     }
 
     /// 재생 실패: 오류 번호와 파일 속 형식을 같이 알려 준다 (원인 찾기용)
