@@ -326,7 +326,8 @@ final class PlayerEngine: ObservableObject {
         let secs = AudioFX.measuredSeconds
         let corrected = AudioFX.loudSource == "재생하며 잰 값"
         guard secs >= 30, let m = AudioFX.measuredLUFS else { return }
-        guard secs > storedSeconds + (force ? 0 : 30) || (force && corrected) else { return }
+        // 이번에 잰 게 기억된 값보다 오래 잰 것일 때만 덮어쓴다 (짧게 잰 값이 긴 측정을 덮지 않게)
+        guard secs > storedSeconds + (force ? 0 : 30) else { return }
         // 이번에 고쳐 쓴 값이 있으면 그걸, 아니면 이번에 잰 평균
         let v = corrected ? (AudioFX.fileLUFS ?? m) : m
         storedSeconds = max(storedSeconds, secs)
@@ -366,8 +367,9 @@ final class PlayerEngine: ObservableObject {
         guard let m = AudioFX.measuredLUFS else { return }
         let secs = AudioFX.measuredSeconds
         if let used = AudioFX.fileLUFS {
-            // 파일 정보나 10분 넘게 잰 값은 믿는다
-            if loudBaseSeconds < 600, secs - loudChangedAt > 10 {
+            // 파일 정보, 10분 넘게 잰 값, 파일을 거의 다 들어서 잰 값은 믿는다 (이번에 조금 들은 걸로 고치지 않음)
+            let wholeFile = duration > 0 && loudBaseSeconds >= duration * 0.9
+            if loudBaseSeconds < 600, !wholeFile, secs - loudChangedAt > 10 {
                 if m > used + 2 {
                     useLoudness(m, source: "재생하며 잰 값", seconds: secs, ramp: 10)
                 } else if !raisedOnce, secs >= 180, m < used - 3 {
