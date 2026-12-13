@@ -338,11 +338,13 @@ struct AudioFXMenu: View {
 
     var body: some View {
         Menu {
+            // 메뉴에서는 구역 아래 설명이 안 보여서, 항목 둘째 줄로 설명을 붙인다
             Section {
-                Toggle(isOn: $mixOthers) { Label("다른 앱 소리와 같이 재생", systemImage: "speaker.wave.2.bubble") }
-                    .menuActionDismissBehavior(.disabled)
-            } footer: {
-                Text(mixOthers ? "제어센터·잠금 화면에서는 조작할 수 없어요" : "켜면 다른 앱 소리를 끊지 않아요")
+                Toggle(isOn: $mixOthers) {
+                    Text("다른 앱 소리와 같이 재생")
+                    Text(mixOthers ? "제어센터·잠금 화면 조작은 빠져요" : "켜면 다른 앱 소리를 끊지 않아요")
+                }
+                .menuActionDismissBehavior(.disabled)
             }
             Section {
                 Toggle(isOn: onOff($boost, last: $boostLast, off: 100)) { Label("볼륨 키우기", systemImage: "speaker.wave.3") }
@@ -355,7 +357,7 @@ struct AudioFXMenu: View {
                     .pickerStyle(.palette)
                     .menuActionDismissBehavior(.disabled)
                 }
-            } footer: {
+                // 처리기 상태 (메뉴를 열 때 기준)
                 Text(AudioFX.statusLine)
             }
             Section {
