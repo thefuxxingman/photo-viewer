@@ -103,6 +103,8 @@ final class PlayerEngine: ObservableObject {
             .sink { [weak self] n in
                 guard let self, let item = n.object as? AVPlayerItem, item === self.player.currentItem else { return }
                 if let s = self.server, let c = self.current { PositionStore.clear(s, c) }
+                self.mergeSegments()
+                self.takeTailSegment()
                 if self.index + 1 < self.playlist.count { self.next() } else { self.isPlaying = false }
             }
             .store(in: &bag)
@@ -311,11 +313,25 @@ final class PlayerEngine: ObservableObject {
         recordSavedAt = Date()
     }
 
-    /// 파일 전체 중 잰 비율 (0~1). 끝의 10초가 안 되는 자투리 칸은 셀 수 없어서 온전한 칸 수 기준
+    /// 파일 전체 중 잰 비율 (0~1). 끝의 자투리 칸까지 포함 (끝까지 들으면 그 칸도 잰다)
     var loudCoverage: Double {
         guard let r = record, duration > 0 else { return 0 }
-        let full = max(1, Int(duration / LoudRecord.segSeconds))
-        return min(1, Double(r.measuredSegments) / Double(full))
+        let all = max(1, Int((duration / LoudRecord.segSeconds).rounded(.up)))
+        return min(1, Double(r.measuredSegments) / Double(all))
+    }
+
+    /// 파일이 끝까지 재생됐을 때: 마지막 자투리 칸을, 그 칸 길이의 70% 이상 쟀으면 기록에 넣는다
+    private func takeTailSegment() {
+        guard AudioFX.wantsMeasure, duration > 0, var r = record, let (i, blocks) = AudioFX.takePartial() else { return }
+        let last = Int((duration / LoudRecord.segSeconds).rounded(.up)) - 1
+        guard i == last, !r.has(i) else { return }
+        let tailSeconds = duration - Double(i) * LoudRecord.segSeconds
+        let expected = max(1, Int(tailSeconds / 0.1) - 3)
+        guard Double(blocks.count) >= Double(expected) * 0.7 else { return }
+        for p in blocks { r.add(power: p) }
+        r.mark(i)
+        record = r
+        if let k = recordKey { LoudnessStore.save(r, k); recordDirty = false; recordSavedAt = Date() }
     }
 
     /// 이 파일 크기 다시 재기: 기록 지우고 처음부터 (30초 동안은 원래 크기)

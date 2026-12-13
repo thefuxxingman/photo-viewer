@@ -219,6 +219,15 @@ enum AudioFX {
     static func pushSegment(_ i: Int, _ blocks: [Float]) {
         segLock.lock(); doneSegs.append((i, blocks)); segLock.unlock()
     }
+    /// 지금 재고 있는 칸의 중간 상태 (파일 끝 자투리 칸을 마지막에 받아 가기 위해)
+    nonisolated(unsafe) private static var partial: (Int, [Float])?
+    static func setPartial(_ i: Int, _ blocks: [Float]) {
+        segLock.lock(); partial = (i, blocks); segLock.unlock()
+    }
+    static func takePartial() -> (Int, [Float])? {
+        segLock.lock(); defer { segLock.unlock() }
+        let p = partial; partial = nil; return p
+    }
     static func takeSegments() -> [(Int, [Float])] {
         segLock.lock(); defer { segLock.unlock() }
         let s = doneSegs; doneSegs.removeAll(); return s
@@ -473,6 +482,8 @@ private final class FXContext {
                 curSeg = seg
             }
             segBlocks.append(p)
+            // 1초마다 중간 상태를 넘겨 둔다 (파일이 끝나면 마지막 자투리 칸으로 쓰임)
+            if segBlocks.count % 10 == 0 { AudioFX.setPartial(curSeg, segBlocks) }
         }
         if subPower.count > 8 { subPower.removeFirst(subPower.count - 4) }
         AudioFX.measuredSeconds += 0.1
