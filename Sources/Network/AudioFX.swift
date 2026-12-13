@@ -293,10 +293,11 @@ enum AudioFX {
         switch rgTarget { case ...(-18): "작게"; case (-14)...: "크게"; default: "보통" }
     }
 
-    /// 피크 기준 상한 (dB): 이만큼 넘게 올리면 리미터가 6dB 넘게 눌러야 함
+    /// 피크 기준 상한 (dB): 이만큼 넘게 올리면 리미터가 정해 둔 만큼(작게 3·보통 6·크게 12dB) 넘게 눌러야 함.
+    /// 큰 부분 다듬기는 3초 단위 크기를 다듬을 뿐 순간 피크는 못 잡으므로 여기엔 더하지 않는다
     static var peakCapDB: Float? {
         guard let p = peak3, p > 0.0001 else { return nil }
-        return -20 * log10(p) + limiterAllowance + compAllowance
+        return -20 * log10(p) + limiterAllowance
     }
 
     /// 실제 리플레이 게인: 평균으로 맞추되

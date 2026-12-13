@@ -267,7 +267,11 @@ final class PlayerEngine: ObservableObject {
 
     /// 새 파일(또는 리플레이 게인·볼륨 키우기를 켰을 때): 측정 기록 → 파일 속 리플레이게인 정보 순으로 찾고, 없으면 재생하며 잰다
     func prepareLoudness(keepMeasuring: Bool = false) {
-        if !keepMeasuring { AudioFX.measureGen &+= 1; _ = AudioFX.takeSegments() }
+        if !keepMeasuring {
+            AudioFX.measureGen &+= 1; _ = AudioFX.takeSegments(); _ = AudioFX.takePartial()
+            // 새 파일의 소리가 처리기에 닿기 전에 이전 파일에서 잰 값이 쓰이지 않게 바로 비운다
+            AudioFX.measuredLUFS = nil; AudioFX.measuredSeconds = 0; AudioFX.shortLUFS = nil
+        }
         AudioFX.fileLUFS = nil
         AudioFX.loudSource = ""
         if !keepMeasuring { AudioFX.maxShortLUFS = nil; AudioFX.peak3 = nil }
