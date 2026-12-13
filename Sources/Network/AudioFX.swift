@@ -115,7 +115,7 @@ enum AudioFX {
             if let f = fileLUFS {
                 rows.append(("리플레이 게인", String(format: "%+.1fdB · %@ (목표 %.0f LUFS, 리미터 %.0fdB까지)", rgGainDB, stepName, rgTarget, limiterAllowance)))
                 let cov = PlayerEngine.shared.loudCoverage
-                rows.append(("파일 평균", String(format: "%.0f LUFS · %@", f, loudSource) + (loudSource == "파일 정보" ? "" : String(format: " · 전체의 %.0f%% 측정 완료", cov * 100))))
+                rows.append(("파일 평균", String(format: "%.1f LUFS · %@", f, loudSource) + (loudSource == "파일 정보" ? "" : String(format: " · 전체의 %.0f%% 측정 완료", cov * 100))))
                 if rgGainDB < rgWantDB - 0.5 {
                     var why: [String] = []
                     if let m = maxShortLUFS, -8 - m < rgWantDB - 0.5 { why.append(String(format: "큰 구간 %.0f LUFS", m)) }
@@ -144,7 +144,7 @@ enum AudioFX {
         var p = "\(db(r.inPeak)) → \(db(r.outPeak))dB (최근 3초)"
         if r.reduction < 0.9 { p += "\n넘쳐서 \(db(r.reduction))dB 눌림" }
         rows.append(("가장 큰 소리", p))
-        if let st = shortLUFS { rows.append(("지금 크기", String(format: "%.0f LUFS", st))) }
+        if let st = shortLUFS { rows.append(("지금 크기", String(format: "%.1f LUFS", st))) }
         if dspResets + autoNudges > 0 { rows.append(("자동 복구", "깨진 소리 \(dspResets)회 · 소리 멎음 \(autoNudges)회")) }
         return rows
     }
