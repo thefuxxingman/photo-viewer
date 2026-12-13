@@ -226,8 +226,63 @@ final class PlayerEngine: ObservableObject {
         player.playImmediately(atRate: rate)
 
         if item.kind == .audio { loadMetadata(asset) } else { checkVideoCodec(asset) }
+        rgAsset = asset
+        prepareLoudness()
         autoLoadSubtitle(for: item)
         syncExternal()
+    }
+
+    // MARK: 파일끼리 크기 맞추기
+    private var rgAsset: AVURLAsset?
+    private func rgKey(_ item: RemoteItem) -> String? {
+        guard let server else { return nil }
+        return "rg.\(server.id.uuidString).\(item.pathData.base64EncodedString())"
+    }
+
+    /// 새 파일: 기억해 둔 값 → 파일 속 리플레이게인 정보 순으로 찾고, 없으면 재생하며 잰다
+    func prepareLoudness() {
+        AudioFX.measureGen &+= 1
+        AudioFX.rgGainDB = nil
+        AudioFX.rgSlow = false
+        AudioFX.rgSource = ""
+        guard AudioFX.rgOn, let item = current else { return }
+        if let k = rgKey(item), let v = UserDefaults.standard.object(forKey: k) as? Double {
+            AudioFX.setLoudness(Float(v), source: "전에 잰 값", slow: false)
+            return
+        }
+        guard let asset = rgAsset else { return }
+        Task { [weak self] in
+            let tag = await Self.replayGainTag(asset)
+            await MainActor.run {
+                guard let self, self.current == item, AudioFX.rgGainDB == nil, let tag else { return }
+                // 리플레이게인 기준은 -18 LUFS: 파일 크기 = -18 - 이득
+                AudioFX.setLoudness(-18 - tag, source: "파일 정보", slow: false)
+            }
+        }
+    }
+
+    /// 파일 속 'REPLAYGAIN_TRACK_GAIN' (mp3 ID3 TXXX, m4a iTunes 자유 항목 등)
+    private static func replayGainTag(_ asset: AVURLAsset) async -> Float? {
+        guard let items = try? await asset.load(.metadata) else { return nil }
+        for m in items {
+            var names: [String] = []
+            if let k = m.key as? String { names.append(k) }
+            if let id = m.identifier?.rawValue { names.append(id) }
+            if let ex = try? await m.load(.extraAttributes) { names += ex.values.compactMap { $0 as? String } }
+            guard names.contains(where: { $0.lowercased().contains("replaygain_track_gain") }) else { continue }
+            guard let v = try? await m.load(.stringValue) else { continue }
+            let num = v.lowercased().replacingOccurrences(of: "db", with: "").trimmingCharacters(in: .whitespaces)
+            if let f = Float(num) { return f }
+        }
+        return nil
+    }
+
+    /// 처음 듣는 파일: 2분 재면 한 번만, 3초에 걸쳐 천천히 맞추고 기억해 둔다
+    private func checkMeasured() {
+        guard AudioFX.rgOn, AudioFX.rgGainDB == nil, AudioFX.measuredSeconds >= 120,
+              let l = AudioFX.measuredLUFS, let item = current else { return }
+        AudioFX.setLoudness(l, source: "재생하며 잰 값", slow: true)
+        if let k = rgKey(item) { UserDefaults.standard.set(Double(l), forKey: k) }
     }
 
     /// 재생 실패: 오류 번호와 파일 속 형식을 같이 알려 준다 (원인 찾기용)
@@ -475,6 +530,7 @@ final class PlayerEngine: ObservableObject {
         }
         currentTime = t
         if let a = loopA, let b = loopB, t >= b { seek(to: a) }
+        if AudioFX.rgOn && AudioFX.rgGainDB == nil { checkMeasured() }
         if recoverTries > 0, let a = recoverAt, t > a + 15 { recoverTries = 0; recoverAt = nil }
         if duration == 0, let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
         refreshSubtitle()
