@@ -287,6 +287,7 @@ struct AudioFXMenu: View {
     @AppStorage(AudioFX.levelKey) private var level = false
     @AppStorage(AudioFX.widenKey) private var widen = 0
     @AppStorage(AudioFX.boostKey) private var boost = 100
+    @AppStorage(AudioSettings.ftpMixKey) private var mixOthers = false
     // 껐다 켤 때 마지막으로 고른 값으로
     @AppStorage("fxEQLast") private var eqLast = 1
     @AppStorage("fxWidenLast") private var widenLast = 2
@@ -296,6 +297,12 @@ struct AudioFXMenu: View {
 
     var body: some View {
         Menu {
+            Section {
+                Toggle(isOn: $mixOthers) { Label("다른 앱 소리와 같이 재생", systemImage: "speaker.wave.2.bubble") }
+                    .menuActionDismissBehavior(.disabled)
+            } footer: {
+                Text(mixOthers ? "제어센터·잠금 화면에서는 조작할 수 없어요" : "켜면 다른 앱 소리를 끊지 않아요")
+            }
             Section {
                 Toggle(isOn: onOff($boost, last: $boostLast, off: 100)) { Label("볼륨 키우기", systemImage: "speaker.wave.3") }
                     .menuActionDismissBehavior(.disabled)
@@ -343,6 +350,11 @@ struct AudioFXMenu: View {
         .onChange(of: level) { AudioFX.reload() }
         .onChange(of: widen) { AudioFX.reload() }
         .onChange(of: boost) { AudioFX.reload() }
+        .onChange(of: mixOthers) {
+            // 재생 중에도 바로 적용
+            AudioSettings.apply(muted: false)
+            if !mixOthers { PlayerEngine.shared.refreshNowPlaying() }
+        }
     }
 }
 

@@ -8,6 +8,9 @@ enum AudioSettings {
     static let balanceKey = "audioBalance" // 0: 그대로, 1: 다른 앱 소리 낮추기, 2: 이 영상 소리 낮추기
 
     static var mix: Bool { UserDefaults.standard.bool(forKey: mixKey) }
+    /// FTP 재생을 다른 앱 소리와 같이 (켜면 제어센터·잠금 화면 조작은 빠진다)
+    static let ftpMixKey = "ftpMix"
+    static var ftpMix: Bool { UserDefaults.standard.bool(forKey: ftpMixKey) }
     static var balance: Int { UserDefaults.standard.integer(forKey: balanceKey) }
 
     /// 이 앱 동영상의 볼륨 (함께 재생 + '이 영상 소리 낮추기'일 때만 줄임)
@@ -15,7 +18,10 @@ enum AudioSettings {
 
     static func apply(muted: Bool) {
         let s = AVAudioSession.sharedInstance()
-        if mix && !PlayerEngine.shared.hasItem {
+        if PlayerEngine.shared.hasItem && ftpMix {
+            // FTP 재생 중 + 같이 재생: 다른 앱 소리를 끊지 않고 섞는다
+            try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        } else if mix && !PlayerEngine.shared.hasItem {
             var opts: AVAudioSession.CategoryOptions = [.mixWithOthers]
             if balance == 1 { opts.insert(.duckOthers) }
             try? s.setCategory(.playback, mode: .moviePlayback, options: opts)
