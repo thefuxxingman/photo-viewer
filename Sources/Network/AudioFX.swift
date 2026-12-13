@@ -251,11 +251,11 @@ enum AudioFX {
     static var secondLine: String? {
         guard wantsMeasure, CACurrentMediaTime() - tapSeen < 1.5 else { return nil }
         var parts: [String] = []
-        parts.append(shortLUFS.map { String(format: "지금 %.0f", $0) } ?? "지금 -")
-        parts.append(fileLUFS.map { String(format: "평균 %.0f LUFS", $0) } ?? "평균 측정 중")
+        parts.append(shortLUFS.map { String(format: "LUFS %.0f", $0) } ?? "LUFS -")
+        parts.append(fileLUFS.map { String(format: "평균 %.0f", $0) } ?? "평균 측정 중")
         if loudSource == "파일 정보" { parts.append("파일 정보") }
         else { parts.append(String(format: "%.0f%% 완료", PlayerEngine.shared.loudCoverage * 100)) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " • ")
     }
 
     /// 평균으로 맞춘 이득
@@ -928,11 +928,11 @@ struct AudioFXStatus: View {
                                 Text(d).font(.caption.weight(.bold).monospacedDigit())
                                     .foregroundStyle(c.up ? Color.red : Color.blue)
                             }
-                            if !c.tail.isEmpty {
-                                Text(c.tail).font(.caption.weight(.semibold).monospacedDigit())
-                            }
+                            // 눌리는 중이면 '최대' 자리에 주황 '눌림'을 대신 (그땐 최대가 어차피 천장 근처)
                             if let warn = c.warn {
-                                Text(warn).font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.orange)
+                                Text("· " + warn).font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(.orange)
+                            } else if !c.tail.isEmpty {
+                                Text(c.tail).font(.caption.weight(.semibold).monospacedDigit())
                             }
                         }
                         // 둘째 줄: 지금 크기 / 평균 / 잰 비율
