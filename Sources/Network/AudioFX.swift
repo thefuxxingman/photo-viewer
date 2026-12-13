@@ -14,9 +14,9 @@ enum AudioFX {
     static let levelKey = "fxLevel"
     static let widenKey = "fxWidenLevel"   // 0 끄기, 1 약하게, 2 보통, 3 강하게
     static let oneEarKey = "fxOneEar"      // 0 끄기, 1 오른쪽만 착용, 2 왼쪽만 착용
-    static let boostKey = "fxBoost"        // 100, 125, 150, 175, 200 (%)
+    static let boostKey = "fxBoostP"       // 체감 기준 % (100 = 끄기)
     static let oneEarAmtKey = "fxOneEarAmt" // 반대쪽 소리를 몇 %로 섞을지
-    /// 파일끼리 크기 맞추기(리플레이게인): 목표 크기 LUFS (0 = 끄기)
+    /// 리플레이 게인: 목표 크기 LUFS (0 = 끄기)
     static let rgKey = "fxRG"
 
     enum EQ: Int, CaseIterable {
@@ -51,7 +51,10 @@ enum AudioFX {
     static var widen: Bool { widenLevel > 0 }
     nonisolated(unsafe) static var oneEar = UserDefaults.standard.integer(forKey: oneEarKey)
     nonisolated(unsafe) static var oneEarAmt: Float = Float(UserDefaults.standard.object(forKey: oneEarAmtKey) as? Int ?? 50) / 100
-    nonisolated(unsafe) static var boost: Float = Float(max(100, UserDefaults.standard.integer(forKey: boostKey))) / 100
+    /// 볼륨 키우기: 체감 기준 퍼센트 (200% = 귀로 두 배 = +10dB)
+    nonisolated(unsafe) static var boostPercent: Int = max(100, UserDefaults.standard.integer(forKey: boostKey))
+    static func boostDB(_ p: Int) -> Float { p <= 100 ? 0 : 10 * log2f(Float(p) / 100) }
+    static var boostOn: Bool { boostPercent > 100 }
     /// 좌우 차이를 몇 배로
     static var widenAmount: Float { [1, 1.5, 2.0, 2.8][min(3, max(0, widenLevel))] }
     nonisolated(unsafe) static var version = 0
@@ -62,63 +65,81 @@ enum AudioFX {
     nonisolated(unsafe) static var tapUnsupported = false
     nonisolated(unsafe) static var report: (inPeak: Float, outPeak: Float, reduction: Float) = (0, 0, 1)
 
-    /// 음향 메뉴에 보여 줄 한 줄 상태
+    /// 상태 표시 (음악 재생 화면 오른쪽 아래)
     static var statusLine: String {
         guard needsTap else { return "음향 효과 꺼짐" }
         if tapUnsupported { return "⚠️ 이 파일의 소리 형식에서는 효과가 적용되지 않아요" }
         guard CACurrentMediaTime() - tapSeen < 1.5 else { return "⚠️ 효과 처리기가 아직 작동하지 않아요 (재생 중에 확인)" }
         func db(_ v: Float) -> String { v <= 0.0001 ? "-∞" : String(format: "%.1f", 20 * log10(v)) }
         let r = report
-        let gain = 20 * log10(Double(boost)) + Double(rgOn ? (rgGainDB ?? 0) : 0)
-        // 지금 켜져 있는 효과 이름 (볼륨 키우기를 꺼도 다른 효과 때문에 처리기는 돌 수 있다)
         var on: [String] = []
-        if boost > 1.001 { on.append("볼륨 \(Int((boost * 100).rounded()))%") }
-        if rgOn { on.append("크기 맞추기") }
+        if boostOn { on.append("볼륨 \(boostPercent)%") }
+        if rgOn { on.append("리플레이 게인") }
         if eq != .off { on.append("이퀄라이저") }
         if level { on.append("평준화") }
         if widen { on.append("넓히기") }
         if oneEar != 0 { on.append("한쪽 이어폰") }
-        var s = "✓ 작동 중: " + on.joined(separator: " · ")
-        if abs(gain) > 0.05 { s += String(format: "\n지금 %+.1fdB 키우는 중", gain) } else { s += "\n볼륨은 그대로 (키우기 꺼짐)" }
-        s += "\n최근 3초 가장 큰 소리 \(db(r.inPeak))dB → \(db(r.outPeak))dB"
-        if r.inPeak < 0.003 { s += " (아주 조용한 구간)" }
-        if r.reduction < 0.9 { s += " · 넘쳐서 \(db(r.reduction))dB 눌림" }
+        var s = "✓ " + on.joined(separator: " · ")
+        var lines: [String] = []
         if rgOn {
-            if let g = rgGainDB {
-                s += String(format: "\n크기 맞추기 %+.1fdB (%@, 원래 %.1f LUFS)", g, rgSource, rgTarget - g)
+            if let f = fileLUFS {
+                lines.append(String(format: "리플레이 게인 %+.1fdB · 원래 %.0f LUFS (%@)", rgGainDB, f, loudSource))
             } else {
-                s += "\n크기 맞추기: 처음 듣는 파일이라 재는 중 \(formatTime(measuredSeconds)) / 2:00 (그동안은 그대로)"
+                lines.append("리플레이 게인: 처음 듣는 파일, 재는 중 \(Int(measuredSeconds))/30초")
             }
         }
+        if boostOn {
+            let want = boostDB(boostPercent), got = effBoostDB
+            if got + 0.05 < want {
+                lines.append(String(format: "볼륨 %+.1fdB만 (원래 큰 소리라 자동 상한)", got))
+            } else {
+                lines.append(String(format: "볼륨 %+.1fdB", got))
+            }
+        }
+        var peak = "가장 큰 소리 \(db(r.inPeak)) → \(db(r.outPeak))dB"
+        if r.reduction < 0.9 { peak += " · \(db(r.reduction))dB 눌림" }
+        lines.append(peak)
+        s += "\n" + lines.joined(separator: "\n")
         return s
     }
 
-    // MARK: 파일끼리 크기 맞추기
-    /// 파일 하나에 고정된 만큼만 올리거나 내린다. 파일 안의 크고 작음은 그대로.
-    /// 값 출처: 파일에 든 리플레이게인 정보 → 전에 재서 기억해 둔 값 → (처음 듣는 파일) 재생하며 2분 재고 한 번만 맞춤
+    // MARK: 리플레이 게인 · 자동 상한
+    /// 파일 하나에 고정된 만큼만 올리거나 내린다 (파일 안의 크고 작음은 그대로).
+    /// 크기 출처: 파일 속 리플레이게인 정보 → 전에 재서 기억해 둔 값 → (처음 듣는 파일) 30초 재고 한 번 맞춤.
+    /// 그 뒤에도 계속 재서, 확실히 크게 잡았으면 낮추고(언제든), 확실히 작게 잡았으면 한 번만 올린다
     nonisolated(unsafe) static var rgTarget: Float = Float(UserDefaults.standard.integer(forKey: rgKey))
     static var rgOn: Bool { rgTarget != 0 }
-    /// 지금 파일에 줄 고정 이득 (dB). nil이면 아직 모름 → 그대로 재생
-    nonisolated(unsafe) static var rgGainDB: Float?
-    /// 이득을 바꿀 때 천천히(재생 도중 처음 맞출 때) 바꿀지
-    nonisolated(unsafe) static var rgSlow = false
-    /// 값 출처 설명 (메뉴 표시용)
-    nonisolated(unsafe) static var rgSource = ""
+    /// 지금 파일의 원래 크기 (LUFS). nil이면 아직 모름
+    nonisolated(unsafe) static var fileLUFS: Float?
+    nonisolated(unsafe) static var loudSource = ""
+    /// 이득이 바뀔 때 걸리는 시간 (초)
+    nonisolated(unsafe) static var rampSeconds: Float = 0.05
     /// 재생하며 잰 값 (오디오 스레드가 씀)
     nonisolated(unsafe) static var measuredLUFS: Float?
     nonisolated(unsafe) static var measuredSeconds: Double = 0
     /// 파일이 바뀌면 올려서 처리기의 측정을 새로 시작시킨다
     nonisolated(unsafe) static var measureGen = 0
 
-    /// 파일의 원래 크기(LUFS)를 알게 됐을 때
-    static func setLoudness(_ lufs: Float, source: String, slow: Bool) {
-        rgSource = source
-        rgSlow = slow
+    static var rgGainDB: Float {
+        guard rgOn, let f = fileLUFS else { return 0 }
         // 아주 작게 녹음된 파일(ASMR 등)도 충분히 올라오게 +20dB까지 (넘치는 건 리미터가 막음)
-        rgGainDB = max(-12, min(20, rgTarget - lufs))
+        return max(-12, min(20, rgTarget - f))
     }
 
-    static var needsTap: Bool { eq != .off || level || widen || oneEar != 0 || boost > 1.001 || rgOn }
+    /// 볼륨 키우기 자동 상한: 원래 큰 음원은 결과가 -9 LUFS를 넘지 않을 만큼만 (리미터 혹사 = 음색 뭉개짐 방지)
+    static var effBoostDB: Float {
+        let want = boostDB(boostPercent)
+        guard want > 0, let f = fileLUFS else { return want }
+        return max(0, min(want, -9 - (f + rgGainDB)))
+    }
+
+    /// 처리기가 줄 전체 이득 (리플레이 게인 + 볼륨 키우기)
+    static var totalGainLin: Float { powf(10, (rgGainDB + effBoostDB) / 20) }
+
+    /// 크기를 재야 하는지 (리플레이 게인이나 볼륨 키우기를 쓸 때)
+    static var wantsMeasure: Bool { rgOn || boostOn }
+
+    static var needsTap: Bool { eq != .off || level || widen || oneEar != 0 || boostOn || rgOn }
 
     /// 설정이 바뀌었을 때
     static func reload() {
@@ -128,10 +149,9 @@ enum AudioFX {
         widenLevel = d.integer(forKey: widenKey)
         oneEar = d.integer(forKey: oneEarKey)
         oneEarAmt = Float(d.object(forKey: oneEarAmtKey) as? Int ?? 50) / 100
-        boost = Float(max(100, d.integer(forKey: boostKey))) / 100
-        let newTarget = Float(d.integer(forKey: rgKey))
-        if newTarget != rgTarget, let g = rgGainDB { rgGainDB = g + (newTarget - rgTarget) }
-        rgTarget = newTarget
+        boostPercent = max(100, d.integer(forKey: boostKey))
+        rgTarget = Float(d.integer(forKey: rgKey))
+        rampSeconds = 0.3   // 설정을 바꾸면 0.3초에 걸쳐
         version &+= 1
         PlayerEngine.shared.applyAudioFX()
     }
@@ -255,7 +275,11 @@ private final class FXContext {
     var subAcc: Float = 0, subN = 0
     var blocks: [Float] = []       // 400ms 묶음 평균 제곱 (75% 겹침)
     var measGen = -1
-    var rgCur: Float = 1
+    var gainCur: Float = 1
+    // 미리 보고 누르는 리미터: 소리를 5ms 늦게 내보내면서 넘칠 부분을 미리 보고 부드럽게 줄인다
+    var ringL: [Float] = [], ringR: [Float] = []
+    var ringIdx = 0
+    var holdGain: Float = 1, holdLeft = 0, limG: Float = 1
     var envelope: Float = 0
     var gain: Float = 1
     /// 마지막 단 리미터: 넘칠 것 같은 순간에만 빠르게 줄였다가 천천히 되돌린다 (예전의 일괄 깎기보다 소리가 덜 뭉개지고 덜 작아짐)
@@ -295,6 +319,9 @@ private final class FXContext {
         channels = max(1, min(2, Int(f.mChannelsPerFrame)))
         seenVersion = -1
         kReady = false
+        let d = max(16, Int(sampleRate * 0.005))
+        ringL = [Float](repeating: 0, count: d); ringR = ringL; ringIdx = 0
+        holdGain = 1; holdLeft = 0; limG = 1
     }
 
     private func updateFilters() {
@@ -329,27 +356,25 @@ private final class FXContext {
             measGen = AudioFX.measureGen
             subPower.removeAll(); blocks.removeAll(); subAcc = 0; subN = 0
             AudioFX.measuredLUFS = nil; AudioFX.measuredSeconds = 0
-            rgCur = AudioFX.rgGainDB.map { powf(10, $0 / 20) } ?? 1
+            gainCur = AudioFX.totalGainLin
         }
         if !kReady {
             kShelf.set(.highShelf, freq: 1681.97, gainDB: 3.99984, q: 0.7071752, sampleRate: sampleRate)
             kHP.set(.highPass, freq: 38.135, gainDB: 0, q: 0.5003270, sampleRate: sampleRate)
             kReady = true
         }
-        let rgTargetLin: Float = AudioFX.rgOn ? (AudioFX.rgGainDB.map { powf(10, $0 / 20) } ?? 1) : 1
-        // 처음 맞출 때는 약 3초에 걸쳐, 그 밖(파일 시작·설정 변경)은 빠르게
-        let rgCoef = AudioFX.rgSlow ? 1 - expf(-1 / (3.0 * sampleRate)) : 1 - expf(-1 / (0.05 * sampleRate))
+        let gainTarget = AudioFX.totalGainLin
+        let gainCoef = 1 - expf(-1 / (max(0.01, AudioFX.rampSeconds) * sampleRate))
         let subLen = Int(sampleRate * 0.1)
-        // 값을 아직 모를 때만 잰다 (알고 나면 측정 멈춤)
-        let measure = AudioFX.rgOn && AudioFX.rgGainDB == nil
+        // 재생하는 내내 잰다 (가벼움: 소리 한 점마다 곱셈·덧셈 몇 번)
+        let measure = AudioFX.wantsMeasure
         let eqOn = AudioFX.eq != .off
         let levelOn = AudioFX.level
         let widenOn = AudioFX.widen && channels == 2
         let oneEar = channels == 2 ? AudioFX.oneEar : 0
         let earAmt = AudioFX.oneEarAmt
         let earTrim: Float = 1 / (1 + earAmt * 0.4)   // 합쳐서 커진 만큼 살짝 낮춤
-        let boost = AudioFX.boost
-        let boostOn = boost > 1.001
+        let boostOn = AudioFX.boostOn
         let widenAmt = AudioFX.widenAmount
         // 넓힌 만큼 커지는 소리를 살짝 낮춘다
         let widenTrim: Float = 1 / (1 + (widenAmt - 1) * 0.35)
@@ -380,6 +405,9 @@ private final class FXContext {
         let makeup: Float = 2.0         // +6 dB
 
         let limRelease = 1 - expf(-1 / (0.15 * sampleRate))
+        if ringL.isEmpty { let d = max(16, Int(sampleRate * 0.005)); ringL = [Float](repeating: 0, count: d); ringR = ringL; ringIdx = 0 }
+        let D = ringL.count
+        let limAttack = 1 - expf(-3 / Float(D))   // 5ms 안에 거의 다 줄어든다
         for i in 0..<frames {
             let k = i * stride
             var l = L[k]
@@ -393,9 +421,9 @@ private final class FXContext {
                 subN += 1
                 if subN >= subLen { closeSub() }
             }
-            // 파일끼리 크기 맞추기: 파일 하나에 고정된 이득
-            rgCur += (rgTargetLin - rgCur) * rgCoef
-            if abs(rgCur - 1) > 0.0005 { l *= rgCur; r *= rgCur }
+            // 리플레이 게인 + 볼륨 키우기: 파일 하나에 고정된 이득 (바뀔 때만 천천히)
+            gainCur += (gainTarget - gainCur) * gainCoef
+            if abs(gainCur - 1) > 0.0005 { l *= gainCur; r *= gainCur }
 
             if eqOn {
                 for b in 0..<5 where bands[b].active {
@@ -410,7 +438,6 @@ private final class FXContext {
             }
             // 한쪽 이어폰: 끼고 있는 쪽은 그대로, 안 끼는 쪽 소리를 절반 크기로 섞는다 (모노로 합치지 않음)
             if oneEar == 1 { r = (r + l * earAmt) * earTrim } else if oneEar == 2 { l = (l + r * earAmt) * earTrim }
-            if boostOn { l *= boost; r *= boost }
             if levelOn {
                 let peak = max(abs(l), abs(r))
                 let coef = peak > envelope ? attack : release
@@ -424,13 +451,17 @@ private final class FXContext {
                 gain += (target - gain) * 0.002
                 l *= gain; r *= gain
             }
-            // 리미터: 0.97을 넘으려는 순간 즉시 그만큼만 줄이고, 약 0.15초에 걸쳐 원래대로
+            // 미리 보고 누르는 리미터 (5ms): 들어온 소리가 넘칠 것 같으면 그 소리가 나가기 전에 미리 줄여 둔다
             let pk = max(abs(l), abs(r))
-            let need: Float = pk * limGain > 0.97 ? 0.97 / pk : 1
-            if need < limGain { limGain = need } else { limGain += (1 - limGain) * limRelease }
-            l *= limGain; r *= limGain
-            reduction = min(reduction, limGain)
-            // 그래도 넘치는 건 마지막으로 부드럽게
+            let need: Float = pk > 0.97 ? 0.97 / pk : 1
+            if need < holdGain { holdGain = need; holdLeft = D } else if holdLeft > 0 { holdLeft -= 1 } else { holdGain += (1 - holdGain) * limRelease }
+            if holdGain < limG { limG += (holdGain - limG) * limAttack } else { limG = holdGain }
+            let outL = ringL[ringIdx] * limG, outR = ringR[ringIdx] * limG
+            ringL[ringIdx] = l; ringR[ringIdx] = r
+            ringIdx += 1; if ringIdx == D { ringIdx = 0 }
+            l = outL; r = outR
+            reduction = min(reduction, limG)
+            // 그래도 남는 건 마지막 안전장치
             if abs(l) > 0.99 { l = l > 0 ? 0.99 : -0.99 }
             if abs(r) > 0.99 { r = r > 0 ? 0.99 : -0.99 }
             peakOut = max(peakOut, abs(l), abs(r))
@@ -454,7 +485,7 @@ struct AudioFXMenu: View {
     // 껐다 켤 때 마지막으로 고른 값으로
     @AppStorage("fxEQLast") private var eqLast = 1
     @AppStorage("fxWidenLast") private var widenLast = 2
-    @AppStorage("fxBoostLast") private var boostLast = 150
+    @AppStorage("fxBoostPLast") private var boostLast = 150
 
     private let widenNames = ["끄기", "약하게", "보통", "강하게"]
 
@@ -469,12 +500,14 @@ struct AudioFXMenu: View {
                 .menuActionDismissBehavior(.disabled)
             }
             Section {
-                Toggle(isOn: onOff($boost, last: $boostLast, off: 100)) { Label("볼륨 키우기", systemImage: "speaker.wave.3") }
+                Toggle(isOn: onOff($boost, last: $boostLast, off: 100)) {
+                    Label { Text("볼륨 키우기"); Text("귀로 느끼는 크기 기준 (200% = 두 배)") } icon: { Image(systemName: "speaker.wave.3") }
+                }
                     .menuActionDismissBehavior(.disabled)
                 if boost > 100 {
                     Picker(selection: $boost) {
                         // 고른 것은 ✓ 표시 (검은 미리보기 위에 메뉴가 겹치면 선택 표시가 잘 안 보여서)
-                        ForEach([125, 150, 175, 200], id: \.self) { Text(mark($0 == boost) + "\($0)%").tag($0) }
+                        ForEach([125, 150, 200, 300], id: \.self) { Text(mark($0 == boost) + "\($0)%").tag($0) }
                     } label: { EmptyView() }
                     .pickerStyle(.palette)
                     .menuActionDismissBehavior(.disabled)
@@ -482,14 +515,14 @@ struct AudioFXMenu: View {
             }
             Section {
                 Toggle(isOn: onOff($rg, last: $rgLast, off: 0)) {
-                    Label { Text("파일끼리 크기 맞추기"); Text("파일 안의 크고 작음은 그대로") } icon: { Image(systemName: "equal.square") }
+                    Label { Text("리플레이 게인"); Text("파일끼리 크기를 맞춤 · 파일 안의 크고 작음은 그대로") } icon: { Image(systemName: "equal.square") }
                 }
                 .menuActionDismissBehavior(.disabled)
                 if rg != 0 {
                     Picker(selection: $rg) {
-                        Text(mark(rg == -18) + "작게").tag(-18)
+                        Text(mark(rg == -20) + "작게").tag(-20)
                         Text(mark(rg == -16) + "보통").tag(-16)
-                        Text(mark(rg == -14) + "크게").tag(-14)
+                        Text(mark(rg == -12) + "크게").tag(-12)
                     } label: { EmptyView() }
                     .pickerStyle(.palette)
                     .menuActionDismissBehavior(.disabled)
@@ -530,10 +563,14 @@ struct AudioFXMenu: View {
         .onChange(of: eq) { AudioFX.reload() }
         .onChange(of: level) { AudioFX.reload() }
         .onChange(of: widen) { AudioFX.reload() }
-        .onChange(of: boost) { AudioFX.reload() }
-        .onChange(of: rg) {
+        .onChange(of: boost) { old, new in
             AudioFX.reload()
-            if rg != 0 { PlayerEngine.shared.prepareLoudness() }
+            if old == 100 && new != 100 { PlayerEngine.shared.prepareLoudness(keepMeasuring: true) }
+        }
+        .onChange(of: rg) { old, new in
+            AudioFX.reload()
+            // 켤 때만 크기 찾기 시작 (작게·보통·크게만 바꿀 때는 재던 걸 버리지 않는다)
+            if old == 0 && new != 0 { PlayerEngine.shared.prepareLoudness(keepMeasuring: true) }
         }
         .onChange(of: mixOthers) {
             // 재생 중에도 바로 적용
