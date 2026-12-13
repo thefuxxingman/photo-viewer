@@ -103,7 +103,7 @@ enum AudioFX {
         rows.append(("켜진 효과", on.joined(separator: ", ")))
         if rgOn {
             if let f = fileLUFS {
-                rows.append(("리플레이 게인", String(format: "%+.1fdB", rgGainDB)))
+                rows.append(("리플레이 게인", String(format: "%+.1fdB · %@ (목표 %.0f LUFS, 리미터 %.0fdB까지)", rgGainDB, stepName, rgTarget, limiterAllowance)))
                 rows.append(("파일 평균", String(format: "%.0f LUFS · %@", f, loudSource)))
                 if rgGainDB < rgWantDB - 0.5 {
                     var why: [String] = []
@@ -212,8 +212,18 @@ enum AudioFX {
 
     /// 지금까지 나온 큰 순간들 중 세 번째로 큰 최대치 (0~1). 한 번 튄 '딱' 소리 하나는 무시하고, 여러 번 나온 큰 소리 기준
     nonisolated(unsafe) static var peak3: Float?
-    /// 리미터가 맡아도 되는 양: 큰 순간을 이만큼까지만 누르게 하고, 그 이상은 이득 자체를 낮춘다
-    static let limiterAllowance: Float = 6
+    /// 리미터가 맡아도 되는 양: 큰 순간을 이만큼까지만 누르게 하고, 그 이상은 이득 자체를 낮춘다.
+    /// 리플레이 게인 단계와 묶여 있다: 작게 3dB(원음 우선) · 보통 6dB · 크게 12dB(크기 우선)
+    static var limiterAllowance: Float {
+        switch rgTarget {
+        case ...(-18): return 3
+        case (-14)...: return rgOn ? 12 : 6
+        default: return 6
+        }
+    }
+    static var stepName: String {
+        switch rgTarget { case ...(-18): "작게"; case (-14)...: "크게"; default: "보통" }
+    }
 
     /// 피크 기준 상한 (dB): 이만큼 넘게 올리면 리미터가 6dB 넘게 눌러야 함
     static var peakCapDB: Float? {
@@ -647,7 +657,10 @@ struct AudioFXMenu: View {
             }
             Section {
                 Toggle(isOn: onOff($rg, last: $rgLast, off: 0)) {
-                    Label { Text("리플레이 게인"); Text("파일끼리 크기를 맞춤 · 파일 안의 크고 작음은 그대로") } icon: { Image(systemName: "equal.square") }
+                    Label {
+                        Text("리플레이 게인")
+                        Text(rg == -20 ? "작게: 원음 우선 · 덜 커짐" : rg == -12 ? "크게: 속삭임까지 크게 · 큰 부분은 눌림" : "파일끼리 크기를 맞춤 · 크고 작음은 그대로")
+                    } icon: { Image(systemName: "equal.square") }
                 }
                 .menuActionDismissBehavior(.disabled)
                 if rg != 0 {
