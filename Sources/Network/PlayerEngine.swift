@@ -394,7 +394,7 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
-    /// 서버에 올리기: 곡을 떠날 때, 그리고 재생 중 3분마다 (서버에 없는 게 있을 때만).
+    /// 서버에 올리기: 곡을 떠날 때, 그리고 재생 중 새 칸이 1분치(6칸) 쌓일 때마다.
     /// 올리기 직전에 서버 기록을 다시 받아 합치므로 다른 기기가 올린 칸을 덮어쓰지 않는다
     private func pushRemote(force: Bool) {
         guard let server, server.syncLoudness, AudioFX.wantsMeasure || force,
@@ -403,7 +403,12 @@ final class PlayerEngine: ObservableObject {
         // 아직 서버 기록을 못 받아 봤으면 떠날 때만 올림 (올릴 때 어차피 다시 받아 합침)
         if remoteState == nil && !force { return }
         guard r.hasMore(than: remoteState) else { return }
-        guard force || (!remotePushing && Date().timeIntervalSince(remotePushAt) > 180) else { return }
+        // 재생 중에는 서버에 없는 10초 칸이 6개(1분치) 쌓일 때마다 올림
+        if !force {
+            let known = remoteState?.segs
+            let fresh = r.segs.keys.reduce(0) { $0 + (known?[$1] == nil ? 1 : 0) }
+            guard !remotePushing, fresh >= 6, Date().timeIntervalSince(remotePushAt) > 30 else { return }   // 실패하면 30초 뒤 다시
+        }
         remotePushing = true; remotePushAt = Date()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var merged = r
@@ -492,7 +497,7 @@ final class PlayerEngine: ObservableObject {
         if let last = lastCapDB, total < last - 0.2 { AudioFX.rampSeconds = 1.5 }
         if let last = lastCapDB, abs(total - last) > 0.2 {
             AudioFX.gainChangedAt = CACurrentMediaTime()
-            AudioFX.gainChangeUp = total > last
+            AudioFX.gainChangeDB = total - last
         }
         lastCapDB = total
         mergeSegments()

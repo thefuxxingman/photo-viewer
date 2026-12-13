@@ -69,29 +69,31 @@ enum AudioFX {
     nonisolated(unsafe) static var report: (inPeak: Float, outPeak: Float, reduction: Float) = (0, 0, 1)
 
     /// 한 줄 요약: 아이콘 + 지금 이득(바뀌는 중이면 →) + 눌림 경고
-    static var compact: (icon: String, text: String, warn: String?)? {
+    /// 알약 윗줄: 게인 · (바뀐 양, 오르면 빨강 내리면 파랑) · 최근 3초 최대 · 눌림
+    static var compact: (icon: String, text: String, delta: String?, up: Bool, tail: String, warn: String?)? {
         guard needsTap else { return nil }
-        if tapUnsupported { return ("exclamationmark.triangle", "효과 안 됨", nil) }
-        guard CACurrentMediaTime() - tapSeen < 1.5 else { return ("pause.circle", "음향 효과 대기 중", nil) }
+        if tapUnsupported { return ("exclamationmark.triangle", "효과 안 됨", nil, false, "", nil) }
+        guard CACurrentMediaTime() - tapSeen < 1.5 else { return ("pause.circle", "음향 효과 대기 중", nil, false, "", nil) }
         let target = rgGainDB + effBoostDB
         var t: String
+        var delta: Float?
         if rgOn && fileLUFS == nil {
-            t = "재는 중 \(Int(measuredSeconds))/30초"
-        } else if abs(appliedDB - target) > 0.3 {
-            t = String(format: "%+.1f → %+.1fdB", appliedDB, target)
-        } else if abs(target) > 0.05 {
-            t = String(format: "%+.1fdB", appliedDB)
+            t = "측정 중 \(Int(measuredSeconds))/30초"
+        } else if abs(target) > 0.05 || abs(appliedDB - target) > 0.3 {
+            t = String(format: "%+.1fdB", target)
+            // 방금(5초 안) 바뀌었으면 바뀐 양, 아니면 아직 옮겨 가는 중인 남은 양
+            if CACurrentMediaTime() - gainChangedAt < 5 { delta = gainChangeDB }
+            else if abs(appliedDB - target) > 0.3 { delta = target - appliedDB }
         } else {
             t = "효과 켜짐"
         }
         // 최근 3초 가장 큰 소리 (나가는 소리 기준)
         let op = report.outPeak
-        t += op > 0.0001 ? String(format: " · 최대 %.1fdB", 20 * log10(op)) : " · 최대 -∞"
-        // 방금 게인이 바뀌었으면 5초 동안 ▲/▼ 표시
-        if CACurrentMediaTime() - gainChangedAt < 5 { t = (gainChangeUp ? "▲ " : "▼ ") + t }
+        let tail = op > 0.0001 ? String(format: "· 최대 %.1fdB", 20 * log10(op)) : "· 최대 -∞"
         let red = report.reduction
-        let warn: String? = red < 0.89 ? String(format: "눌림 %.0fdB", 20 * log10(red)) : nil
-        return ("dial.medium", t, warn)
+        let warn: String? = red < 0.89 ? String(format: "눌림 %.1fdB", 20 * log10(red)) : nil
+        let d = delta.map { String(format: "(%@%.1f)", $0 >= 0 ? "▲" : "▼", abs($0)) }
+        return ("dial.medium", t, d, (delta ?? 0) >= 0, tail, warn)
     }
 
     /// 자세히: (항목, 내용)
@@ -113,7 +115,7 @@ enum AudioFX {
             if let f = fileLUFS {
                 rows.append(("리플레이 게인", String(format: "%+.1fdB · %@ (목표 %.0f LUFS, 리미터 %.0fdB까지)", rgGainDB, stepName, rgTarget, limiterAllowance)))
                 let cov = PlayerEngine.shared.loudCoverage
-                rows.append(("파일 평균", String(format: "%.0f LUFS · %@", f, loudSource) + (loudSource == "파일 정보" ? "" : String(format: " · 전체의 %.0f%% 잼", cov * 100))))
+                rows.append(("파일 평균", String(format: "%.0f LUFS · %@", f, loudSource) + (loudSource == "파일 정보" ? "" : String(format: " · 전체의 %.0f%% 측정 완료", cov * 100))))
                 if rgGainDB < rgWantDB - 0.5 {
                     var why: [String] = []
                     if let m = maxShortLUFS, -8 - m < rgWantDB - 0.5 { why.append(String(format: "큰 구간 %.0f LUFS", m)) }
@@ -121,7 +123,7 @@ enum AudioFX {
                     rows.append(("낮춘 이유", String(format: "%.1fdB 낮춤 · ", rgWantDB - rgGainDB) + why.joined(separator: ", ")))
                 }
             } else {
-                rows.append(("리플레이 게인", "처음 듣는 파일 · 재는 중 \(Int(measuredSeconds))/30초 (그동안 그대로)"))
+                rows.append(("리플레이 게인", "처음 듣는 파일 · 측정 중 \(Int(measuredSeconds))/30초 (그동안 그대로)"))
             }
         }
         if boostOn {
@@ -171,7 +173,7 @@ enum AudioFX {
                 }
                 lines.append(t)
             } else {
-                lines.append("리플레이 게인: 처음 듣는 파일, 재는 중 \(Int(measuredSeconds))/30초")
+                lines.append("리플레이 게인: 처음 듣는 파일, 측정 중 \(Int(measuredSeconds))/30초")
             }
         }
         if boostOn {
@@ -243,16 +245,16 @@ enum AudioFX {
     nonisolated(unsafe) static var appliedDB: Float = 0
     /// 마지막으로 게인 목표가 바뀐 때·방향 (알약에 ▲▼ 잠깐 표시)
     nonisolated(unsafe) static var gainChangedAt: CFTimeInterval = 0
-    nonisolated(unsafe) static var gainChangeUp = false
+    nonisolated(unsafe) static var gainChangeDB: Float = 0
 
     /// 알약 둘째 줄: 지금 크기 / 파일 평균 / 잰 비율
     static var secondLine: String? {
         guard wantsMeasure, CACurrentMediaTime() - tapSeen < 1.5 else { return nil }
         var parts: [String] = []
         parts.append(shortLUFS.map { String(format: "지금 %.0f", $0) } ?? "지금 -")
-        parts.append(fileLUFS.map { String(format: "평균 %.0f LUFS", $0) } ?? "평균 재는 중")
+        parts.append(fileLUFS.map { String(format: "평균 %.0f LUFS", $0) } ?? "평균 측정 중")
         if loudSource == "파일 정보" { parts.append("파일 정보") }
-        else { parts.append(String(format: "%.0f%% 잼", PlayerEngine.shared.loudCoverage * 100)) }
+        else { parts.append(String(format: "%.0f%% 완료", PlayerEngine.shared.loudCoverage * 100)) }
         return parts.joined(separator: " · ")
     }
 
@@ -922,6 +924,13 @@ struct AudioFXStatus: View {
                         HStack(spacing: 5) {
                             Image(systemName: c.icon).font(.system(size: 11, weight: .bold))
                             Text(c.text).font(.caption.weight(.semibold).monospacedDigit())
+                            if let d = c.delta {
+                                Text(d).font(.caption.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(c.up ? Color.red : Color.blue)
+                            }
+                            if !c.tail.isEmpty {
+                                Text(c.tail).font(.caption.weight(.semibold).monospacedDigit())
+                            }
                             if let warn = c.warn {
                                 Text(warn).font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.orange)
                             }
