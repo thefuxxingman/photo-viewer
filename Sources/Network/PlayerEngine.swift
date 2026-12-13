@@ -249,7 +249,8 @@ final class PlayerEngine: ObservableObject {
 
     private var loudBaseSeconds: Double = 0     // 지금 쓰는 크기 값이 몇 초 분량을 재서 나온 값인지 (파일 정보면 무한)
     private var loudChangedAt: Double = 0       // 마지막으로 바꾼 때 (이번에 잰 시간 기준)
-    private var raisedOnce = false
+    /// 마지막으로 게인을 올린 때 (이번 재생에서 잰 시간 기준)
+    private var lastRaiseSecs: Double = -1e9
     /// 이 파일의 측정 기록 (10초 칸 단위로 쌓임)
     private var record: LoudRecord?
     private var recordKey: String?
@@ -277,7 +278,7 @@ final class PlayerEngine: ObservableObject {
         if !keepMeasuring { AudioFX.maxShortLUFS = nil; AudioFX.peak3 = nil }
         lastCapDB = nil
         AudioFX.rampSeconds = 0.05
-        loudBaseSeconds = 0; loudChangedAt = 0; raisedOnce = false
+        loudBaseSeconds = 0; loudChangedAt = 0; lastRaiseSecs = -1e9
         guard AudioFX.wantsMeasure, let item = current, let k = rgKey(item) else { return }
         if recordKey != k {
             recordKey = k
@@ -525,7 +526,7 @@ final class PlayerEngine: ObservableObject {
 
     /// 재생하며 잰 값으로 판단 (1초에 10번 불리지만 하는 일은 비교 몇 번)
     /// - 처음 듣는 파일: 30초 재면 한 번, 3초에 걸쳐 맞춤
-    /// - 그 뒤: 기록(여러 번 들은 것까지 합친 값)이 확실히 커졌으면 10초에 걸쳐 낮추고, 확실히 작아졌으면 한 번만 올림
+    /// - 그 뒤: 기록(여러 번 들은 것까지 합친 값)이 2dB 넘게 커졌으면 10초에 걸쳐 낮추고, 1분 넘게 잰 뒤 3dB 넘게 작아졌으면 올림 (1분 간격)
     /// - 파일의 90% 이상을 잰 기록은 정확하다고 보고 더 고치지 않음
     private var lastCapDB: Float?
     private func checkMeasured() {
@@ -554,8 +555,9 @@ final class PlayerEngine: ObservableObject {
             guard loudBaseSeconds.isFinite, !whole, secs - loudChangedAt > 10 else { return }
             if m > used + 2 {
                 useLoudness(m, source: "재생하며 잰 값", seconds: basis, ramp: 10)
-            } else if !raisedOnce, basis >= 180, m < used - 3 {
-                raisedOnce = true
+            } else if basis >= 60, m < used - 3, secs - lastRaiseSecs >= 60 {
+                // 1분 넘게 쟀고 평균이 3dB 넘게 작으면 올림 (여러 번 가능, 올린 뒤 1분은 기다림)
+                lastRaiseSecs = secs
                 useLoudness(m, source: "재생하며 잰 값", seconds: basis, ramp: 10)
             } else {
                 loudBaseSeconds = basis
