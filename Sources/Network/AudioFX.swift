@@ -65,7 +65,68 @@ enum AudioFX {
     nonisolated(unsafe) static var tapUnsupported = false
     nonisolated(unsafe) static var report: (inPeak: Float, outPeak: Float, reduction: Float) = (0, 0, 1)
 
-    /// 상태 표시 (음악 재생 화면 오른쪽 아래)
+    /// 한 줄 요약: 아이콘 + 지금 이득(바뀌는 중이면 →) + 눌림 경고
+    static var compact: (icon: String, text: String, warn: String?)? {
+        guard needsTap else { return nil }
+        if tapUnsupported { return ("exclamationmark.triangle", "효과 안 됨", nil) }
+        guard CACurrentMediaTime() - tapSeen < 1.5 else { return ("pause.circle", "음향 효과 대기 중", nil) }
+        let target = rgGainDB + effBoostDB
+        var t: String
+        if rgOn && fileLUFS == nil {
+            t = "재는 중 \(Int(measuredSeconds))/30초"
+        } else if abs(appliedDB - target) > 0.3 {
+            t = String(format: "%+.1f → %+.1fdB", appliedDB, target)
+        } else if abs(target) > 0.05 {
+            t = String(format: "%+.1fdB", appliedDB)
+        } else {
+            t = "효과 켜짐"
+        }
+        let red = report.reduction
+        let warn: String? = red < 0.89 ? String(format: "눌림 %.0fdB", 20 * log10(red)) : nil
+        return ("dial.medium", t, warn)
+    }
+
+    /// 자세히: (항목, 내용)
+    static var detailRows: [(String, String)] {
+        guard needsTap else { return [("상태", "음향 효과 꺼짐")] }
+        if tapUnsupported { return [("상태", "이 파일의 소리 형식에서는 효과가 적용되지 않아요")] }
+        guard CACurrentMediaTime() - tapSeen < 1.5 else { return [("상태", "재생 중일 때 확인할 수 있어요")] }
+        func db(_ v: Float) -> String { v <= 0.0001 ? "-∞" : String(format: "%.1f", 20 * log10(v)) }
+        var rows: [(String, String)] = []
+        var on: [String] = []
+        if boostOn { on.append("볼륨 \(boostPercent)%") }
+        if rgOn { on.append("리플레이 게인") }
+        if eq != .off { on.append("이퀄라이저") }
+        if level { on.append("평준화") }
+        if widen { on.append("넓히기") }
+        if oneEar != 0 { on.append("한쪽 이어폰") }
+        rows.append(("켜진 효과", on.joined(separator: ", ")))
+        if rgOn {
+            if let f = fileLUFS {
+                rows.append(("리플레이 게인", String(format: "%+.1fdB", rgGainDB)))
+                rows.append(("파일 평균", String(format: "%.0f LUFS · %@", f, loudSource)))
+                if rgGainDB < rgWantDB - 0.5, let m = maxShortLUFS {
+                    rows.append(("큰 구간 대비", String(format: "%.1fdB 낮춤 (가장 큰 구간 %.0f LUFS)", rgWantDB - rgGainDB, m)))
+                }
+            } else {
+                rows.append(("리플레이 게인", "처음 듣는 파일 · 재는 중 \(Int(measuredSeconds))/30초 (그동안 그대로)"))
+            }
+        }
+        if boostOn {
+            let want = boostDB(boostPercent), got = effBoostDB
+            rows.append(("볼륨 키우기", got + 0.05 < want ? String(format: "%+.1fdB (원래 큰 소리라 %+.1f까지만)", got, got) : String(format: "%+.1fdB", got)))
+        }
+        let target = rgGainDB + effBoostDB
+        rows.append(("지금 이득", abs(appliedDB - target) > 0.3 ? String(format: "%+.1f → %+.1fdB로 바뀌는 중", appliedDB, target) : String(format: "%+.1fdB", appliedDB)))
+        let r = report
+        var p = "\(db(r.inPeak)) → \(db(r.outPeak))dB (최근 3초)"
+        if r.reduction < 0.9 { p += "\n넘쳐서 \(db(r.reduction))dB 눌림" }
+        rows.append(("가장 큰 소리", p))
+        if let st = shortLUFS { rows.append(("지금 크기", String(format: "%.0f LUFS", st))) }
+        return rows
+    }
+
+    /// 상태 표시 (예전 한 덩어리 글. 지금은 compact/detailRows 사용)
     static var statusLine: String {
         guard needsTap else { return "음향 효과 꺼짐" }
         if tapUnsupported { return "⚠️ 이 파일의 소리 형식에서는 효과가 적용되지 않아요" }
@@ -678,16 +739,54 @@ struct OneEarMenu: View {
 }
 
 
-/// 음악 재생 화면 오른쪽 아래: 지금 음향 효과가 어떻게 돌고 있는지 (1초마다)
+/// 음악 재생 화면 오른쪽 아래: 음향 상태를 한 줄 알약으로 (높이 고정이라 화면을 밀지 않음). 누르면 자세히
 struct AudioFXStatus: View {
+    @State private var show = false
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
-            Text(AudioFX.statusLine)
-                .font(.caption2.monospacedDigit())
+            let c = AudioFX.compact
+            if let c {
+                Button { show = true } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: c.icon).font(.system(size: 11, weight: .bold))
+                        Text(c.text).font(.caption.weight(.semibold).monospacedDigit())
+                        if let warn = c.warn {
+                            Text(warn).font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.orange)
+                        }
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .background(Color.secondary.opacity(0.18), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.trailing)
-                .lineLimit(7)
-                .minimumScaleFactor(0.75)
+                .popover(isPresented: $show) {
+                    AudioFXDetail().presentationCompactAdaptation(.popover)
+                }
+            }
+        }
+    }
+}
+
+/// 누르면 뜨는 자세한 상태 (1초마다 갱신)
+struct AudioFXDetail: View {
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(AudioFX.detailRows.enumerated()), id: \.offset) { _, r in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(r.0).font(.caption).foregroundStyle(.secondary).frame(width: 76, alignment: .leading)
+                        Text(r.1).font(.caption.weight(.semibold).monospacedDigit())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(16)
+            .frame(width: 290, alignment: .leading)
         }
     }
 }

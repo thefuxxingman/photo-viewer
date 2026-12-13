@@ -766,12 +766,13 @@ struct SpeedMenu: View {
                 }
             }
         } label: {
+            // 구간 반복 버튼과 같은 크기
             Text(label(engine.rate))
+                .font(.caption.weight(.heavy))
+                .padding(.horizontal, 12).padding(.vertical, 5)
                 .frame(minWidth: 44, minHeight: 36)
-                .contentShape(Rectangle())
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Color.secondary.opacity(0.25), in: Capsule())
+                .contentShape(Capsule())
         }
     }
 
