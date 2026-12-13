@@ -9,14 +9,17 @@ struct BrowserView: View {
     @State private var items: [RemoteItem] = []
     @State private var loading = false
     @State private var error: String?
-    @State private var mediaOnly = true
+    /// 열 수 없는 형식도 목록에 흐리게 보여 준다 (메뉴에서 숨길 수 있음)
+    @AppStorage("ftpHideOther") private var hideOther = false
+    @State private var opened: OpenedFile?
+    @State private var cantOpen: RemoteItem?
     @State private var sortByDate = false
     @State private var search = ""
     @State private var unsupported: RemoteItem?
 
     private var shown: [RemoteItem] {
         var list = items
-        if mediaOnly { list = list.filter { $0.kind != .other } }
+        if hideOther { list = list.filter { $0.kind != .other } }
         if !search.isEmpty { list = list.filter { $0.name.localizedCaseInsensitiveContains(search) } }
         return list.sorted { a, b in
             if a.isDirectory != b.isDirectory { return a.isDirectory }
@@ -61,7 +64,7 @@ struct BrowserView: View {
             ToolbarItem(placement: .topBarLeading) { SidebarButton() }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Toggle("미디어/자막만 보기", isOn: $mediaOnly)
+                    Toggle("열 수 없는 파일 숨기기", isOn: $hideOther)
                     Toggle("최신순 정렬", isOn: $sortByDate)
                     Button { Task { await load() } } label: { Label("새로고침", systemImage: "arrow.clockwise") }
                 } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
@@ -69,6 +72,21 @@ struct BrowserView: View {
         }
         .refreshable { await load() }
         .task { if items.isEmpty { await load() } }
+        .fullScreenCover(item: $opened) { f in
+            switch f.item.kind {
+            case .image:
+                RemoteImageViewer(items: f.siblings.filter { $0.kind == .image }, start: f.item, server: target.server)
+            case .pdf:
+                RemotePDFViewer(item: f.item, server: target.server)
+            default:
+                RemoteTextViewer(item: f.item, server: target.server)
+            }
+        }
+        .alert("이 형식은 열 수 없어요", isPresented: Binding(get: { cantOpen != nil }, set: { if !$0 { cantOpen = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text("\(cantOpen?.ext.uppercased() ?? "") 파일은 이 앱에서 보거나 재생할 수 없어요.")
+        }
         .alert("이 형식은 아직 재생할 수 없어요", isPresented: Binding(get: { unsupported != nil }, set: { if !$0 { unsupported = nil } })) {
             Button("확인", role: .cancel) {}
         } message: {
@@ -126,6 +144,10 @@ struct BrowserView: View {
         case .subtitle:
             // 재생 중인 항목에 자막 수동 적용
             if engine.current != nil { engine.loadSubtitle(item); showPlayer = true }
+        case .image, .text, .pdf:
+            opened = OpenedFile(item: item, siblings: shown)
+        case .other:
+            cantOpen = item
         default: break
         }
     }
@@ -171,7 +193,7 @@ struct FileRow: View {
             if isCurrent { Image(systemName: "speaker.wave.2.fill").foregroundStyle(.yellow).font(.caption) }
         }
         .padding(.vertical, 2)
-        .opacity(item.kind == .other || (item.kind == .video && !item.isNativePlayable) ? 0.5 : 1)
+        .opacity(item.kind == .other ? 0.4 : (item.kind == .video && !item.isNativePlayable) ? 0.5 : 1)
     }
 
     private var icon: String {
@@ -180,6 +202,9 @@ struct FileRow: View {
         case .video: return "film"
         case .audio: return "music.note"
         case .subtitle: return "captions.bubble"
+        case .image: return item.ext == "gif" || item.ext == "webp" ? "photo.stack" : "photo"
+        case .text: return "doc.text"
+        case .pdf: return "doc.richtext"
         case .other: return "doc"
         }
     }
@@ -190,7 +215,17 @@ struct FileRow: View {
         case .video: return .blue
         case .audio: return .pink
         case .subtitle: return .green
+        case .image: return .orange
+        case .text: return .teal
+        case .pdf: return .red
         case .other: return .gray
         }
     }
+}
+
+
+struct OpenedFile: Identifiable {
+    let id = UUID()
+    let item: RemoteItem
+    let siblings: [RemoteItem]
 }

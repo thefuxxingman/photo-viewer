@@ -131,7 +131,7 @@ enum Keychain {
 
 // MARK: - 원격 파일
 
-enum MediaKind { case folder, video, audio, subtitle, other }
+enum MediaKind { case folder, video, audio, subtitle, image, text, pdf, other }
 
 enum MediaTypes {
     /// AVPlayer가 HTTP 스트리밍으로 재생 가능한 포맷
@@ -140,6 +140,9 @@ enum MediaTypes {
     static let videoUnsupported: Set<String> = ["mkv", "avi", "wmv", "flv", "webm", "ts", "m2ts", "mpg", "mpeg", "rmvb", "asf"]
     static let audio: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aif", "aiff", "caf", "m4b", "alac"]
     static let subtitle: Set<String> = ["smi", "sami", "srt", "vtt", "lrc", "ass", "ssa"]
+    static let image: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "bmp", "tif", "tiff", "avif"]
+    static let text: Set<String> = ["txt", "md", "markdown", "log", "json", "xml", "csv", "tsv", "ini", "cfg", "conf", "yml", "yaml", "nfo", "html", "htm", "js", "css", "py", "swift", "sh", "bat"]
+    static let pdf: Set<String> = ["pdf"]
 
     static func mime(_ ext: String) -> String {
         switch ext {
@@ -175,6 +178,9 @@ struct RemoteItem: Identifiable, Hashable {
         if MediaTypes.video.contains(e) || MediaTypes.videoUnsupported.contains(e) { return .video }
         if MediaTypes.audio.contains(e) { return .audio }
         if MediaTypes.subtitle.contains(e) { return .subtitle }
+        if MediaTypes.image.contains(e) { return .image }
+        if MediaTypes.text.contains(e) { return .text }
+        if MediaTypes.pdf.contains(e) { return .pdf }
         return .other
     }
 
