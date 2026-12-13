@@ -110,7 +110,8 @@ enum AudioFX {
         if rgOn {
             if let f = fileLUFS {
                 rows.append(("리플레이 게인", String(format: "%+.1fdB · %@ (목표 %.0f LUFS, 리미터 %.0fdB까지)", rgGainDB, stepName, rgTarget, limiterAllowance)))
-                rows.append(("파일 평균", String(format: "%.0f LUFS · %@", f, loudSource)))
+                let cov = PlayerEngine.shared.loudCoverage
+                rows.append(("파일 평균", String(format: "%.0f LUFS · %@", f, loudSource) + (loudSource == "파일 정보" ? "" : String(format: " · 전체의 %.0f%% 잼", cov * 100))))
                 if rgGainDB < rgWantDB - 0.5 {
                     var why: [String] = []
                     if let m = maxShortLUFS, -8 - m < rgWantDB - 0.5 { why.append(String(format: "큰 구간 %.0f LUFS", m)) }
@@ -210,6 +211,18 @@ enum AudioFX {
     nonisolated(unsafe) static var measuredSeconds: Double = 0
     /// 파일이 바뀌면 올려서 처리기의 측정을 새로 시작시킨다
     nonisolated(unsafe) static var measureGen = 0
+    /// 지금 재생 위치 (처리기가 잰 묶음이 파일의 어느 10초 칸인지 알기 위해, 엔진이 계속 알려 줌)
+    nonisolated(unsafe) static var mediaTime: Double = 0
+    /// 다 잰 10초 칸들 (처리기 → 엔진으로 넘김)
+    private static let segLock = NSLock()
+    nonisolated(unsafe) private static var doneSegs: [(Int, [Float])] = []
+    static func pushSegment(_ i: Int, _ blocks: [Float]) {
+        segLock.lock(); doneSegs.append((i, blocks)); segLock.unlock()
+    }
+    static func takeSegments() -> [(Int, [Float])] {
+        segLock.lock(); defer { segLock.unlock() }
+        let s = doneSegs; doneSegs.removeAll(); return s
+    }
 
     /// 지금까지 나온 가장 큰 구간의 크기 (3초 단위 LUFS). 큰 부분이 나오면 올라가고 내려가지 않는다
     nonisolated(unsafe) static var maxShortLUFS: Float?
@@ -423,6 +436,8 @@ private final class FXContext {
     var blocks: [Float] = []       // 400ms 묶음 평균 제곱 (75% 겹침)
     var shortHist: [Float] = []    // 3초 크기용 100ms 조각
     var subPeak: Float = 0         // 이번 100ms 조각의 최대치 (원래 소리)
+    var curSeg = -1                // 지금 재고 있는 10초 칸
+    var segBlocks: [Float] = []    // 그 칸에서 잰 0.4초 묶음들
     var compEnv: Float = 0         // 큰 부분 다듬기: 최근 30ms 평균 제곱
     var compGain: Float = 1
     var compTarget: Float = 1
@@ -448,7 +463,16 @@ private final class FXContext {
         subAcc = 0; subN = 0
         if subPower.count >= 4 {
             let n = subPower.count
-            blocks.append((subPower[n - 1] + subPower[n - 2] + subPower[n - 3] + subPower[n - 4]) / 4)
+            let p = (subPower[n - 1] + subPower[n - 2] + subPower[n - 3] + subPower[n - 4]) / 4
+            blocks.append(p)
+            // 파일의 어느 10초 칸인지 기록: 칸을 다 채우면 넘기고, 건너뛰어서 반쯤 잰 칸은 버린다
+            let seg = Int(AudioFX.mediaTime / LoudRecord.segSeconds)
+            if seg != curSeg {
+                if curSeg >= 0, segBlocks.count >= 80 { AudioFX.pushSegment(curSeg, segBlocks) }
+                segBlocks.removeAll(keepingCapacity: true)
+                curSeg = seg
+            }
+            segBlocks.append(p)
         }
         if subPower.count > 8 { subPower.removeFirst(subPower.count - 4) }
         AudioFX.measuredSeconds += 0.1
@@ -541,6 +565,7 @@ private final class FXContext {
             measGen = AudioFX.measureGen
             subPower.removeAll(); blocks.removeAll(); shortHist.removeAll(); subAcc = 0; subN = 0
             top3.removeAll(); subPeak = 0
+            curSeg = -1; segBlocks.removeAll()
             AudioFX.shortLUFS = nil
             AudioFX.measuredLUFS = nil; AudioFX.measuredSeconds = 0
             gainCur = AudioFX.totalGainLin
@@ -910,7 +935,15 @@ struct AudioFXDetail: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
+            .padding(.horizontal, 16)
+            Button { LoudnessStore.removeAll(); PlayerEngine.shared.resetLoudness() } label: {
+                Text("모든 파일의 잰 값 지우기 (\(ByteCountFormatter.string(fromByteCount: Int64(LoudnessStore.totalBytes), countStyle: .file)))")
+                    .font(.caption)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderless)
             .padding([.horizontal, .bottom], 16)
+            .padding(.top, 6)
         }
     }
 }

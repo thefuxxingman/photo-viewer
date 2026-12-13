@@ -237,29 +237,39 @@ final class PlayerEngine: ObservableObject {
         return "rg.\(server.id.uuidString).\(item.pathData.base64EncodedString())"
     }
 
-    private var loudBaseSeconds: Double = 0     // 지금 쓰는 크기 값이 몇 초 재서 나온 값인지 (파일 정보면 무한)
-    private var loudChangedAt: Double = 0       // 마지막으로 바꾼 때 (잰 시간 기준)
+    private var loudBaseSeconds: Double = 0     // 지금 쓰는 크기 값이 몇 초 분량을 재서 나온 값인지 (파일 정보면 무한)
+    private var loudChangedAt: Double = 0       // 마지막으로 바꾼 때 (이번에 잰 시간 기준)
     private var raisedOnce = false
-    private var storedSeconds: Double = 0
+    /// 이 파일의 측정 기록 (10초 칸 단위로 쌓임)
+    private var record: LoudRecord?
+    private var recordKey: String?
+    private var recordDirty = false
+    private var recordSavedAt = Date.distantPast
 
-    /// 새 파일(또는 리플레이 게인·볼륨 키우기를 켰을 때): 기억해 둔 값 → 파일 속 리플레이게인 정보 순으로 찾고, 없으면 재생하며 잰다
+    /// 새 파일(또는 리플레이 게인·볼륨 키우기를 켰을 때): 측정 기록 → 파일 속 리플레이게인 정보 순으로 찾고, 없으면 재생하며 잰다
     func prepareLoudness(keepMeasuring: Bool = false) {
-        if !keepMeasuring { AudioFX.measureGen &+= 1 }
+        if !keepMeasuring { AudioFX.measureGen &+= 1; _ = AudioFX.takeSegments() }
         AudioFX.fileLUFS = nil
         AudioFX.loudSource = ""
         if !keepMeasuring { AudioFX.maxShortLUFS = nil; AudioFX.peak3 = nil }
         lastCapDB = nil
         AudioFX.rampSeconds = 0.05
-        loudBaseSeconds = 0; loudChangedAt = 0; raisedOnce = false; storedSeconds = 0
-        guard AudioFX.wantsMeasure, let item = current else { return }
-        if let k = rgKey(item), let v = UserDefaults.standard.object(forKey: k) as? Double {
-            storedSeconds = UserDefaults.standard.double(forKey: k + ".s")
-            // 전에 들을 때 나왔던 가장 큰 구간도 기억 (처음부터 그 대비로)
-            if let mx = UserDefaults.standard.object(forKey: k + ".max") as? Double { AudioFX.maxShortLUFS = max(AudioFX.maxShortLUFS ?? -200, Float(mx)) }
-            if let pk = UserDefaults.standard.object(forKey: k + ".pk") as? Double { AudioFX.peak3 = max(AudioFX.peak3 ?? 0, Float(pk)) }
-            if storedSeconds == 0 { storedSeconds = 120 }   // 예전 버전에서 2분 재서 저장한 값
-            useLoudness(Float(v), source: "전에 잰 값", seconds: storedSeconds, ramp: 0.05)
-            return
+        loudBaseSeconds = 0; loudChangedAt = 0; raisedOnce = false
+        guard AudioFX.wantsMeasure, let item = current, let k = rgKey(item) else { return }
+        if recordKey != k {
+            recordKey = k
+            record = LoudnessStore.load(k) ?? LoudRecord()
+            recordDirty = false
+            // 예전 버전에서 설정 저장소에 넣어 둔 값은 정리
+            for suffix in ["", ".s", ".max", ".pk"] { UserDefaults.standard.removeObject(forKey: k + suffix) }
+        }
+        if let r = record {
+            if let mx = r.maxShort { AudioFX.maxShortLUFS = max(AudioFX.maxShortLUFS ?? -200, mx) }
+            if let pk = r.peak3 { AudioFX.peak3 = max(AudioFX.peak3 ?? 0, pk) }
+            if r.measuredSeconds >= 30, let est = r.integrated {
+                useLoudness(est, source: "전에 잰 값", seconds: r.measuredSeconds, ramp: 0.05)
+                return
+            }
         }
         guard let asset = rgAsset, !rgSkipTag else { return }
         Task { [weak self] in
@@ -272,43 +282,36 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
-    // MARK: 소리 멎음 감시
-    /// 재생 중이라고 나오고 시간도 흐르는데 소리가 안 나는 상태를 찾아서, 같은 자리로 살짝 다시 이동해 되살린다
-    /// (재생바를 옮기면 되살아나던 그 동작을 자동으로)
-    private var silentSince: Double?
-    private var lastNudge = Date.distantPast
-    private func watchSilence(_ t: Double) {
-        guard isPlaying, !isBuffering, rate > 0, current != nil else { silentSince = nil; return }
-        var stuck = false
-        if AudioFX.needsTap && player.currentItem?.audioMix != nil {
-            // 처리기가 1.5초 넘게 불리지 않음 = 소리 처리가 멈춤
-            if CACurrentMediaTime() - AudioFX.tapSeen > 1.5 { stuck = true }
-            // 들어오는 소리는 있는데 나가는 소리가 완전히 0
-            let r = AudioFX.report
-            if r.inPeak > 0.003 && r.outPeak == 0 { stuck = true }
+    /// 다 잰 10초 칸들을 기록에 더한다 (이미 잰 칸은 건너뜀 = 두 번 세지 않음)
+    private func mergeSegments() {
+        let segs = AudioFX.takeSegments()
+        guard !segs.isEmpty, var r = record else { return }
+        var changed = false
+        for (i, blocks) in segs where !r.has(i) {
+            for p in blocks { r.add(power: p) }
+            r.mark(i)
+            changed = true
         }
-        if stuck {
-            if silentSince == nil { silentSince = t }
-            if let s = silentSince, t - s > 1.5, Date().timeIntervalSince(lastNudge) > 5 {
-                lastNudge = Date()
-                silentSince = nil
-                AudioFX.autoNudges += 1
-                seek(to: max(0, t - 0.5))
-            }
-        } else {
-            silentSince = nil
-        }
+        if let mx = AudioFX.maxShortLUFS, mx > (r.maxShort ?? -200) { r.maxShort = mx; changed = true }
+        if let pk = AudioFX.peak3, pk > (r.peak3 ?? 0) { r.peak3 = pk; changed = true }
+        if changed { record = r; recordDirty = true }
     }
 
-    /// 이 파일 크기 다시 재기: 기억해 둔 값 지우고 처음부터 (30초 동안은 원래 크기)
-    func resetLoudness() {
-        guard let item = current, let k = rgKey(item) else { return }
-        for suffix in ["", ".s", ".max", ".pk"] { UserDefaults.standard.removeObject(forKey: k + suffix) }
-        rgSkipTag = true
-        prepareLoudness()
+    /// 기록 저장 (30초마다, 그리고 파일을 떠날 때)
+    private func storeLoudness(force: Bool) {
+        mergeSegments()
+        guard recordDirty, let r = record, let k = recordKey else { return }
+        guard force || Date().timeIntervalSince(recordSavedAt) > 30 else { return }
+        LoudnessStore.save(r, k)
+        recordDirty = false
+        recordSavedAt = Date()
     }
-    /// 다시 재기를 누른 파일은 파일 속 리플레이게인 정보도 무시하고 직접 잰다
-    private var rgSkipTag = false
+
+    /// 파일 전체 중 잰 비율 (0~1)
+    var loudCoverage: Double {
+        guard let r = record, duration > 0 else { return 0 }
+        return min(1, r.measuredSeconds / duration)
+    }
 
     private func useLoudness(_ lufs: Float, source: String, seconds: Double, ramp: Float) {
         AudioFX.rampSeconds = ramp
@@ -316,25 +319,6 @@ final class PlayerEngine: ObservableObject {
         AudioFX.loudSource = source
         loudBaseSeconds = seconds
         loudChangedAt = AudioFX.measuredSeconds
-        // 재생하며 잰 값으로 바꿨으면 바로 저장 (예전엔 30초마다만 저장해서, 바뀐 직후 닫으면 옛 값이 남았다)
-        if source == "재생하며 잰 값" { storeLoudness(force: true) }
-    }
-
-    /// 잰 값 저장: 이번에 잰 게 기억된 값보다 오래 잰 것이거나, 기억된 값을 이번에 고쳐 썼으면
-    private func storeLoudness(force: Bool) {
-        guard let item = current, let k = rgKey(item), loudBaseSeconds.isFinite else { return }
-        let secs = AudioFX.measuredSeconds
-        let corrected = AudioFX.loudSource == "재생하며 잰 값"
-        guard secs >= 30, let m = AudioFX.measuredLUFS else { return }
-        // 이번에 잰 게 기억된 값보다 오래 잰 것일 때만 덮어쓴다 (짧게 잰 값이 긴 측정을 덮지 않게)
-        guard secs > storedSeconds + (force ? 0 : 30) else { return }
-        // 이번에 고쳐 쓴 값이 있으면 그걸, 아니면 이번에 잰 평균
-        let v = corrected ? (AudioFX.fileLUFS ?? m) : m
-        storedSeconds = max(storedSeconds, secs)
-        UserDefaults.standard.set(Double(v), forKey: k)
-        UserDefaults.standard.set(storedSeconds, forKey: k + ".s")
-        if let mx = AudioFX.maxShortLUFS { UserDefaults.standard.set(Double(mx), forKey: k + ".max") }
-        if let pk = AudioFX.peak3 { UserDefaults.standard.set(Double(pk), forKey: k + ".pk") }
     }
 
     /// 파일 속 'REPLAYGAIN_TRACK_GAIN' (mp3 ID3 TXXX, m4a iTunes 자유 항목 등)
@@ -355,34 +339,37 @@ final class PlayerEngine: ObservableObject {
 
     /// 재생하며 잰 값으로 판단 (1초에 10번 불리지만 하는 일은 비교 몇 번)
     /// - 처음 듣는 파일: 30초 재면 한 번, 3초에 걸쳐 맞춤
-    /// - 그 뒤: 확실히 크게 잡았으면(2dB 넘게 커짐) 10초에 걸쳐 낮춤 · 확실히 작게 잡았으면(3분 이상 재고 3dB 넘게 작음) 한 번만 올림
-    /// - 30초마다 더 오래 잰 값을 기억해 둠 (다음엔 처음부터 그 값으로)
+    /// - 그 뒤: 기록(여러 번 들은 것까지 합친 값)이 확실히 커졌으면 10초에 걸쳐 낮추고, 확실히 작아졌으면 한 번만 올림
+    /// - 파일의 90% 이상을 잰 기록은 정확하다고 보고 더 고치지 않음
     private var lastCapDB: Float?
     private func checkMeasured() {
-        guard AudioFX.wantsMeasure, let item = current else { return }
+        guard AudioFX.wantsMeasure, current != nil else { return }
+        AudioFX.mediaTime = currentTime
         // 큰 구간이 나와서 이득이 내려가야 하면 1.5초에 걸쳐 (리미터로 계속 누르지 않게)
         let total = AudioFX.rgGainDB + AudioFX.effBoostDB
         if let last = lastCapDB, total < last - 0.2 { AudioFX.rampSeconds = 1.5 }
         lastCapDB = total
-        guard let m = AudioFX.measuredLUFS else { return }
+        mergeSegments()
+        storeLoudness(force: false)
+        // 지금 가장 정확한 추정: 30초 넘게 쌓인 기록 → 없으면 이번에 잰 값
+        let rec = record.flatMap { $0.measuredSeconds >= 30 ? $0.integrated : nil }
+        guard let m = rec ?? AudioFX.measuredLUFS else { return }
+        let basis = rec != nil ? (record?.measuredSeconds ?? 0) : AudioFX.measuredSeconds
         let secs = AudioFX.measuredSeconds
         if let used = AudioFX.fileLUFS {
-            // 파일 정보, 10분 넘게 잰 값, 파일을 거의 다 들어서 잰 값은 믿는다 (이번에 조금 들은 걸로 고치지 않음)
-            let wholeFile = duration > 0 && loudBaseSeconds >= duration * 0.9
-            if loudBaseSeconds < 600, !wholeFile, secs - loudChangedAt > 10 {
-                if m > used + 2 {
-                    useLoudness(m, source: "재생하며 잰 값", seconds: secs, ramp: 10)
-                } else if !raisedOnce, secs >= 180, m < used - 3 {
-                    raisedOnce = true
-                    useLoudness(m, source: "재생하며 잰 값", seconds: secs, ramp: 10)
-                }
+            let whole = loudCoverage >= 0.9 && AudioFX.loudSource == "전에 잰 값"
+            guard loudBaseSeconds.isFinite, !whole, secs - loudChangedAt > 10 else { return }
+            if m > used + 2 {
+                useLoudness(m, source: "재생하며 잰 값", seconds: basis, ramp: 10)
+            } else if !raisedOnce, basis >= 180, m < used - 3 {
+                raisedOnce = true
+                useLoudness(m, source: "재생하며 잰 값", seconds: basis, ramp: 10)
+            } else {
+                loudBaseSeconds = basis
             }
-        } else if secs >= 30 {
-            useLoudness(m, source: "재생하며 잰 값", seconds: secs, ramp: 3)
+        } else if secs >= 30 || basis >= 30 {
+            useLoudness(m, source: "재생하며 잰 값", seconds: basis, ramp: 3)
         }
-        // 기억해 두기 (파일 정보가 있는 파일은 필요 없음): 30초마다
-        _ = item
-        storeLoudness(force: false)
     }
 
     /// 재생 실패: 오류 번호와 파일 속 형식을 같이 알려 준다 (원인 찾기용)
@@ -583,6 +570,7 @@ final class PlayerEngine: ObservableObject {
         let gen = seekGen
         seekTarget = target
         currentTime = target
+        AudioFX.mediaTime = target
         seekStartedAt = Date()
         player.currentItem?.cancelPendingSeeks()
         // 목표보다 앞에 떨어지지 않게 (앞에 떨어지면 자막이 이전 줄로 잠깐 돌아가 번쩍임)
