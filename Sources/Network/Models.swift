@@ -250,6 +250,28 @@ enum PositionStore {
     static func clear(_ server: ServerConfig, _ item: RemoteItem) {
         UserDefaults.standard.removeObject(forKey: key(server, item))
     }
+    /// 파일 이름이 바뀌거나 옮겨졌을 때 이어 보기 위치도 따라가게
+    static func move(_ server: ServerConfig, from: Data, to: Data) {
+        let d = UserDefaults.standard
+        let a = "pos.\(server.id.uuidString).\(from.base64EncodedString())"
+        let b = "pos.\(server.id.uuidString).\(to.base64EncodedString())"
+        guard let v = d.object(forKey: a) else { return }
+        d.set(v, forKey: b); d.removeObject(forKey: a)
+    }
+    /// 폴더가 바뀌었을 때: 그 안 파일들의 위치를 모두 옮긴다
+    static func moveFolder(_ server: ServerConfig, from: Data, to: Data) {
+        let d = UserDefaults.standard
+        let prefix = "pos.\(server.id.uuidString)."
+        var dirSlash = from; dirSlash.append(0x2F)
+        for (k, v) in d.dictionaryRepresentation() where k.hasPrefix(prefix) {
+            guard let p = Data(base64Encoded: String(k.dropFirst(prefix.count))), p.starts(with: dirSlash) else { continue }
+            var np = to; np.append(p.dropFirst(from.count))
+            d.set(v, forKey: prefix + np.base64EncodedString()); d.removeObject(forKey: k)
+        }
+    }
+    static func remove(_ server: ServerConfig, _ path: Data) {
+        UserDefaults.standard.removeObject(forKey: "pos.\(server.id.uuidString).\(path.base64EncodedString())")
+    }
 }
 
 func formatTime(_ t: Double) -> String {

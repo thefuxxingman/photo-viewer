@@ -18,6 +18,17 @@ struct BrowserView: View {
     @State private var sortByDate = false
     @State private var search = ""
     @State private var unsupported: RemoteItem?
+    // 파일 관리
+    @State private var selecting = false
+    @State private var selected: Set<Data> = []
+    @State private var renaming: RemoteItem?
+    @State private var moving: MoveRequest?
+    @State private var pendingDelete: [RemoteItem]?
+    @State private var deleteMessage = ""
+    @State private var askNewFolder = false
+    @State private var newFolderName = ""
+    @State private var busy: String?
+    @State private var opError: String?
 
     private var shown: [RemoteItem] {
         var list = items.filter { $0.name != LoudnessStore.remoteFolderName }
@@ -42,15 +53,38 @@ struct BrowserView: View {
             }
             Section {
             ForEach(shown) { item in
-                if item.isDirectory {
-                    NavigationLink(value: BrowseTarget(server: target.server, pathData: item.pathData, title: item.name)) {
-                        FileRow(item: item, isCurrent: false)
+                Group {
+                    if selecting {
+                        let on = selected.contains(item.pathData)
+                        Button { toggle(item) } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3)
+                                    .foregroundStyle(on ? Color.accentColor : Color.secondary)
+                                FileRow(item: item, isCurrent: engine.current == item)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .foregroundStyle(.primary)
+                    } else if item.isDirectory {
+                        NavigationLink(value: BrowseTarget(server: target.server, pathData: item.pathData, title: item.name)) {
+                            FileRow(item: item, isCurrent: false)
+                        }
+                    } else {
+                        Button { tap(item) } label: {
+                            FileRow(item: item, isCurrent: engine.current == item)
+                        }
+                        .foregroundStyle(.primary)
                     }
-                } else {
-                    Button { tap(item) } label: {
-                        FileRow(item: item, isCurrent: engine.current == item)
+                }
+                .contextMenu {
+                    if !selecting {
+                        Button { startRename(item) } label: { Label("이름 바꾸기", systemImage: "pencil") }
+                        Button { startMove([item]) } label: { Label("이동", systemImage: "folder") }
+                        Button { selecting = true; selected = [item.pathData] } label: { Label("선택", systemImage: "checkmark.circle") }
+                        Divider()
+                        Button(role: .destructive) { startDelete([item]) } label: { Label("삭제", systemImage: "trash") }
                     }
-                    .foregroundStyle(.primary)
                 }
             }
             } header: {
@@ -60,20 +94,67 @@ struct BrowserView: View {
         }
         .listStyle(.plain)
         .overlay { if loading && items.isEmpty { ProgressView() } }
+        .overlay {
+            if let busy {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text(busy).font(.subheadline)
+                }
+                .padding(24)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+        .disabled(busy != nil)
+        .safeAreaInset(edge: .bottom) { if selecting { selectionBar } }
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic))
         .navigationTitle(target.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { SidebarButton() }
+            if selecting {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("완료") { selecting = false; selected = [] }.bold()
+                }
+            } else {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
+                    Button { selecting = true; selected = [] } label: { Label("선택", systemImage: "checkmark.circle") }
+                    Button { newFolderName = ""; askNewFolder = true } label: { Label("새 폴더", systemImage: "folder.badge.plus") }
+                    Divider()
                     Toggle("미디어/자막만 보기", isOn: $mediaOnly)
                     Toggle("열 수 없는 파일 숨기기", isOn: $hideOther)
                     Toggle("최신순 정렬", isOn: $sortByDate)
                     Button { Task { await load() } } label: { Label("새로고침", systemImage: "arrow.clockwise") }
                 } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
             }
+            }
         }
+        .sheet(item: $renaming) { item in
+            RenameSheet(item: item, siblings: items) { name, subs in
+                Task { await doRename(item, name, subs) }
+            }
+        }
+        .sheet(item: $moving) { req in
+            MoveSheet(server: target.server, request: req, start: crumbs) { dest, withSubs in
+                Task { await doMove(req.items, to: dest, withSubs: withSubs) }
+            }
+        }
+        .confirmationDialog(deleteMessage, isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("삭제", role: .destructive) {
+                if let list = pendingDelete { Task { await doDelete(list) } }
+                pendingDelete = nil
+            }
+            Button("취소", role: .cancel) { pendingDelete = nil }
+        }
+        .alert("새 폴더", isPresented: $askNewFolder) {
+            TextField("이름", text: $newFolderName)
+            Button("만들기") { Task { await doNewFolder() } }
+            Button("취소", role: .cancel) {}
+        }
+        .alert("알림", isPresented: Binding(get: { opError != nil }, set: { if !$0 { opError = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: { Text(opError ?? "") }
         .refreshable { await load() }
         .task { if items.isEmpty { await load() } }
         .fullScreenCover(item: $opened) { f in
@@ -134,6 +215,147 @@ struct BrowserView: View {
             .textCase(nil)
             .onAppear { proxy.scrollTo(crumbs.count - 1, anchor: .trailing) }
         }
+    }
+
+    // MARK: 파일 관리
+
+    private var crumbs: [BrowseTarget] {
+        let depth = stack.firstIndex(of: target).map { $0 + 1 } ?? stack.count
+        return Array(stack.prefix(depth))
+    }
+
+    private var selectedItems: [RemoteItem] { shown.filter { selected.contains($0.pathData) } }
+
+    private var selectionBar: some View {
+        let n = selected.count
+        let all = !shown.isEmpty && shown.allSatisfy { selected.contains($0.pathData) }
+        return HStack(spacing: 4) {
+            Button(all ? "선택 해제" : "모두 선택") {
+                selected = all ? [] : Set(shown.map(\.pathData))
+            }
+            Spacer()
+            Text("\(n)개").font(.subheadline).foregroundStyle(.secondary)
+            Spacer()
+            Button { if let i = selectedItems.first { startRename(i) } } label: { Image(systemName: "pencil") }
+                .frame(width: 44, height: 44).disabled(n != 1)
+            Button { startMove(selectedItems) } label: { Image(systemName: "folder") }
+                .frame(width: 44, height: 44).disabled(n == 0)
+            Button(role: .destructive) { startDelete(selectedItems) } label: { Image(systemName: "trash") }
+                .frame(width: 44, height: 44).disabled(n == 0)
+                .foregroundStyle(n == 0 ? Color.secondary : Color.red)
+        }
+        .font(.body.weight(.semibold))
+        .padding(.horizontal, 16).padding(.vertical, 4)
+        .background(.bar)
+    }
+
+    private func toggle(_ item: RemoteItem) {
+        if selected.contains(item.pathData) { selected.remove(item.pathData) } else { selected.insert(item.pathData) }
+    }
+
+    /// 재생 중인 파일(또는 그게 든 폴더)은 스트리밍이 끊기니 바꾸지 않는다
+    private func touchesPlaying(_ list: [RemoteItem]) -> Bool {
+        guard let cur = engine.current?.pathData else { return false }
+        return list.contains { it in
+            if it.pathData == cur { return true }
+            guard it.isDirectory else { return false }
+            var slash = it.pathData; slash.append(0x2F)
+            return cur.starts(with: slash)
+        }
+    }
+
+    private func checkPlaying(_ list: [RemoteItem]) -> Bool {
+        if touchesPlaying(list) {
+            opError = "재생 중인 파일(또는 그 파일이 든 폴더)은 바꿀 수 없어요. 재생을 끈 뒤에 해 주세요."
+            return true
+        }
+        return false
+    }
+
+    private func startRename(_ item: RemoteItem) {
+        guard !checkPlaying([item]) else { return }
+        renaming = item
+    }
+
+    private func startMove(_ list: [RemoteItem]) {
+        guard !list.isEmpty, !checkPlaying(list) else { return }
+        let subCount = Set(list.flatMap { FileOps.subs(of: $0, in: items) }.map(\.pathData))
+            .subtracting(list.map(\.pathData)).count
+        moving = MoveRequest(items: list, subCount: subCount)
+    }
+
+    @MainActor private func startDelete(_ list: [RemoteItem]) {
+        guard !list.isEmpty, !checkPlaying(list) else { return }
+        let tail = "\nPC에서도 바로 지워지고 휴지통에 남지 않아요."
+        if !list.contains(where: \.isDirectory) {
+            deleteMessage = (list.count == 1 ? "'\(list[0].name)'을(를) 지울까요?" : "파일 \(list.count)개를 지울까요?") + tail
+            pendingDelete = list
+            return
+        }
+        busy = "개수 세는 중…"
+        let s = target.server
+        Task {
+            do {
+                let (files, folders) = try await runBlocking { try FTPPool.shared.with(s) { try FileOps.count($0, list) } }
+                deleteMessage = "폴더 \(folders)개, 파일 \(files)개가 모두 지워져요." + tail
+                busy = nil
+                pendingDelete = list
+            } catch {
+                busy = nil
+                opError = "폴더 내용을 확인하지 못했어요: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    @MainActor private func finish(_ fails: [String]) async {
+        busy = nil
+        selecting = false; selected = []
+        if !fails.isEmpty { opError = "일부는 못 했어요:\n" + fails.joined(separator: "\n") }
+        await load()
+    }
+
+    @MainActor private func doRename(_ item: RemoteItem, _ name: String, _ subs: [RemoteItem]) async {
+        busy = "이름 바꾸는 중…"
+        let s = target.server
+        do {
+            let fails = try await runBlocking { try FTPPool.shared.with(s) { try FileOps.rename($0, s, item, to: name, subs: subs) } }
+            await finish(fails)
+        } catch { await finish(["\(item.name): \(error.localizedDescription)"]) }
+    }
+
+    @MainActor private func doMove(_ list: [RemoteItem], to dest: Data, withSubs: Bool) async {
+        var all = list
+        if withSubs {
+            for m in list { for sub in FileOps.subs(of: m, in: items) where !all.contains(sub) { all.append(sub) } }
+        }
+        busy = "옮기는 중…"
+        let s = target.server
+        let moving = all
+        do {
+            let fails = try await runBlocking { try FTPPool.shared.with(s) { try FileOps.move($0, s, moving, to: dest) } }
+            await finish(fails)
+        } catch { await finish([error.localizedDescription]) }
+    }
+
+    @MainActor private func doDelete(_ list: [RemoteItem]) async {
+        busy = "지우는 중…"
+        let s = target.server
+        do {
+            let fails = try await runBlocking { try FTPPool.shared.with(s) { FileOps.delete($0, s, list) } }
+            await finish(fails)
+        } catch { await finish([error.localizedDescription]) }
+    }
+
+    @MainActor private func doNewFolder() async {
+        let name = newFolderName.trimmingCharacters(in: .whitespaces)
+        guard FileOps.validName(name) else { opError = "폴더 이름이 올바르지 않아요"; return }
+        guard !items.contains(where: { $0.name.lowercased() == name.lowercased() }) else { opError = "같은 이름이 이미 있어요"; return }
+        busy = "폴더 만드는 중…"
+        let s = target.server, dir = target.pathData
+        do {
+            try await runBlocking { try FTPPool.shared.with(s) { try FileOps.makeFolder($0, s, in: dir, name: name) } }
+            await finish([])
+        } catch { await finish([error.localizedDescription]) }
     }
 
     private func tap(_ item: RemoteItem) {

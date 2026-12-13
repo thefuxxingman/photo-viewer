@@ -154,6 +154,13 @@ enum LoudnessStore {
 
     static func remove(_ key: String) { try? FileManager.default.removeItem(at: url(key)) }
 
+    /// 파일 이름이 바뀌었을 때 기기 기록을 새 이름으로 옮긴다
+    static func rename(_ old: String, _ new: String) {
+        guard old != new, FileManager.default.fileExists(atPath: url(old).path) else { return }
+        try? FileManager.default.removeItem(at: url(new))
+        try? FileManager.default.moveItem(at: url(old), to: url(new))
+    }
+
     static func removeAll() {
         try? FileManager.default.removeItem(at: dir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -167,8 +174,8 @@ enum LoudnessStore {
 
     /// 서버 쪽 기록 위치: 곡이 있는 폴더 안의 숨김 폴더 .photoviewer/<곡 이름>.loud
     static let remoteFolderName = ".photoviewer"
-    static func remotePaths(_ item: RemoteItem) -> (dir: Data, file: Data)? {
-        let p = item.pathData
+    static func remotePaths(_ item: RemoteItem) -> (dir: Data, file: Data)? { remotePaths(item.pathData) }
+    static func remotePaths(_ p: Data) -> (dir: Data, file: Data)? {
         guard let slash = p.lastIndex(of: 0x2F) else { return nil }
         let name = Data(p[p.index(after: slash)...])
         guard !name.isEmpty else { return nil }

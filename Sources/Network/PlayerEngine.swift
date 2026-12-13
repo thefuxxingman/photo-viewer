@@ -241,7 +241,10 @@ final class PlayerEngine: ObservableObject {
     private var rgAsset: AVURLAsset?
     private func rgKey(_ item: RemoteItem) -> String? {
         guard let server else { return nil }
-        return "rg.\(server.id.uuidString).\(item.pathData.base64EncodedString())"
+        return Self.loudKey(server, item.pathData)
+    }
+    static func loudKey(_ server: ServerConfig, _ path: Data) -> String {
+        "rg.\(server.id.uuidString).\(path.base64EncodedString())"
     }
 
     private var loudBaseSeconds: Double = 0     // 지금 쓰는 크기 값이 몇 초 분량을 재서 나온 값인지 (파일 정보면 무한)

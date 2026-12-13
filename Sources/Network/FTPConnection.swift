@@ -159,6 +159,14 @@ final class FTPConnection {
         try transfer("STOR", arg: path, offset: 0, upload: data) { _ in true }
     }
 
+    /// 이름 바꾸기·이동 (RNFR → RNTO). 같은 서버 안이라 내용을 복사하지 않는다
+    func rename(_ from: Data, to: Data) throws {
+        let a = try send("RNFR", from)
+        guard a.code == 350 else { throw FTPError("이름 바꾸기 실패: \(a.text)") }
+        let b = try send("RNTO", to)
+        guard b.code == 250 || b.code == 200 else { throw FTPError("이름 바꾸기 실패: \(b.text)") }
+    }
+
     /// 폴더 만들기 (MKD). 이미 있으면 그냥 넘어감
     func makeDir(_ path: Data) throws {
         let r = try send("MKD", path)
