@@ -81,6 +81,9 @@ enum AudioFX {
         } else {
             t = "효과 켜짐"
         }
+        // 최근 3초 가장 큰 소리 (나가는 소리 기준)
+        let op = report.outPeak
+        t += op > 0.0001 ? String(format: " · 최대 %.1fdB", 20 * log10(op)) : " · 최대 -∞"
         let red = report.reduction
         let warn: String? = red < 0.89 ? String(format: "눌림 %.0fdB", 20 * log10(red)) : nil
         return ("dial.medium", t, warn)
@@ -122,8 +125,13 @@ enum AudioFX {
         if compOn {
             rows.append(("큰 부분 다듬기", compGR > 0.3 ? String(format: "지금 %.1fdB 줄이는 중 (%.0f:1)", compGR, compRatio) : String(format: "대기 중 (기준 %.0fdB, %.0f:1)", compThresholdDB, compRatio)))
         }
+        // 실제 적용: 리플레이 게인 + 볼륨 키우기를 합친 값. 바뀌는 중이거나 둘을 같이 쓸 때만 따로 보여 준다
         let target = rgGainDB + effBoostDB
-        rows.append(("지금 이득", abs(appliedDB - target) > 0.3 ? String(format: "%+.1f → %+.1fdB로 바뀌는 중", appliedDB, target) : String(format: "%+.1fdB", appliedDB)))
+        if abs(appliedDB - target) > 0.3 {
+            rows.append(("실제 적용", String(format: "%+.1f → %+.1fdB로 바뀌는 중", appliedDB, target)))
+        } else if rgOn && boostOn {
+            rows.append(("실제 적용", String(format: "%+.1fdB (리플레이 게인 %+.1f + 볼륨 %+.1f)", target, rgGainDB, effBoostDB)))
+        }
         let r = report
         var p = "\(db(r.inPeak)) → \(db(r.outPeak))dB (최근 3초)"
         if r.reduction < 0.9 { p += "\n넘쳐서 \(db(r.reduction))dB 눌림" }
@@ -856,6 +864,10 @@ struct AudioFXStatus: View {
 /// 누르면 뜨는 자세한 상태 (1초마다 갱신)
 struct AudioFXDetail: View {
     var body: some View {
+        VStack(spacing: 0) { content }
+    }
+
+    @ViewBuilder private var content: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(AudioFX.detailRows.enumerated()), id: \.offset) { _, r in
@@ -868,6 +880,16 @@ struct AudioFXDetail: View {
             }
             .padding(16)
             .frame(width: 290, alignment: .leading)
+        }
+        // 이 파일 다시 재기: 기억해 둔 크기·큰 구간·큰 순간 값을 지우고 처음부터
+        if AudioFX.rgOn || AudioFX.boostOn {
+            Button(role: .destructive) { PlayerEngine.shared.resetLoudness() } label: {
+                Label("이 파일 크기 다시 재기", systemImage: "arrow.counterclockwise")
+                    .font(.footnote.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .padding([.horizontal, .bottom], 16)
         }
     }
 }

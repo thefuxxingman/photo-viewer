@@ -224,6 +224,7 @@ final class PlayerEngine: ObservableObject {
 
         if item.kind == .audio { loadMetadata(asset) } else { checkVideoCodec(asset) }
         rgAsset = asset
+        rgSkipTag = false
         prepareLoudness()
         autoLoadSubtitle(for: item)
         syncExternal()
@@ -260,7 +261,7 @@ final class PlayerEngine: ObservableObject {
             useLoudness(Float(v), source: "전에 잰 값", seconds: storedSeconds, ramp: 0.05)
             return
         }
-        guard let asset = rgAsset else { return }
+        guard let asset = rgAsset, !rgSkipTag else { return }
         Task { [weak self] in
             let tag = await Self.replayGainTag(asset)
             await MainActor.run {
@@ -270,6 +271,16 @@ final class PlayerEngine: ObservableObject {
             }
         }
     }
+
+    /// 이 파일 크기 다시 재기: 기억해 둔 값 지우고 처음부터 (30초 동안은 원래 크기)
+    func resetLoudness() {
+        guard let item = current, let k = rgKey(item) else { return }
+        for suffix in ["", ".s", ".max", ".pk"] { UserDefaults.standard.removeObject(forKey: k + suffix) }
+        rgSkipTag = true
+        prepareLoudness()
+    }
+    /// 다시 재기를 누른 파일은 파일 속 리플레이게인 정보도 무시하고 직접 잰다
+    private var rgSkipTag = false
 
     private func useLoudness(_ lufs: Float, source: String, seconds: Double, ramp: Float) {
         AudioFX.rampSeconds = ramp
