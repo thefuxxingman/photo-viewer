@@ -272,6 +272,34 @@ final class PlayerEngine: ObservableObject {
         }
     }
 
+    // MARK: 소리 멎음 감시
+    /// 재생 중이라고 나오고 시간도 흐르는데 소리가 안 나는 상태를 찾아서, 같은 자리로 살짝 다시 이동해 되살린다
+    /// (재생바를 옮기면 되살아나던 그 동작을 자동으로)
+    private var silentSince: Double?
+    private var lastNudge = Date.distantPast
+    private func watchSilence(_ t: Double) {
+        guard isPlaying, !isBuffering, rate > 0, current != nil else { silentSince = nil; return }
+        var stuck = false
+        if AudioFX.needsTap && player.currentItem?.audioMix != nil {
+            // 처리기가 1.5초 넘게 불리지 않음 = 소리 처리가 멈춤
+            if CACurrentMediaTime() - AudioFX.tapSeen > 1.5 { stuck = true }
+            // 들어오는 소리는 있는데 나가는 소리가 완전히 0
+            let r = AudioFX.report
+            if r.inPeak > 0.003 && r.outPeak == 0 { stuck = true }
+        }
+        if stuck {
+            if silentSince == nil { silentSince = t }
+            if let s = silentSince, t - s > 1.5, Date().timeIntervalSince(lastNudge) > 5 {
+                lastNudge = Date()
+                silentSince = nil
+                AudioFX.autoNudges += 1
+                seek(to: max(0, t - 0.5))
+            }
+        } else {
+            silentSince = nil
+        }
+    }
+
     /// 이 파일 크기 다시 재기: 기억해 둔 값 지우고 처음부터 (30초 동안은 원래 크기)
     func resetLoudness() {
         guard let item = current, let k = rgKey(item) else { return }
@@ -601,6 +629,7 @@ final class PlayerEngine: ObservableObject {
         currentTime = t
         if let a = loopA, let b = loopB, t >= b { seek(to: a) }
         if AudioFX.wantsMeasure { checkMeasured() }
+        watchSilence(t)
         if recoverTries > 0, let a = recoverAt, t > a + 15 { recoverTries = 0; recoverAt = nil }
         if duration == 0, let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
         refreshSubtitle()

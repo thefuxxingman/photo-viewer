@@ -63,6 +63,9 @@ enum AudioFX {
     // 처리기 상태 (오디오 스레드가 쓰고 메뉴가 읽음)
     nonisolated(unsafe) static var tapSeen: CFTimeInterval = 0
     nonisolated(unsafe) static var tapUnsupported = false
+    /// 깨진 소리 때문에 효과 상태를 초기화한 횟수 / 소리가 멎어서 자동으로 다시 붙인 횟수
+    nonisolated(unsafe) static var dspResets = 0
+    nonisolated(unsafe) static var autoNudges = 0
     nonisolated(unsafe) static var report: (inPeak: Float, outPeak: Float, reduction: Float) = (0, 0, 1)
 
     /// 한 줄 요약: 아이콘 + 지금 이득(바뀌는 중이면 →) + 눌림 경고
@@ -137,6 +140,7 @@ enum AudioFX {
         if r.reduction < 0.9 { p += "\n넘쳐서 \(db(r.reduction))dB 눌림" }
         rows.append(("가장 큰 소리", p))
         if let st = shortLUFS { rows.append(("지금 크기", String(format: "%.0f LUFS", st))) }
+        if dspResets + autoNudges > 0 { rows.append(("자동 복구", "깨진 소리 \(dspResets)회 · 소리 멎음 \(autoNudges)회")) }
         return rows
     }
 
@@ -500,8 +504,22 @@ private final class FXContext {
         seenVersion = AudioFX.version
     }
 
+    var poisoned = false
+
+    /// 효과 상태 전부 초기화 (필터 기억, 엔벨로프, 리미터)
+    private func resetState() {
+        for b in 0..<bands.count { bands[b].z1 = [0, 0]; bands[b].z2 = [0, 0] }
+        kShelf.z1 = [0, 0]; kShelf.z2 = [0, 0]; kHP.z1 = [0, 0]; kHP.z2 = [0, 0]
+        envelope = 0; gain = 1; compEnv = 0; compGain = 1; compTarget = 1
+        for i in 0..<ringL.count { ringL[i] = 0; ringR[i] = 0 }
+        holdGain = 1; holdLeft = 0; limG = 1
+        if !gainCur.isFinite { gainCur = 1 }
+        AudioFX.dspResets &+= 1
+    }
+
     func process(_ abl: UnsafeMutableAudioBufferListPointer, frames: Int) {
         AudioFX.tapSeen = CACurrentMediaTime()
+        defer { if poisoned { poisoned = false; resetState() } }
         guard floatFormat, frames > 0, abl.count > 0 else { AudioFX.tapUnsupported = true; return }
         AudioFX.tapUnsupported = false
         defer {
@@ -586,6 +604,8 @@ private final class FXContext {
             let k = i * stride
             var l = L[k]
             var r = R?[k] ?? l
+            // 깨진 소리 조각(숫자가 아닌 값)이 들어오면 0으로 바꾸고, 효과 상태를 모두 초기화 (안 그러면 필터에 남아 계속 무음)
+            if !l.isFinite || !r.isFinite { l = 0; r = 0; poisoned = true }
             peakIn = max(peakIn, abs(l), abs(r))
             if measure {
                 // 원래 소리의 크기 재기 (효과 넣기 전)
@@ -655,6 +675,7 @@ private final class FXContext {
             // 그래도 남는 건 마지막 안전장치
             if abs(l) > 0.99 { l = l > 0 ? 0.99 : -0.99 }
             if abs(r) > 0.99 { r = r > 0 ? 0.99 : -0.99 }
+            if !l.isFinite || !r.isFinite { l = 0; r = 0; poisoned = true }
             peakOut = max(peakOut, abs(l), abs(r))
             L[k] = l
             if let R { R[k] = r }
