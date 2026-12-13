@@ -1,38 +1,60 @@
 import Foundation
 import CryptoKit
 
-/// 파일마다 잰 크기를 앱 전용 폴더(Application Support/loudness)에 작은 파일로 저장한다.
-/// 파일을 10초 칸으로 나눠 어느 칸을 쟀는지 기록하고, 새로 들은 칸만 더한다 →
-/// 같은 부분을 여러 번 들어도 두 번 세지 않고, 나눠 들은 것도 합쳐진다. 다 들으면 파일 전체 값과 같다
+/// 파일마다 잰 크기 기록. 파일을 10초 칸으로 나눠, 칸마다 그 안에서 잰 0.4초 묶음 크기들을 1바이트씩 담는다.
+/// 칸별로 따로 담기 때문에 다른 기기의 기록과 합쳐도 같은 칸을 두 번 세지 않는다 (같은 칸이면 하나만 씀)
 struct LoudRecord: Codable {
-    var v = 1
-    /// 잰 칸 표시 (칸 하나 = 10초, 1비트씩)
-    var seg: [UInt8] = []
-    /// 0.4초 묶음 크기 분포: -70~0 LUFS를 0.1 간격 700칸
-    var hist: [UInt32] = Array(repeating: 0, count: 700)
+    var v = 2
+    /// 칸 번호 → 그 칸의 묶음 크기들 (1바이트 = -70~0 LUFS를 255단계, 0은 너무 작아서 버린 묶음)
+    var segs: [Int: Data] = [:]
     var maxShort: Float?
     var peak3: Float?
 
     static let segSeconds = 10.0
 
-    func has(_ i: Int) -> Bool {
-        let b = i >> 3
-        return b < seg.count && seg[b] & (1 << UInt8(i & 7)) != 0
-    }
-    mutating func mark(_ i: Int) {
-        let b = i >> 3
-        if b >= seg.count { seg += Array(repeating: 0, count: b - seg.count + 1) }
-        seg[b] |= 1 << UInt8(i & 7)
-    }
-    var measuredSegments: Int { seg.reduce(0) { $0 + $1.nonzeroBitCount } }
+    func has(_ i: Int) -> Bool { segs[i] != nil }
+    var measuredSegments: Int { segs.count }
     var measuredSeconds: Double { Double(measuredSegments) * Self.segSeconds }
 
-    /// 묶음 하나 (평균 제곱) 추가
-    mutating func add(power p: Float) {
-        if let i = Self.bin(p) { hist[i] &+= 1 }
+    /// 칸 하나 기록 (이미 있으면 그대로 둠)
+    @discardableResult
+    mutating func set(_ i: Int, blocks: [Float]) -> Bool {
+        guard segs[i] == nil else { return false }
+        segs[i] = Data(blocks.map(Self.code))
+        return true
     }
 
-    /// 묶음 크기 → 분포 칸 번호 (-70 LUFS 이하는 절대 게이트로 버림)
+    /// 다른 기록 합치기: 없는 칸만 가져오고, 최대값들은 큰 쪽. 바뀐 게 있으면 true
+    @discardableResult
+    mutating func merge(_ o: LoudRecord) -> Bool {
+        var changed = false
+        for (i, d) in o.segs where segs[i] == nil { segs[i] = d; changed = true }
+        if let m = o.maxShort, m > (maxShort ?? -200) { maxShort = m; changed = true }
+        if let p = o.peak3, p > (peak3 ?? 0) { peak3 = p; changed = true }
+        return changed
+    }
+
+    /// 상대 기록에 없는 게 이쪽에 있는지
+    func hasMore(than o: LoudRecord?) -> Bool {
+        guard let o else { return !segs.isEmpty || maxShort != nil || peak3 != nil }
+        if segs.keys.contains(where: { o.segs[$0] == nil }) { return true }
+        if let m = maxShort, m > (o.maxShort ?? -200) { return true }
+        if let p = peak3, p > (o.peak3 ?? 0) { return true }
+        return false
+    }
+
+    /// 묶음 크기(평균 제곱) → 1바이트
+    static func code(_ p: Float) -> UInt8 {
+        let l = -0.691 + 10 * log10f(max(p, 1e-12))
+        guard l > -70 else { return 0 }
+        return UInt8(min(255, max(1, Int(((l + 70) / 70 * 255).rounded(.up)))))
+    }
+    /// 1바이트 → 분포 칸 번호 (0.1 LU 간격 700칸)
+    private static let histIndex: [Int] = (0..<256).map { b in
+        b == 0 ? -1 : min(699, max(0, Int((Double(b) - 0.5) / 255 * 70 * 10)))
+    }
+
+    /// 묶음 크기 → 분포 칸 번호 (-70 LUFS 이하는 절대 게이트로 버림) — 이번 재생 중 실시간 측정용
     static func bin(_ p: Float) -> Int? {
         let l = -0.691 + 10 * log10f(max(p, 1e-12))
         guard l > -70 else { return nil }
@@ -55,7 +77,14 @@ struct LoudRecord: Codable {
         return Float(-0.691 + 10 * log10(s2 / n2))
     }
 
-    var integrated: Float? { hist.withUnsafeBufferPointer { Self.integrated($0) } }
+    /// 모든 칸을 모은 전체 크기 (기록이 바뀔 때만 부름)
+    var integrated: Float? {
+        var h = [UInt32](repeating: 0, count: 700)
+        for d in segs.values {
+            for b in d { let i = Self.histIndex[Int(b)]; if i >= 0 { h[i] &+= 1 } }
+        }
+        return h.withUnsafeBufferPointer { Self.integrated($0) }
+    }
 
     /// 비어 있는(아직 안 잰) 구간들: (시작 칸, 끝 칸) — total은 전체 칸 수
     func gaps(total: Int) -> [(Int, Int)] {
@@ -75,25 +104,43 @@ struct LoudRecord: Codable {
 enum LoudnessStore {
     private static let dir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let d = base.appendingPathComponent("loudness", isDirectory: true)
+        // 예전 형식(칸별로 안 나뉜 기록)은 합칠 수 없어서 버린다
+        try? FileManager.default.removeItem(at: base.appendingPathComponent("loudness", isDirectory: true))
+        let d = base.appendingPathComponent("loudness2", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
 
     private static func url(_ key: String) -> URL {
         let h = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        return dir.appendingPathComponent(String(h.prefix(32)) + ".plist")
+        return dir.appendingPathComponent(String(h.prefix(32)) + ".loud")
+    }
+
+    private static let magic = Data("PVL2".utf8)
+
+    /// 기록 → 바이트 (압축). 기기와 서버 모두 같은 형식
+    static func encode(_ r: LoudRecord) -> Data? {
+        let enc = PropertyListEncoder()
+        enc.outputFormat = .binary
+        guard let d = try? enc.encode(r),
+              let z = try? (d as NSData).compressed(using: .lzfse) as Data else { return nil }
+        return magic + z
+    }
+
+    static func decode(_ data: Data) -> LoudRecord? {
+        guard data.count > 4, data.prefix(4) == magic,
+              let d = try? (data.dropFirst(4) as NSData).decompressed(using: .lzfse) as Data,
+              let r = try? PropertyListDecoder().decode(LoudRecord.self, from: d), r.v == 2 else { return nil }
+        return r
     }
 
     static func load(_ key: String) -> LoudRecord? {
         guard let d = try? Data(contentsOf: url(key)) else { return nil }
-        return try? PropertyListDecoder().decode(LoudRecord.self, from: d)
+        return decode(d)
     }
 
     static func save(_ r: LoudRecord, _ key: String) {
-        let enc = PropertyListEncoder()
-        enc.outputFormat = .binary
-        guard let d = try? enc.encode(r) else { return }
+        guard let d = encode(r) else { return }
         try? d.write(to: url(key), options: .atomic)
     }
 
@@ -108,5 +155,19 @@ enum LoudnessStore {
     static var totalBytes: Int {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    }
+
+    /// 서버 쪽 기록 위치: 곡이 있는 폴더 안의 숨김 폴더 .photoviewer/<곡 이름>.loud
+    static let remoteFolderName = ".photoviewer"
+    static func remotePaths(_ item: RemoteItem) -> (dir: Data, file: Data)? {
+        let p = item.pathData
+        guard let slash = p.lastIndex(of: 0x2F) else { return nil }
+        let name = Data(p[p.index(after: slash)...])
+        guard !name.isEmpty else { return nil }
+        var dir = Data(p[p.startIndex..<slash])
+        dir.append(contentsOf: Array(("/" + remoteFolderName).utf8))
+        var file = dir
+        file.append(0x2F); file.append(name); file.append(contentsOf: Array(".loud".utf8))
+        return (dir, file)
     }
 }

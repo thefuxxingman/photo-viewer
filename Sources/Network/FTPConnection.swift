@@ -159,6 +159,18 @@ final class FTPConnection {
         try transfer("STOR", arg: path, offset: 0, upload: data) { _ in true }
     }
 
+    /// 폴더 만들기 (MKD). 이미 있으면 그냥 넘어감
+    func makeDir(_ path: Data) throws {
+        let r = try send("MKD", path)
+        guard r.code == 257 || r.code == 250 || r.code == 550 || r.code == 521 else { throw FTPError("폴더 만들기 실패: \(r.text)") }
+    }
+
+    /// 빈 폴더 지우기 (RMD)
+    func removeDir(_ path: Data) throws {
+        let r = try send("RMD", path)
+        guard r.code == 250 || r.code == 200 else { throw FTPError("폴더 지우기 실패: \(r.text)") }
+    }
+
     /// 파일 지우기 (DELE)
     func delete(_ path: Data) throws {
         let r = try send("DELE", path)

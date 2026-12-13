@@ -105,6 +105,7 @@ final class PlayerEngine: ObservableObject {
                 if let s = self.server, let c = self.current { PositionStore.clear(s, c) }
                 self.mergeSegments()
                 self.takeTailSegment()
+                self.pushRemote(force: true)
                 if self.index + 1 < self.playlist.count { self.next() } else { self.isPlaying = false }
             }
             .store(in: &bag)
@@ -147,6 +148,7 @@ final class PlayerEngine: ObservableObject {
     func stop() {
         savePosition()
         storeLoudness(force: true)
+        pushRemote(force: true)
         player.pause()
         player.replaceCurrentItem(with: nil)
         current = nil
@@ -160,6 +162,7 @@ final class PlayerEngine: ObservableObject {
         guard let server else { return }
         savePosition()
         storeLoudness(force: true)   // 다른 파일로 넘어가기 전에, 지금 파일에서 잰 값 저장
+        pushRemote(force: true)
         itemBag.removeAll()
 
         current = item
@@ -272,6 +275,8 @@ final class PlayerEngine: ObservableObject {
             record = LoudnessStore.load(k) ?? LoudRecord()
             recordEstimate = (record?.measuredSeconds ?? 0) >= 30 ? record?.integrated : nil
             recordDirty = false
+            remoteState = nil; remotePushAt = .distantPast
+            pullRemote(key: k)
             // 예전 버전에서 설정 저장소에 넣어 둔 값은 정리
             for suffix in ["", ".s", ".max", ".pk"] { UserDefaults.standard.removeObject(forKey: k + suffix) }
         }
@@ -299,11 +304,7 @@ final class PlayerEngine: ObservableObject {
         let segs = AudioFX.takeSegments()
         guard !segs.isEmpty, var r = record else { return }
         var changed = false
-        for (i, blocks) in segs where !r.has(i) {
-            for p in blocks { r.add(power: p) }
-            r.mark(i)
-            changed = true
-        }
+        for (i, blocks) in segs where r.set(i, blocks: blocks) { changed = true }
         if let mx = AudioFX.maxShortLUFS, mx > (r.maxShort ?? -200) { r.maxShort = mx; changed = true }
         if let pk = AudioFX.peak3, pk > (r.peak3 ?? 0) { r.peak3 = pk; changed = true }
         if changed {
@@ -339,8 +340,7 @@ final class PlayerEngine: ObservableObject {
         let tailSeconds = duration - Double(i) * LoudRecord.segSeconds
         let expected = max(1, Int(tailSeconds / 0.1) - 3)
         guard Double(blocks.count) >= Double(expected) * 0.7 else { return }
-        for p in blocks { r.add(power: p) }
-        r.mark(i)
+        r.set(i, blocks: blocks)
         record = r
         recordEstimate = r.integrated
         if let k = recordKey { LoudnessStore.save(r, k); recordDirty = false; recordSavedAt = Date() }
@@ -351,10 +351,80 @@ final class PlayerEngine: ObservableObject {
         guard let item = current, let k = rgKey(item) else { return }
         for suffix in ["", ".s", ".max", ".pk"] { UserDefaults.standard.removeObject(forKey: k + suffix) }
         LoudnessStore.remove(k)
+        // 서버에 있는 이 곡 기록도 지운다 (안 지우면 다시 받아와 합쳐짐)
+        if let server, server.syncLoudness, let rp = LoudnessStore.remotePaths(item) {
+            DispatchQueue.global(qos: .utility).async {
+                _ = try? FTPPool.shared.with(server) { c in try c.delete(rp.file) }
+            }
+        }
+        remoteState = LoudRecord(); remotePushAt = .distantPast
         record = LoudRecord(); recordKey = k; recordDirty = false; recordEstimate = nil
         rgSkipTag = true
         prepareLoudness()
     }
+    // MARK: 서버에 측정 기록 저장 (곡 폴더 안 .photoviewer/<곡>.loud)
+
+    /// 서버에 있다고 알고 있는 기록 (nil = 아직 못 받아 봄)
+    private var remoteState: LoudRecord?
+    private var remotePushAt = Date.distantPast
+    private var remotePushing = false
+
+    /// 곡을 열 때: 서버 기록을 받아 기기 기록과 합친다 (재생은 기다리지 않음)
+    private func pullRemote(key: String) {
+        guard let server, server.syncLoudness, let item = current, let rp = LoudnessStore.remotePaths(item) else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let data = try? FTPPool.shared.with(server) { c in try? c.download(rp.file, maxBytes: 4 << 20) }
+            let remote = (data ?? nil).flatMap(LoudnessStore.decode)
+            DispatchQueue.main.async { self?.absorbRemote(remote ?? LoudRecord(), key: key) }
+        }
+    }
+
+    /// 서버 기록 합치기. 새 칸이 들어와 30초 넘게 쌓였으면 그 값으로 (3초에 걸쳐) 바꾼다
+    private func absorbRemote(_ remote: LoudRecord, key: String) {
+        guard recordKey == key, var r = record else { return }
+        remoteState = remote
+        guard r.merge(remote) else { return }
+        record = r
+        LoudnessStore.save(r, key); recordDirty = false; recordSavedAt = Date()
+        recordEstimate = r.measuredSeconds >= 30 ? r.integrated : nil
+        if let mx = r.maxShort { AudioFX.maxShortLUFS = max(AudioFX.maxShortLUFS ?? -200, mx) }
+        if let pk = r.peak3 { AudioFX.peak3 = max(AudioFX.peak3 ?? 0, pk) }
+        if AudioFX.wantsMeasure, let est = recordEstimate, r.measuredSeconds > loudBaseSeconds || AudioFX.loudSource == "파일 정보" {
+            useLoudness(est, source: "전에 잰 값", seconds: r.measuredSeconds, ramp: 3)
+        }
+    }
+
+    /// 서버에 올리기: 곡을 떠날 때, 그리고 재생 중 3분마다 (서버에 없는 게 있을 때만).
+    /// 올리기 직전에 서버 기록을 다시 받아 합치므로 다른 기기가 올린 칸을 덮어쓰지 않는다
+    private func pushRemote(force: Bool) {
+        guard let server, server.syncLoudness, AudioFX.wantsMeasure || force,
+              let item = current, let key = recordKey, let r = record,
+              let rp = LoudnessStore.remotePaths(item) else { return }
+        // 아직 서버 기록을 못 받아 봤으면 떠날 때만 올림 (올릴 때 어차피 다시 받아 합침)
+        if remoteState == nil && !force { return }
+        guard r.hasMore(than: remoteState) else { return }
+        guard force || (!remotePushing && Date().timeIntervalSince(remotePushAt) > 180) else { return }
+        remotePushing = true; remotePushAt = Date()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var merged = r
+            let ok = (try? FTPPool.shared.with(server) { c -> Bool in
+                if let d = try? c.download(rp.file, maxBytes: 4 << 20), let rem = LoudnessStore.decode(d) {
+                    merged.merge(rem)
+                    if !merged.hasMore(than: rem) { return true }   // 서버에 이미 다 있음
+                }
+                try? c.makeDir(rp.dir)
+                guard let out = LoudnessStore.encode(merged) else { return false }
+                try c.store(rp.file, data: out)
+                return true
+            }) ?? false
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.remotePushing = false
+                if ok, self.recordKey == key { self.absorbRemote(merged, key: key) }
+            }
+        }
+    }
+
     /// 다시 재기를 누른 파일은 파일 속 리플레이게인 정보도 무시하고 직접 잰다
     private var rgSkipTag = false
 
@@ -427,6 +497,7 @@ final class PlayerEngine: ObservableObject {
         lastCapDB = total
         mergeSegments()
         storeLoudness(force: false)
+        pushRemote(force: false)
         // 지금 가장 정확한 추정: 30초 넘게 쌓인 기록 → 없으면 이번에 잰 값 (기록 평균은 바뀔 때만 계산해 둔 값)
         let rec = recordEstimate
         guard let m = rec ?? AudioFX.measuredLUFS else { return }

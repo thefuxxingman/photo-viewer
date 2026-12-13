@@ -27,6 +27,10 @@ struct ServerConfig: Codable, Identifiable, Hashable {
     var lockWithBiometrics: Bool = false
     /// 잠금 방식: 0 없음, 1 이 기기에서 한 번만, 2 앱을 켤 때마다, 3 열 때마다 (nil = 예전 설정 따름)
     var lockMode: Int? = nil
+    /// 잰 소리 크기를 서버(폴더 안 숨김 폴더 .photoviewer)에도 저장해 다른 기기와 함께 쓰기 (nil = 끔)
+    var saveLoudness: Bool? = nil
+
+    var syncLoudness: Bool { saveLoudness ?? false }
 
     var lock: Int { lockMode ?? (lockWithBiometrics ? 3 : 0) }
 

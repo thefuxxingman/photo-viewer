@@ -63,6 +63,13 @@ struct ServerEditView: View {
                 }
 
                 Section {
+                    Toggle(isOn: Binding(get: { s.syncLoudness }, set: { s.saveLoudness = $0 })) {
+                        Text("측정값 서버에 저장")
+                        Text("잰 소리 크기를 곡이 있는 폴더의 숨김 폴더(.photoviewer)에 곡마다 저장해서, 다른 기기에서도 이어서 써요. 쓰기 권한이 필요해요")
+                    }
+                }
+
+                Section {
                     Button {
                         test()
                     } label: {
@@ -142,15 +149,19 @@ struct ServerEditView: View {
                     let conn = FTPConnection(config: c, password: pw)
                     defer { conn.close() }
                     try conn.connect()
-                    var path = c.rootPathData
-                    if path.last != UInt8(ascii: "/") { path.append(UInt8(ascii: "/")) }
-                    path.append(Data(".photoviewer-write-test".utf8))
-                    try conn.store(path, data: Data("ok".utf8))
-                    do { try conn.delete(path) } catch {
-                        throw FTPError("올리기는 됐지만 지우기는 안 돼요 (\(error.localizedDescription)). 서버에 '.photoviewer-write-test' 파일이 남았을 수 있어요")
+                    var dir = c.rootPathData
+                    if dir.last != UInt8(ascii: "/") { dir.append(UInt8(ascii: "/")) }
+                    dir.append(Data(".photoviewer-write-test".utf8))
+                    var file = dir
+                    file.append(Data("/test".utf8))
+                    // 숨김 폴더 만들기 → 그 안에 파일 올리기 → 파일·폴더 지우기
+                    try conn.makeDir(dir)
+                    try conn.store(file, data: Data("ok".utf8))
+                    do { try conn.delete(file); try conn.removeDir(dir) } catch {
+                        throw FTPError("만들기는 됐지만 지우기는 안 돼요 (\(error.localizedDescription)). 서버에 '.photoviewer-write-test' 폴더가 남았을 수 있어요")
                     }
                 }
-                msg = "✅ 쓰기 가능 — 파일을 올리고 지울 수 있어요. 시작 폴더(\(c.path))에서 확인했어요"
+                msg = "✅ 쓰기 가능 — 폴더 만들기, 파일 올리기·지우기 모두 돼요. 시작 폴더(\(c.path))에서 확인했어요"
             } catch {
                 msg = "❌ 쓰기 안 됨 (읽기 전용일 수 있어요)\n\(error.localizedDescription)"
             }

@@ -20,7 +20,7 @@ struct BrowserView: View {
     @State private var unsupported: RemoteItem?
 
     private var shown: [RemoteItem] {
-        var list = items
+        var list = items.filter { $0.name != LoudnessStore.remoteFolderName }
         if hideOther { list = list.filter { $0.kind != .other } }
         if mediaOnly { list = list.filter { [.folder, .video, .audio, .subtitle].contains($0.kind) } }
         if !search.isEmpty { list = list.filter { $0.name.localizedCaseInsensitiveContains(search) } }
