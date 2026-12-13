@@ -87,6 +87,8 @@ enum AudioFX {
         // 최근 3초 가장 큰 소리 (나가는 소리 기준)
         let op = report.outPeak
         t += op > 0.0001 ? String(format: " · 최대 %.1fdB", 20 * log10(op)) : " · 최대 -∞"
+        // 방금 게인이 바뀌었으면 5초 동안 ▲/▼ 표시
+        if CACurrentMediaTime() - gainChangedAt < 5 { t = (gainChangeUp ? "▲ " : "▼ ") + t }
         let red = report.reduction
         let warn: String? = red < 0.89 ? String(format: "눌림 %.0fdB", 20 * log10(red)) : nil
         return ("dial.medium", t, warn)
@@ -239,6 +241,20 @@ enum AudioFX {
     nonisolated(unsafe) static var shortLUFS: Float?
     /// 처리기가 실제로 주고 있는 이득 (상태 표시용, 천천히 바뀌는 중인 값)
     nonisolated(unsafe) static var appliedDB: Float = 0
+    /// 마지막으로 게인 목표가 바뀐 때·방향 (알약에 ▲▼ 잠깐 표시)
+    nonisolated(unsafe) static var gainChangedAt: CFTimeInterval = 0
+    nonisolated(unsafe) static var gainChangeUp = false
+
+    /// 알약 둘째 줄: 지금 크기 / 파일 평균 / 잰 비율
+    static var secondLine: String? {
+        guard wantsMeasure, CACurrentMediaTime() - tapSeen < 1.5 else { return nil }
+        var parts: [String] = []
+        parts.append(shortLUFS.map { String(format: "지금 %.0f", $0) } ?? "지금 -")
+        parts.append(fileLUFS.map { String(format: "평균 %.0f LUFS", $0) } ?? "평균 재는 중")
+        if loudSource == "파일 정보" { parts.append("파일 정보") }
+        else { parts.append(String(format: "%.0f%% 잼", PlayerEngine.shared.loudCoverage * 100)) }
+        return parts.joined(separator: " · ")
+    }
 
     /// 평균으로 맞춘 이득
     static var rgWantDB: Float {
@@ -902,19 +918,25 @@ struct AudioFXStatus: View {
             let c = AudioFX.compact
             if let c {
                 Button { show = true } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: c.icon).font(.system(size: 11, weight: .bold))
-                        Text(c.text).font(.caption.weight(.semibold).monospacedDigit())
-                        if let warn = c.warn {
-                            Text(warn).font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.orange)
+                    VStack(alignment: .trailing, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Image(systemName: c.icon).font(.system(size: 11, weight: .bold))
+                            Text(c.text).font(.caption.weight(.semibold).monospacedDigit())
+                            if let warn = c.warn {
+                                Text(warn).font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.orange)
+                            }
+                        }
+                        // 둘째 줄: 지금 크기 / 평균 / 잰 비율
+                        if let l2 = AudioFX.secondLine {
+                            Text(l2).font(.caption2.monospacedDigit()).opacity(0.8)
                         }
                     }
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .padding(.horizontal, 12)
+                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, 12).padding(.vertical, 4)
                     .frame(minHeight: 36)
-                    .background(Color.secondary.opacity(0.18), in: Capsule())
-                    .contentShape(Capsule())
+                    .background(Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
+                    .contentShape(RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)

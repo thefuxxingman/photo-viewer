@@ -420,6 +420,10 @@ final class PlayerEngine: ObservableObject {
         // 큰 구간이 나와서 이득이 내려가야 하면 1.5초에 걸쳐 (리미터로 계속 누르지 않게)
         let total = AudioFX.rgGainDB + AudioFX.effBoostDB
         if let last = lastCapDB, total < last - 0.2 { AudioFX.rampSeconds = 1.5 }
+        if let last = lastCapDB, abs(total - last) > 0.2 {
+            AudioFX.gainChangedAt = CACurrentMediaTime()
+            AudioFX.gainChangeUp = total > last
+        }
         lastCapDB = total
         mergeSegments()
         storeLoudness(force: false)

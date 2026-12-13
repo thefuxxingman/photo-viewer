@@ -154,10 +154,21 @@ final class FTPConnection {
         try transfer("RETR", arg: path, offset: offset, handler: handler)
     }
 
+    /// 파일 올리기 (STOR). 같은 이름이 있으면 덮어쓴다
+    func store(_ path: Data, data: Data) throws {
+        try transfer("STOR", arg: path, offset: 0, upload: data) { _ in true }
+    }
+
+    /// 파일 지우기 (DELE)
+    func delete(_ path: Data) throws {
+        let r = try send("DELE", path)
+        guard r.code == 250 || r.code == 200 else { throw FTPError("지우기 실패: \(r.text)") }
+    }
+
     // MARK: 데이터 전송 공통
 
     @discardableResult
-    private func transfer(_ verb: String, arg: Data?, offset: Int64,
+    private func transfer(_ verb: String, arg: Data?, offset: Int64, upload: Data? = nil,
                           handler: (UnsafeBufferPointer<UInt8>) -> Bool) throws -> Bool {
         let (di, dout) = try openDataStreams()
         var dataTLS: FTPTLS?
@@ -217,6 +228,27 @@ final class FTPConnection {
                 throw FTPError("데이터 연결 TLS 실패: \(box.error?.localizedDescription ?? "")")
             }
             dataTLS = t
+        }
+
+        // 올리기: 데이터 연결로 내용을 다 쓰고 닫으면, 서버가 226으로 완료를 알려 준다
+        if let upload {
+            let bytes = [UInt8](upload)
+            var off = 0
+            while off < bytes.count {
+                let n: Int
+                if let t = dataTLS {
+                    n = (try? bytes.withUnsafeBytes { try t.write($0.baseAddress! + off, bytes.count - off) }) ?? -1
+                } else {
+                    n = bytes.withUnsafeBufferPointer { dout.write($0.baseAddress! + off, maxLength: bytes.count - off) }
+                }
+                if n <= 0 { closeData(); _ = try? readResponse(); throw FTPError("올리기 실패 (쓰기 오류)") }
+                off += n
+            }
+            closeData()
+            let done = try readResponse()
+            guard done.code == 226 || done.code == 250 else { throw FTPError("올리기 실패: \(done.text)") }
+            lastUsed = Date()
+            return true
         }
 
         var buf = [UInt8](repeating: 0, count: 128 * 1024)

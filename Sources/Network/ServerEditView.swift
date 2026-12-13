@@ -9,6 +9,8 @@ struct ServerEditView: View {
     @State private var portText: String
     @State private var testing = false
     @State private var testResult: String?
+    @State private var writeTesting = false
+    @State private var writeResult: String?
     private let isNew: Bool
 
     init(server: ServerConfig) {
@@ -74,6 +76,18 @@ struct ServerEditView: View {
                     if let testResult {
                         Text(testResult).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                     }
+                    // 서버에 파일을 올릴 수 있는지: 작은 임시 파일을 올렸다가 바로 지운다
+                    Button { writeTest() } label: {
+                        HStack {
+                            Text("쓰기 권한 확인")
+                            Spacer()
+                            if writeTesting { ProgressView() }
+                        }
+                    }
+                    .disabled(writeTesting || s.host.isEmpty)
+                    if let writeResult {
+                        Text(writeResult).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                 }
 
                 if !isNew {
@@ -114,6 +128,35 @@ struct ServerEditView: View {
     private func save() {
         store.upsert(normalized(), password: password)
         dismiss()
+    }
+
+    private func writeTest() {
+        let c = normalized()
+        let pw = password
+        writeTesting = true
+        writeResult = nil
+        Task {
+            var msg: String
+            do {
+                try await runBlocking {
+                    let conn = FTPConnection(config: c, password: pw)
+                    defer { conn.close() }
+                    try conn.connect()
+                    var path = c.rootPathData
+                    if path.last != UInt8(ascii: "/") { path.append(UInt8(ascii: "/")) }
+                    path.append(Data(".photoviewer-write-test".utf8))
+                    try conn.store(path, data: Data("ok".utf8))
+                    do { try conn.delete(path) } catch {
+                        throw FTPError("올리기는 됐지만 지우기는 안 돼요 (\(error.localizedDescription)). 서버에 '.photoviewer-write-test' 파일이 남았을 수 있어요")
+                    }
+                }
+                msg = "✅ 쓰기 가능 — 파일을 올리고 지울 수 있어요. 시작 폴더(\(c.path))에서 확인했어요"
+            } catch {
+                msg = "❌ 쓰기 안 됨 (읽기 전용일 수 있어요)\n\(error.localizedDescription)"
+            }
+            writeResult = msg
+            writeTesting = false
+        }
     }
 
     private func test() {
