@@ -105,8 +105,11 @@ enum AudioFX {
             if let f = fileLUFS {
                 rows.append(("리플레이 게인", String(format: "%+.1fdB", rgGainDB)))
                 rows.append(("파일 평균", String(format: "%.0f LUFS · %@", f, loudSource)))
-                if rgGainDB < rgWantDB - 0.5, let m = maxShortLUFS {
-                    rows.append(("큰 구간 대비", String(format: "%.1fdB 낮춤 (가장 큰 구간 %.0f LUFS)", rgWantDB - rgGainDB, m)))
+                if rgGainDB < rgWantDB - 0.5 {
+                    var why: [String] = []
+                    if let m = maxShortLUFS, -8 - m < rgWantDB - 0.5 { why.append(String(format: "큰 구간 %.0f LUFS", m)) }
+                    if let c = peakCapDB, c < rgWantDB - 0.5, let p = peak3 { why.append(String(format: "큰 순간 %.0fdB", 20 * log10(p))) }
+                    rows.append(("낮춘 이유", String(format: "%.1fdB 낮춤 · ", rgWantDB - rgGainDB) + why.joined(separator: ", ")))
                 }
             } else {
                 rows.append(("리플레이 게인", "처음 듣는 파일 · 재는 중 \(Int(measuredSeconds))/30초 (그동안 그대로)"))
@@ -207,12 +210,25 @@ enum AudioFX {
         return max(-12, min(30, rgTarget - f))
     }
 
-    /// 실제 리플레이 게인: 평균으로 맞추되, 가장 큰 구간이 -8 LUFS를 넘지 않을 만큼만
-    /// (조용한 파일을 크게 올렸는데 중간에 큰 부분이 나오면, 리미터로 계속 누르는 대신 이득 자체를 낮춘다)
+    /// 지금까지 나온 큰 순간들 중 세 번째로 큰 최대치 (0~1). 한 번 튄 '딱' 소리 하나는 무시하고, 여러 번 나온 큰 소리 기준
+    nonisolated(unsafe) static var peak3: Float?
+    /// 리미터가 맡아도 되는 양: 큰 순간을 이만큼까지만 누르게 하고, 그 이상은 이득 자체를 낮춘다
+    static let limiterAllowance: Float = 6
+
+    /// 피크 기준 상한 (dB): 이만큼 넘게 올리면 리미터가 6dB 넘게 눌러야 함
+    static var peakCapDB: Float? {
+        guard let p = peak3, p > 0.0001 else { return nil }
+        return -20 * log10(p) + limiterAllowance
+    }
+
+    /// 실제 리플레이 게인: 평균으로 맞추되
+    /// ① 가장 큰 3초 구간이 -8 LUFS를 넘지 않을 만큼, ② 큰 순간들을 리미터가 6dB 넘게 누르지 않을 만큼만
+    /// (조용한 파일을 크게 올렸는데 큰 부분이 나오면, 리미터로 계속 누르는 대신 이득 자체를 낮춘다)
     static var rgGainDB: Float {
         guard rgOn, fileLUFS != nil else { return 0 }
         var g = rgWantDB
         if let m = maxShortLUFS { g = min(g, max(-12, -8 - m)) }
+        if let c = peakCapDB { g = min(g, max(-12, c)) }
         return g
     }
 
@@ -222,6 +238,7 @@ enum AudioFX {
         guard want > 0, let f = fileLUFS else { return want }
         var g = min(want, -9 - (f + rgGainDB))
         if let m = maxShortLUFS { g = min(g, -5 - (m + rgGainDB)) }
+        if let c = peakCapDB { g = min(g, c - rgGainDB) }
         return max(0, g)
     }
 
@@ -367,6 +384,8 @@ private final class FXContext {
     var subAcc: Float = 0, subN = 0
     var blocks: [Float] = []       // 400ms 묶음 평균 제곱 (75% 겹침)
     var shortHist: [Float] = []    // 3초 크기용 100ms 조각
+    var subPeak: Float = 0         // 이번 100ms 조각의 최대치 (원래 소리)
+    var top3: [Float] = []         // 조각 최대치 중 큰 것 3개
     var measGen = -1
     var gainCur: Float = 1
     // 미리 보고 누르는 리미터: 소리를 5ms 늦게 내보내면서 넘칠 부분을 미리 보고 부드럽게 줄인다
@@ -391,6 +410,12 @@ private final class FXContext {
         }
         if subPower.count > 8 { subPower.removeFirst(subPower.count - 4) }
         AudioFX.measuredSeconds += 0.1
+        // 큰 순간 3개 기록 (세 번째 것을 기준으로: 한 번 튄 소리는 무시)
+        if subPeak > (top3.count < 3 ? 0 : top3[2]) {
+            top3.append(subPeak); top3.sort(by: >); if top3.count > 3 { top3.removeLast() }
+            if top3.count == 3 { AudioFX.peak3 = max(AudioFX.peak3 ?? 0, top3[2]) }
+        }
+        subPeak = 0
         // 3초 크기 (최근 30조각)
         shortHist.append(subPower.last ?? 0)
         if shortHist.count > 30 { shortHist.removeFirst() }
@@ -458,6 +483,7 @@ private final class FXContext {
         if measGen != AudioFX.measureGen {
             measGen = AudioFX.measureGen
             subPower.removeAll(); blocks.removeAll(); shortHist.removeAll(); subAcc = 0; subN = 0
+            top3.removeAll(); subPeak = 0
             AudioFX.shortLUFS = nil
             AudioFX.measuredLUFS = nil; AudioFX.measuredSeconds = 0
             gainCur = AudioFX.totalGainLin
@@ -522,6 +548,7 @@ private final class FXContext {
                 let kl = kHP.run(kShelf.run(l, ch: 0), ch: 0)
                 let kr = R != nil ? kHP.run(kShelf.run(r, ch: 1), ch: 1) : kl
                 subAcc += kl * kl + (R != nil ? kr * kr : 0)
+                subPeak = max(subPeak, abs(l), abs(r))
                 subN += 1
                 if subN >= subLen { closeSub() }
             }

@@ -246,7 +246,7 @@ final class PlayerEngine: ObservableObject {
         if !keepMeasuring { AudioFX.measureGen &+= 1 }
         AudioFX.fileLUFS = nil
         AudioFX.loudSource = ""
-        if !keepMeasuring { AudioFX.maxShortLUFS = nil }
+        if !keepMeasuring { AudioFX.maxShortLUFS = nil; AudioFX.peak3 = nil }
         lastCapDB = nil
         AudioFX.rampSeconds = 0.05
         loudBaseSeconds = 0; loudChangedAt = 0; raisedOnce = false; storedSeconds = 0
@@ -255,6 +255,7 @@ final class PlayerEngine: ObservableObject {
             storedSeconds = UserDefaults.standard.double(forKey: k + ".s")
             // 전에 들을 때 나왔던 가장 큰 구간도 기억 (처음부터 그 대비로)
             if let mx = UserDefaults.standard.object(forKey: k + ".max") as? Double { AudioFX.maxShortLUFS = max(AudioFX.maxShortLUFS ?? -200, Float(mx)) }
+            if let pk = UserDefaults.standard.object(forKey: k + ".pk") as? Double { AudioFX.peak3 = max(AudioFX.peak3 ?? 0, Float(pk)) }
             if storedSeconds == 0 { storedSeconds = 120 }   // 예전 버전에서 2분 재서 저장한 값
             useLoudness(Float(v), source: "전에 잰 값", seconds: storedSeconds, ramp: 0.05)
             return
@@ -293,6 +294,7 @@ final class PlayerEngine: ObservableObject {
         UserDefaults.standard.set(Double(v), forKey: k)
         UserDefaults.standard.set(storedSeconds, forKey: k + ".s")
         if let mx = AudioFX.maxShortLUFS { UserDefaults.standard.set(Double(mx), forKey: k + ".max") }
+        if let pk = AudioFX.peak3 { UserDefaults.standard.set(Double(pk), forKey: k + ".pk") }
     }
 
     /// 파일 속 'REPLAYGAIN_TRACK_GAIN' (mp3 ID3 TXXX, m4a iTunes 자유 항목 등)
