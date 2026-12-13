@@ -11,6 +11,8 @@ struct BrowserView: View {
     @State private var error: String?
     /// 열 수 없는 형식도 목록에 흐리게 보여 준다 (메뉴에서 숨길 수 있음)
     @AppStorage("ftpHideOther") private var hideOther = false
+    /// 영상·음악·자막(과 폴더)만 보기
+    @AppStorage("ftpMediaOnly") private var mediaOnly = false
     @State private var opened: OpenedFile?
     @State private var cantOpen: RemoteItem?
     @State private var sortByDate = false
@@ -20,6 +22,7 @@ struct BrowserView: View {
     private var shown: [RemoteItem] {
         var list = items
         if hideOther { list = list.filter { $0.kind != .other } }
+        if mediaOnly { list = list.filter { [.folder, .video, .audio, .subtitle].contains($0.kind) } }
         if !search.isEmpty { list = list.filter { $0.name.localizedCaseInsensitiveContains(search) } }
         return list.sorted { a, b in
             if a.isDirectory != b.isDirectory { return a.isDirectory }
@@ -64,6 +67,7 @@ struct BrowserView: View {
             ToolbarItem(placement: .topBarLeading) { SidebarButton() }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
+                    Toggle("미디어/자막만 보기", isOn: $mediaOnly)
                     Toggle("열 수 없는 파일 숨기기", isOn: $hideOther)
                     Toggle("최신순 정렬", isOn: $sortByDate)
                     Button { Task { await load() } } label: { Label("새로고침", systemImage: "arrow.clockwise") }

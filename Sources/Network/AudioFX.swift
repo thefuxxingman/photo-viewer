@@ -308,7 +308,8 @@ struct AudioFXMenu: View {
                     .menuActionDismissBehavior(.disabled)
                 if boost > 100 {
                     Picker(selection: $boost) {
-                        ForEach([125, 150, 175, 200], id: \.self) { Text("\($0)%").tag($0) }
+                        // 고른 것은 ✓ 표시 (검은 미리보기 위에 메뉴가 겹치면 선택 표시가 잘 안 보여서)
+                        ForEach([125, 150, 175, 200], id: \.self) { Text(mark($0 == boost) + "\($0)%").tag($0) }
                     } label: { EmptyView() }
                     .pickerStyle(.palette)
                     .menuActionDismissBehavior(.disabled)
@@ -323,7 +324,7 @@ struct AudioFXMenu: View {
                     .menuActionDismissBehavior(.disabled)
                 if widen > 0 {
                     Picker(selection: $widen) {
-                        ForEach(1..<4, id: \.self) { Text(widenNames[$0]).tag($0) }
+                        ForEach(1..<4, id: \.self) { Text(mark($0 == widen) + widenNames[$0]).tag($0) }
                     } label: { EmptyView() }
                     .pickerStyle(.palette)
                     .menuActionDismissBehavior(.disabled)
@@ -358,6 +359,9 @@ struct AudioFXMenu: View {
     }
 }
 
+/// 가로로 나열된 옵션에서 고른 것 앞에 붙이는 표시
+func mark(_ on: Bool) -> String { on ? "✓ " : "" }
+
 /// 켜기/끄기 ↔ 값 (끄면 마지막 값을 기억해 두었다가 켤 때 되살림)
 func onOff(_ value: Binding<Int>, last: Binding<Int>, off: Int) -> Binding<Bool> {
     Binding(get: { value.wrappedValue != off },
@@ -383,7 +387,7 @@ struct OneEarMenu: View {
             }
             if oneEar > 0 {
                 Picker(selection: $amt) {
-                    Text("50%").tag(50); Text("75%").tag(75); Text("100%").tag(100)
+                    ForEach([50, 75, 100], id: \.self) { Text((amt == $0 ? "✓ " : "") + "\($0)%").tag($0) }
                 } label: { EmptyView() }
                 .pickerStyle(.palette)
             }
