@@ -294,7 +294,11 @@ final class PlayerEngine: ObservableObject {
         }
         if let mx = AudioFX.maxShortLUFS, mx > (r.maxShort ?? -200) { r.maxShort = mx; changed = true }
         if let pk = AudioFX.peak3, pk > (r.peak3 ?? 0) { r.peak3 = pk; changed = true }
-        if changed { record = r; recordDirty = true }
+        if changed {
+            record = r; recordDirty = true
+            // 10초 칸을 다 잴 때마다 바로 파일에 저장 (앱이 갑자기 꺼져도 잰 칸은 남게)
+            if let k = recordKey { LoudnessStore.save(r, k); recordDirty = false; recordSavedAt = Date() }
+        }
     }
 
     /// 기록 저장 (30초마다, 그리고 파일을 떠날 때)
@@ -307,10 +311,11 @@ final class PlayerEngine: ObservableObject {
         recordSavedAt = Date()
     }
 
-    /// 파일 전체 중 잰 비율 (0~1)
+    /// 파일 전체 중 잰 비율 (0~1). 끝의 10초가 안 되는 자투리 칸은 셀 수 없어서 온전한 칸 수 기준
     var loudCoverage: Double {
         guard let r = record, duration > 0 else { return 0 }
-        return min(1, r.measuredSeconds / duration)
+        let full = max(1, Int(duration / LoudRecord.segSeconds))
+        return min(1, Double(r.measuredSegments) / Double(full))
     }
 
     /// 이 파일 크기 다시 재기: 기록 지우고 처음부터 (30초 동안은 원래 크기)
@@ -396,7 +401,8 @@ final class PlayerEngine: ObservableObject {
         let basis = rec != nil ? (record?.measuredSeconds ?? 0) : AudioFX.measuredSeconds
         let secs = AudioFX.measuredSeconds
         if let used = AudioFX.fileLUFS {
-            let whole = loudCoverage >= 0.9 && AudioFX.loudSource == "전에 잰 값"
+            // 온전한 칸을 전부 잰 기록이면 더 고치지 않는다
+            let whole = loudCoverage >= 1 && AudioFX.loudSource == "전에 잰 값"
             guard loudBaseSeconds.isFinite, !whole, secs - loudChangedAt > 10 else { return }
             if m > used + 2 {
                 useLoudness(m, source: "재생하며 잰 값", seconds: basis, ramp: 10)
