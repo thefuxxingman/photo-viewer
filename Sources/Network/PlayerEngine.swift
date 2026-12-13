@@ -258,6 +258,8 @@ final class PlayerEngine: ObservableObject {
     private var recordSavedAt = Date.distantPast
     /// 기록의 평균 (기록이 바뀔 때만 다시 계산)
     private var recordEstimate: Float?
+    /// 실시간 측정 평균 (화면용): 30초 넘게 쌓인 기록 → 없으면 이번 재생에서 잰 값
+    var liveLUFS: Float? { recordEstimate ?? AudioFX.measuredLUFS }
 
     /// 잰 구간 지도 (효과 상세 화면용)
     func loudMap() -> (measured: [Bool], total: Int, position: Double, gaps: [(Int, Int)])? {

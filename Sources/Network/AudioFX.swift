@@ -115,7 +115,11 @@ enum AudioFX {
             if let f = fileLUFS {
                 rows.append(("리플레이 게인", String(format: "%+.1fdB · %@ (목표 %.0f LUFS, 리미터 %.0fdB까지)", rgGainDB, stepName, rgTarget, limiterAllowance)))
                 let cov = PlayerEngine.shared.loudCoverage
-                rows.append(("파일 평균", String(format: "%.1f LUFS · %@", f, loudSource) + (loudSource == "파일 정보" ? "" : String(format: " · 전체의 %.0f%% 측정 완료", cov * 100))))
+                // 측정 평균은 실시간, 게인 기준은 2dB·3dB 넘게 달라질 때만 바뀐다
+                if let live = PlayerEngine.shared.liveLUFS {
+                    rows.append(("측정 평균", String(format: "%.1f LUFS · 전체의 %.0f%% 측정 완료", live, cov * 100)))
+                }
+                rows.append(("게인 기준", String(format: "%.1f LUFS · %@", f, loudSource)))
                 if rgGainDB < rgWantDB - 0.5 {
                     var why: [String] = []
                     if let m = maxShortLUFS, -8 - m < rgWantDB - 0.5 { why.append(String(format: "큰 구간 %.0f LUFS", m)) }
@@ -252,7 +256,7 @@ enum AudioFX {
         guard wantsMeasure, CACurrentMediaTime() - tapSeen < 1.5 else { return nil }
         var parts: [String] = []
         parts.append(shortLUFS.map { String(format: "LUFS %.0f", $0) } ?? "LUFS -")
-        parts.append(fileLUFS.map { String(format: "평균 %.0f", $0) } ?? "평균 측정 중")
+        parts.append(PlayerEngine.shared.liveLUFS.map { String(format: "평균 %.0f", $0) } ?? "평균 측정 중")
         if loudSource == "파일 정보" { parts.append("파일 정보") }
         else { parts.append(String(format: "%.0f%% 완료", PlayerEngine.shared.loudCoverage * 100)) }
         return parts.joined(separator: " • ")
