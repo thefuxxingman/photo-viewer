@@ -339,11 +339,9 @@ struct AudioPlayerScreen: View {
             HStack(spacing: 10) {
                 SpeedMenu()
                 ABRepeatButton()
-                Spacer()
-                if engine.subtitle != nil {
-                    Text(pip.isActive ? "PiP 자막 표시 중" : "홈으로 나가면 PiP로 자막 표시")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
+                Spacer(minLength: 8)
+                // 음향 효과 상태 (1초마다 갱신)
+                AudioFXStatus()
             }
             .padding(.horizontal)
             .padding(.bottom, 8)

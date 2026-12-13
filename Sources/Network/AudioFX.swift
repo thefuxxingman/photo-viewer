@@ -69,7 +69,7 @@ enum AudioFX {
         guard CACurrentMediaTime() - tapSeen < 1.5 else { return "⚠️ 효과 처리기가 아직 작동하지 않아요 (재생 중에 확인)" }
         func db(_ v: Float) -> String { v <= 0.0001 ? "-∞" : String(format: "%.1f", 20 * log10(v)) }
         let r = report
-        let gain = 20 * log10(Double(boost)) + Double(rgGainDB ?? 0)
+        let gain = 20 * log10(Double(boost)) + Double(rgOn ? (rgGainDB ?? 0) : 0)
         // 지금 켜져 있는 효과 이름 (볼륨 키우기를 꺼도 다른 효과 때문에 처리기는 돌 수 있다)
         var on: [String] = []
         if boost > 1.001 { on.append("볼륨 \(Int((boost * 100).rounded()))%") }
@@ -85,7 +85,7 @@ enum AudioFX {
         if r.reduction < 0.9 { s += " · 넘쳐서 \(db(r.reduction))dB 눌림" }
         if rgOn {
             if let g = rgGainDB {
-                s += String(format: "\n크기 맞추기 %+.1fdB (%@)", g, rgSource)
+                s += String(format: "\n크기 맞추기 %+.1fdB (%@, 원래 %.1f LUFS)", g, rgSource, rgTarget - g)
             } else {
                 s += "\n크기 맞추기: 처음 듣는 파일이라 재는 중 \(formatTime(measuredSeconds)) / 2:00 (그동안은 그대로)"
             }
@@ -114,7 +114,8 @@ enum AudioFX {
     static func setLoudness(_ lufs: Float, source: String, slow: Bool) {
         rgSource = source
         rgSlow = slow
-        rgGainDB = max(-12, min(12, rgTarget - lufs))
+        // 아주 작게 녹음된 파일(ASMR 등)도 충분히 올라오게 +20dB까지 (넘치는 건 리미터가 막음)
+        rgGainDB = max(-12, min(20, rgTarget - lufs))
     }
 
     static var needsTap: Bool { eq != .off || level || widen || oneEar != 0 || boost > 1.001 || rgOn }
@@ -478,8 +479,6 @@ struct AudioFXMenu: View {
                     .pickerStyle(.palette)
                     .menuActionDismissBehavior(.disabled)
                 }
-                // 처리기 상태 (메뉴를 열 때 기준)
-                Text(AudioFX.statusLine)
             }
             Section {
                 Toggle(isOn: onOff($rg, last: $rgLast, off: 0)) {
@@ -594,5 +593,20 @@ struct OneEarMenu: View {
         }
         .onChange(of: oneEar) { AudioFX.reload() }
         .onChange(of: amt) { AudioFX.reload() }
+    }
+}
+
+
+/// 음악 재생 화면 오른쪽 아래: 지금 음향 효과가 어떻게 돌고 있는지 (1초마다)
+struct AudioFXStatus: View {
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            Text(AudioFX.statusLine)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(4)
+                .minimumScaleFactor(0.8)
+        }
     }
 }
