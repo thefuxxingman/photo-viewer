@@ -442,7 +442,8 @@ private final class FXContext {
     var kReady = false
     var subPower: [Float] = []     // 100ms 조각별 평균 제곱
     var subAcc: Float = 0, subN = 0
-    var blocks: [Float] = []       // 400ms 묶음 평균 제곱 (75% 겹침)
+    var sessHist = [UInt32](repeating: 0, count: 700)   // 이번 재생에서 잰 묶음 크기 분포 (크기 고정 = 메모리 새로 안 잡음)
+    var blockCount = 0
     var shortHist: [Float] = []    // 3초 크기용 100ms 조각
     var subPeak: Float = 0         // 이번 100ms 조각의 최대치 (원래 소리)
     var curSeg = -1                // 지금 재고 있는 10초 칸
@@ -473,7 +474,8 @@ private final class FXContext {
         if subPower.count >= 4 {
             let n = subPower.count
             let p = (subPower[n - 1] + subPower[n - 2] + subPower[n - 3] + subPower[n - 4]) / 4
-            blocks.append(p)
+            if let b = LoudRecord.bin(p) { sessHist[b] &+= 1 }
+            blockCount += 1
             // 파일의 어느 10초 칸인지 기록: 칸을 다 채우면 넘기고, 건너뛰어서 반쯤 잰 칸은 버린다
             let seg = Int(AudioFX.mediaTime / LoudRecord.segSeconds)
             if seg != curSeg {
@@ -503,19 +505,10 @@ private final class FXContext {
             // 3초를 다 채운 뒤부터, 지금까지 가장 큰 구간 기록
             if shortHist.count == 30, st > (AudioFX.maxShortLUFS ?? -200) { AudioFX.maxShortLUFS = st }
         }
-        if blocks.count % 10 == 0 { AudioFX.measuredLUFS = integrated() }
+        if blockCount % 10 == 0 { AudioFX.measuredLUFS = sessHist.withUnsafeBufferPointer { LoudRecord.integrated($0) } }
     }
 
     /// 게이트를 거친 전체 크기 (LUFS): -70 미만 버림 → 평균보다 10 낮은 것 버림
-    private func integrated() -> Float? {
-        func lufs(_ p: Float) -> Float { -0.691 + 10 * log10f(max(p, 1e-12)) }
-        let abs = blocks.filter { lufs($0) > -70 }
-        guard !abs.isEmpty else { return nil }
-        let rel = lufs(abs.reduce(0, +) / Float(abs.count)) - 10
-        let gated = abs.filter { lufs($0) > rel }
-        guard !gated.isEmpty else { return nil }
-        return lufs(gated.reduce(0, +) / Float(gated.count))
-    }
 
     func prepare(_ f: AudioStreamBasicDescription) {
         sampleRate = Float(f.mSampleRate > 0 ? f.mSampleRate : 44100)
@@ -574,7 +567,9 @@ private final class FXContext {
         // 파일이 바뀌었으면 측정 새로 시작
         if measGen != AudioFX.measureGen {
             measGen = AudioFX.measureGen
-            subPower.removeAll(); blocks.removeAll(); shortHist.removeAll(); subAcc = 0; subN = 0
+            subPower.removeAll(keepingCapacity: true); shortHist.removeAll(keepingCapacity: true); subAcc = 0; subN = 0
+            for i in 0..<sessHist.count { sessHist[i] = 0 }
+            blockCount = 0
             top3.removeAll(); subPeak = 0
             curSeg = -1; segBlocks.removeAll()
             AudioFX.shortLUFS = nil
@@ -736,6 +731,7 @@ struct AudioFXMenu: View {
     @AppStorage("fxBoostPLast") private var boostLast = 150
 
     private let widenNames = ["끄기", "약하게", "보통", "강하게"]
+    @State private var confirmClear = false
 
     var body: some View {
         Menu {
@@ -805,10 +801,22 @@ struct AudioFXMenu: View {
                     .menuActionDismissBehavior(.disabled)
                 }
             }
+            Section {
+                Button(role: .destructive) { confirmClear = true } label: {
+                    Label("모든 파일의 잰 값 지우기…", systemImage: "trash")
+                }
+            }
         } label: {
             Image(systemName: (spatial || eq != 0 || level || widen > 0 || boost > 100 || rg != 0) ? "dial.high.fill" : "dial.low")
                 .font(.title3)
                 .frame(width: 40, height: 40).contentShape(Rectangle())
+        }
+        .confirmationDialog("모든 파일의 잰 값을 지울까요?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("지우기 (\(ByteCountFormatter.string(fromByteCount: Int64(LoudnessStore.totalBytes), countStyle: .file)))", role: .destructive) {
+                LoudnessStore.removeAll(); PlayerEngine.shared.resetLoudness()
+            }
+        } message: {
+            Text("리플레이 게인이 곡마다 잰 크기 기록이 모두 지워지고, 다음에 들을 때 처음부터 다시 재요.")
         }
         .onChange(of: spatial) { AudioFX.reload() }
         .onChange(of: eq) { AudioFX.reload() }
@@ -922,6 +930,7 @@ struct AudioFXStatus: View {
 struct AudioFXDetail: View {
     var body: some View {
         VStack(spacing: 0) { content }
+            .environmentObject(PlayerEngine.shared)
     }
 
     @ViewBuilder private var content: some View {
@@ -938,6 +947,10 @@ struct AudioFXDetail: View {
             .padding(16)
             .frame(width: 290, alignment: .leading)
         }
+        // 잰 구간 지도
+        if (AudioFX.rgOn || AudioFX.boostOn), AudioFX.loudSource != "파일 정보" {
+            CoverageStrip().padding(.horizontal, 16).padding(.bottom, 12)
+        }
         // 이 파일 다시 재기: 기억해 둔 크기·큰 구간·큰 순간 값을 지우고 처음부터
         if AudioFX.rgOn || AudioFX.boostOn {
             Button(role: .destructive) { PlayerEngine.shared.resetLoudness() } label: {
@@ -947,14 +960,58 @@ struct AudioFXDetail: View {
             }
             .buttonStyle(.bordered)
             .padding(.horizontal, 16)
-            Button { LoudnessStore.removeAll(); PlayerEngine.shared.resetLoudness() } label: {
-                Text("모든 파일의 잰 값 지우기 (\(ByteCountFormatter.string(fromByteCount: Int64(LoudnessStore.totalBytes), countStyle: .file)))")
-                    .font(.caption)
-                    .frame(maxWidth: .infinity)
+            Color.clear.frame(height: 16)
+        }
+    }
+}
+
+
+/// 파일에서 어느 10초 칸을 쟀는지 한 줄 막대로 (채워진 곳 = 잰 곳, 흰 세로선 = 지금 위치).
+/// 빈 곳이 두 군데 이하면 시간까지, 그 이상이면 개수만. 누르면 첫 빈 곳으로 이동
+struct CoverageStrip: View {
+    @EnvironmentObject private var engine: PlayerEngine
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let info = engine.loudMap()
+            if let info, info.total > 0 {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("잰 구간").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(String(format: "%.0f%%", Double(info.measured.filter { $0 }.count) / Double(info.total) * 100))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    Canvas { ctx, size in
+                        let w = size.width / CGFloat(info.total)
+                        ctx.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 3), with: .color(.secondary.opacity(0.2)))
+                        var i = 0
+                        while i < info.total {
+                            guard info.measured[i] else { i += 1; continue }
+                            var j = i
+                            while j + 1 < info.total && info.measured[j + 1] { j += 1 }
+                            ctx.fill(Path(CGRect(x: CGFloat(i) * w, y: 0, width: CGFloat(j - i + 1) * w, height: size.height)), with: .color(.accentColor))
+                            i = j + 1
+                        }
+                        let x = size.width * CGFloat(min(1, max(0, info.position)))
+                        ctx.fill(Path(CGRect(x: x - 1, y: -2, width: 2, height: size.height + 4)), with: .color(.primary))
+                    }
+                    .frame(height: 8)
+                    let gaps = info.gaps
+                    if gaps.isEmpty {
+                        Text("전부 잼 · 이 값은 정확해요").font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Button { engine.seek(to: Double(gaps[0].0) * LoudRecord.segSeconds) } label: {
+                            Text(gaps.count <= 2
+                                 ? "빈 곳: " + gaps.map { "\(formatTime(Double($0.0) * LoudRecord.segSeconds))~\(formatTime(min(engine.duration, Double($0.1 + 1) * LoudRecord.segSeconds)))" }.joined(separator: ", ") + " · 눌러서 이동"
+                                 : "빈 곳 \(gaps.count)군데 · 눌러서 첫 빈 곳으로")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.tint)
+                    }
+                }
             }
-            .buttonStyle(.borderless)
-            .padding([.horizontal, .bottom], 16)
-            .padding(.top, 6)
         }
     }
 }

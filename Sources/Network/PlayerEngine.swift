@@ -247,6 +247,15 @@ final class PlayerEngine: ObservableObject {
     private var recordKey: String?
     private var recordDirty = false
     private var recordSavedAt = Date.distantPast
+    /// 기록의 평균 (기록이 바뀔 때만 다시 계산)
+    private var recordEstimate: Float?
+
+    /// 잰 구간 지도 (효과 상세 화면용)
+    func loudMap() -> (measured: [Bool], total: Int, position: Double, gaps: [(Int, Int)])? {
+        guard let r = record, duration > 0 else { return nil }
+        let total = max(1, Int((duration / LoudRecord.segSeconds).rounded(.up)))
+        return ((0..<total).map { r.has($0) }, total, PlaybackClock.shared.time / duration, r.gaps(total: total))
+    }
 
     /// 새 파일(또는 리플레이 게인·볼륨 키우기를 켰을 때): 측정 기록 → 파일 속 리플레이게인 정보 순으로 찾고, 없으면 재생하며 잰다
     func prepareLoudness(keepMeasuring: Bool = false) {
@@ -261,6 +270,7 @@ final class PlayerEngine: ObservableObject {
         if recordKey != k {
             recordKey = k
             record = LoudnessStore.load(k) ?? LoudRecord()
+            recordEstimate = (record?.measuredSeconds ?? 0) >= 30 ? record?.integrated : nil
             recordDirty = false
             // 예전 버전에서 설정 저장소에 넣어 둔 값은 정리
             for suffix in ["", ".s", ".max", ".pk"] { UserDefaults.standard.removeObject(forKey: k + suffix) }
@@ -298,6 +308,7 @@ final class PlayerEngine: ObservableObject {
         if let pk = AudioFX.peak3, pk > (r.peak3 ?? 0) { r.peak3 = pk; changed = true }
         if changed {
             record = r; recordDirty = true
+            recordEstimate = r.measuredSeconds >= 30 ? r.integrated : nil
             // 10초 칸을 다 잴 때마다 바로 파일에 저장 (앱이 갑자기 꺼져도 잰 칸은 남게)
             if let k = recordKey { LoudnessStore.save(r, k); recordDirty = false; recordSavedAt = Date() }
         }
@@ -331,6 +342,7 @@ final class PlayerEngine: ObservableObject {
         for p in blocks { r.add(power: p) }
         r.mark(i)
         record = r
+        recordEstimate = r.integrated
         if let k = recordKey { LoudnessStore.save(r, k); recordDirty = false; recordSavedAt = Date() }
     }
 
@@ -339,7 +351,7 @@ final class PlayerEngine: ObservableObject {
         guard let item = current, let k = rgKey(item) else { return }
         for suffix in ["", ".s", ".max", ".pk"] { UserDefaults.standard.removeObject(forKey: k + suffix) }
         LoudnessStore.remove(k)
-        record = LoudRecord(); recordKey = k; recordDirty = false
+        record = LoudRecord(); recordKey = k; recordDirty = false; recordEstimate = nil
         rgSkipTag = true
         prepareLoudness()
     }
@@ -411,8 +423,8 @@ final class PlayerEngine: ObservableObject {
         lastCapDB = total
         mergeSegments()
         storeLoudness(force: false)
-        // 지금 가장 정확한 추정: 30초 넘게 쌓인 기록 → 없으면 이번에 잰 값
-        let rec = record.flatMap { $0.measuredSeconds >= 30 ? $0.integrated : nil }
+        // 지금 가장 정확한 추정: 30초 넘게 쌓인 기록 → 없으면 이번에 잰 값 (기록 평균은 바뀔 때만 계산해 둔 값)
+        let rec = recordEstimate
         guard let m = rec ?? AudioFX.measuredLUFS else { return }
         let basis = rec != nil ? (record?.measuredSeconds ?? 0) : AudioFX.measuredSeconds
         let secs = AudioFX.measuredSeconds

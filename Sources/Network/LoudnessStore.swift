@@ -29,29 +29,46 @@ struct LoudRecord: Codable {
 
     /// 묶음 하나 (평균 제곱) 추가
     mutating func add(power p: Float) {
-        let l = -0.691 + 10 * log10(Double(max(p, 1e-12)))
-        guard l > -70 else { return }   // 절대 게이트
-        let i = min(699, max(0, Int((l + 70) * 10)))
-        hist[i] &+= 1
+        if let i = Self.bin(p) { hist[i] &+= 1 }
     }
 
-    /// 게이트를 거친 전체 크기 (BS.1770)
-    var integrated: Float? {
+    /// 묶음 크기 → 분포 칸 번호 (-70 LUFS 이하는 절대 게이트로 버림)
+    static func bin(_ p: Float) -> Int? {
+        let l = -0.691 + 10 * log10f(max(p, 1e-12))
+        guard l > -70 else { return nil }
+        return min(699, max(0, Int((l + 70) * 10)))
+    }
+
+    /// 칸마다 대표 세기 (미리 계산해 두어 매번 거듭제곱하지 않음)
+    static let binPower: [Double] = (0..<700).map { pow(10, ((-70 + (Double($0) + 0.5) / 10) + 0.691) / 10) }
+
+    /// 분포에서 게이트를 거친 전체 크기 (BS.1770). 메모리를 새로 잡지 않아 소리 처리 중에도 안전
+    static func integrated(_ hist: UnsafeBufferPointer<UInt32>) -> Float? {
         var sum = 0.0, n = 0.0
-        for i in 0..<700 where hist[i] > 0 {
-            let l = -70 + (Double(i) + 0.5) / 10
-            sum += pow(10, (l + 0.691) / 10) * Double(hist[i]); n += Double(hist[i])
-        }
+        for i in 0..<700 where hist[i] > 0 { sum += binPower[i] * Double(hist[i]); n += Double(hist[i]) }
         guard n > 0 else { return nil }
         let rel = -0.691 + 10 * log10(sum / n) - 10
+        let start = max(0, min(700, Int(((rel + 70) * 10).rounded(.up))))
         var s2 = 0.0, n2 = 0.0
-        for i in 0..<700 where hist[i] > 0 {
-            let l = -70 + (Double(i) + 0.5) / 10
-            guard l > rel else { continue }
-            s2 += pow(10, (l + 0.691) / 10) * Double(hist[i]); n2 += Double(hist[i])
-        }
+        for i in start..<700 where hist[i] > 0 { s2 += binPower[i] * Double(hist[i]); n2 += Double(hist[i]) }
         guard n2 > 0 else { return nil }
         return Float(-0.691 + 10 * log10(s2 / n2))
+    }
+
+    var integrated: Float? { hist.withUnsafeBufferPointer { Self.integrated($0) } }
+
+    /// 비어 있는(아직 안 잰) 구간들: (시작 칸, 끝 칸) — total은 전체 칸 수
+    func gaps(total: Int) -> [(Int, Int)] {
+        var out: [(Int, Int)] = []
+        var i = 0
+        while i < total {
+            if !has(i) {
+                var j = i
+                while j + 1 < total && !has(j + 1) { j += 1 }
+                out.append((i, j)); i = j + 1
+            } else { i += 1 }
+        }
+        return out
     }
 }
 
