@@ -686,8 +686,8 @@ struct AudioFXStatus: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
-                .lineLimit(4)
-                .minimumScaleFactor(0.8)
+                .lineLimit(7)
+                .minimumScaleFactor(0.75)
         }
     }
 }
