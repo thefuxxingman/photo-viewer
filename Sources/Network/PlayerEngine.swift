@@ -39,6 +39,8 @@ final class PlayerEngine: ObservableObject {
 
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
+    /// 파일을 열고 실제로 소리가 나기 시작할 때까지 (불러오는 중 표시용)
+    @Published private(set) var isLoading = false
     /// 재생 위치. 1초에 10번 바뀌므로 @Published로 두지 않는다 (앱 전체가 다시 그려지지 않게).
     /// 화면에 보여 줄 때는 PlaybackClock.shared를 읽는다
     private(set) var currentTime: Double = 0 {
@@ -150,6 +152,7 @@ final class PlayerEngine: ObservableObject {
         storeLoudness(force: true)
         pushRemote(force: true)
         player.pause()
+        isLoading = false
         player.replaceCurrentItem(with: nil)
         current = nil
         subtitle = nil
@@ -168,6 +171,7 @@ final class PlayerEngine: ObservableObject {
         itemBag.removeAll()
 
         current = item
+        isLoading = true
         subtitle = nil; subtitleText = ""; lyricIndex = nil
         subtitleOffset = 0
         currentTime = 0; duration = 0
@@ -574,6 +578,7 @@ final class PlayerEngine: ObservableObject {
 
     /// 재생 실패: 오류 번호와 파일 속 형식을 같이 알려 준다 (원인 찾기용)
     private func reportFailure(_ error: Error?, asset: AVURLAsset) {
+        isLoading = false
         let ns = error as NSError?
         var code = ns.map { "\($0.code)" } ?? "?"
         if let u = ns?.userInfo[NSUnderlyingErrorKey] as? NSError { code += " / \(u.domain.replacingOccurrences(of: "NSOSStatusErrorDomain", with: "OS")) \(u.code)" }
@@ -817,6 +822,9 @@ final class PlayerEngine: ObservableObject {
             seekTarget = nil
         }
         currentTime = t
+        if isLoading, player.timeControlStatus != .waitingToPlayAtSpecifiedRate, player.currentItem?.status == .readyToPlay {
+            isLoading = false
+        }
         if let a = loopA, let b = loopB, t >= b { seek(to: a) }
         if AudioFX.wantsMeasure { checkMeasured() }
         watchSilence(t)
@@ -835,13 +843,29 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: 잠금화면 / 제어센터 / PiP 상태 동기화
 
+    /// 제어센터·PIP에 알린 마지막 상태. 바뀐 게 없으면 다시 보내지 않는다
+    /// (특히 앨범 그림을 매번 다시 보내면, PIP 창을 그리는 시스템 쪽이 바빠져 PIP를 옮길 때 버벅였다)
+    private var extKey = ""
+    private var extElapsed: Double = 0
+    private var extAt = Date.distantPast
+    private var nowPlayingArt: MPMediaItemArtwork?
+    private var nowPlayingArtSource: UIImage?
+    private var pipStateKey = ""
+
     private func syncExternal() {
         lyricPiP.syncClock(time: currentTime, rate: isPlaying ? rate : 0)
-        lyricPiP.invalidate()
+        let pk = "\(isPlaying)|\(duration)"
+        if pk != pipStateKey { pipStateKey = pk; lyricPiP.invalidate() }
 
-        guard current != nil else { return }
+        guard current != nil else { extKey = ""; return }
         // 사진 동영상이 소리 내며 재생 중이면 그쪽이 제어센터를 쓴다
-        if MainActor.assumeIsolated({ NowPlayingHub.photo != nil }) { return }
+        if MainActor.assumeIsolated({ NowPlayingHub.photo != nil }) { extKey = ""; return }
+        let r = isPlaying ? Double(rate) : 0
+        let key = "\(metaTitle)|\(metaArtist)|\(duration)|\(r)|\(artwork.map { ObjectIdentifier($0).hashValue } ?? 0)"
+        // 같은 상태에서 시간도 예상대로 흘러가고 있으면 보내지 않음 (제어센터는 알아서 시간을 흘린다)
+        let expected = extElapsed + Date().timeIntervalSince(extAt) * r
+        if key == extKey && abs(expected - currentTime) < 1.0 { return }
+        extKey = key; extElapsed = currentTime; extAt = Date()
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: metaTitle,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
@@ -851,7 +875,12 @@ final class PlayerEngine: ObservableObject {
         ]
         if !metaArtist.isEmpty { info[MPMediaItemPropertyArtist] = metaArtist }
         if let art = artwork {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: art.size) { _ in art }
+            // 같은 그림이면 만들어 둔 것을 다시 쓴다
+            if nowPlayingArtSource !== art {
+                nowPlayingArtSource = art
+                nowPlayingArt = MPMediaItemArtwork(boundsSize: art.size) { _ in art }
+            }
+            info[MPMediaItemPropertyArtwork] = nowPlayingArt
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -869,6 +898,7 @@ final class PlayerEngine: ObservableObject {
                 let playing = st != .paused, buffering = st == .waitingToPlayAtSpecifiedRate
                 if self.isPlaying != playing { self.isPlaying = playing }
                 if self.isBuffering != buffering { self.isBuffering = buffering }
+                if st == .paused, self.isLoading, self.player.currentItem?.status == .readyToPlay { self.isLoading = false }
                 self.syncExternal()
             }
             .store(in: &playerBag)

@@ -385,7 +385,7 @@ struct MiniProgress: View {
                     .fontWeight(sc.active ? .bold : .medium)
                     .foregroundStyle(sc.active ? Color.blue : fg.opacity(0.6))
                 Spacer()
-                if engine.isBuffering && !sc.active { LoadingBadge(compact: true).foregroundStyle(fg.opacity(0.7)) }
+                if (engine.isBuffering || engine.isLoading) && !sc.active { LoadingBadge(compact: true).foregroundStyle(fg.opacity(0.7)) }
                 Spacer()
                 Text(formatTime(d)).foregroundStyle(fg.opacity(0.6))
             }

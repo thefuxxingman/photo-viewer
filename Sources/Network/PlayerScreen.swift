@@ -324,7 +324,7 @@ struct AudioPlayerScreen: View {
             }
 
             VStack(spacing: 4) {
-                if engine.isBuffering { LoadingBadge(compact: false).foregroundStyle(.secondary) }
+                if engine.isBuffering || engine.isLoading { LoadingBadge(compact: false).foregroundStyle(.secondary) }
                 // 제목을 탭하면 가사가 지금 줄로 돌아온다
                 Text(engine.metaTitle).font(.title3.weight(.bold)).lineLimit(2).multilineTextAlignment(.center)
                     .onTapGesture { recenter += 1 }
