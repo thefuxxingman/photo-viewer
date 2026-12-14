@@ -10,6 +10,16 @@ final class LocalStreamServer {
         let server: ServerConfig
         let item: RemoteItem
         var size: Int64?
+        /// 지금까지 내보낸 가장 먼 위치 (불러오는 중 % 표시용)
+        var served: Int64 = 0
+    }
+    private var latestToken: String?
+
+    /// 가장 최근에 연 파일을 아이폰이 어디까지 읽어 갔는지 (0~1). 크기를 모르면 nil
+    var loadProgress: Double? {
+        lock.lock(); defer { lock.unlock() }
+        guard let t = latestToken, let e = entries[t], let total = e.size, total > 0, e.served > 0 else { return nil }
+        return min(1, Double(e.served) / Double(total))
     }
 
     private var listener: NWListener?
@@ -70,6 +80,7 @@ final class LocalStreamServer {
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
         lock.lock()
         entries[String(token)] = Entry(server: server, item: item, size: item.size)
+        latestToken = String(token)
         lock.unlock()
         let ext = item.ext.isEmpty ? "bin" : item.ext
         return URL(string: "http://127.0.0.1:\(port)/s/\(token)/media.\(ext)")!
@@ -173,6 +184,10 @@ final class LocalStreamServer {
                     remaining -= Int64(n)
                     let d = patcher.feed(Data(bytes: chunk.baseAddress!, count: n), last: remaining == 0)
                     if !d.isEmpty, !self.sendSync(conn, d) { clientGone = true; return false }
+                    let reached = end - remaining + 1
+                    self.lock.lock()
+                    if let s = self.entries[token]?.served, reached > s { self.entries[token]?.served = reached }
+                    self.lock.unlock()
                     // 파일 끝까지 요청이면 EOF까지 정상 수신 (불필요한 ABOR 방지)
                     return remaining > 0 || end == total - 1
                 }

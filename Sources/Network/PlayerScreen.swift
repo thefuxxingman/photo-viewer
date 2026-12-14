@@ -816,14 +816,20 @@ struct SubtitleMenu: View {
 }
 
 
-/// 불러오는 중 표시
+/// 불러오는 중 표시 (아이폰이 파일을 어디까지 읽었는지 %로)
 struct LoadingBadge: View {
     var compact: Bool
     var body: some View {
-        HStack(spacing: 5) {
-            ProgressView().controlSize(.mini)
-            Text("불러오는 중")
+        TimelineView(.periodic(from: .now, by: 0.3)) { _ in
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                if let p = LocalStreamServer.shared.loadProgress, p < 0.995 {
+                    Text(String(format: "불러오는 중 %.0f%%", p * 100))
+                } else {
+                    Text("불러오는 중")
+                }
+            }
+            .font(compact ? .system(size: 10, weight: .medium).monospacedDigit() : .caption.weight(.medium).monospacedDigit())
         }
-        .font(compact ? .system(size: 10, weight: .medium) : .caption.weight(.medium))
     }
 }
