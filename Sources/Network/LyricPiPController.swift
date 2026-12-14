@@ -38,6 +38,20 @@ final class LyricPiPController: NSObject, ObservableObject {
     private var pool: CVPixelBufferPool?
     private var poolSize: CGSize = .zero
     private var lastBuffer: CVPixelBuffer?
+    /// PIP가 떠 있는 동안 지금 그림을 1초에 5번 다시 넣는다.
+    /// (가사가 안 바뀌어 몇 초씩 그림이 안 들어오면 시스템이 영상이 멈춘 줄 알고 기다리는 상태가 되어
+    ///  PIP 창을 옮길 때 뚝뚝 끊기는 것으로 보여서. 새로 그리지 않고 같은 그림을 다시 보내기만 함)
+    private var heartbeat: Timer?
+    private func startHeartbeat() {
+        heartbeat?.invalidate()
+        let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            guard let self, let pb = self.lastBuffer, self.displayLayer.isReadyForMoreMediaData else { return }
+            self.enqueue(pb)
+        }
+        RunLoop.main.add(t, forMode: .common)
+        heartbeat = t
+    }
+    private func stopHeartbeat() { heartbeat?.invalidate(); heartbeat = nil }
     private var lastSkip = Date.distantPast
 
     /// 앱 밖에서 떠 있던 PIP는, 확대 버튼 없이 앱으로 돌아와도 닫는다
@@ -227,7 +241,8 @@ final class LyricPiPController: NSObject, ObservableObject {
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &fmtDesc)
         guard let fmtDesc else { return }
         let now = timebase.map { CMTimebaseGetTime($0) } ?? .zero
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: now, decodeTimeStamp: .invalid)
+        // 다음 그림이 올 때까지 보여 줄 길이를 적어 둔다 (0.2초마다 같은 그림이 다시 들어옴)
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 5), presentationTimeStamp: now, decodeTimeStamp: .invalid)
         var sbOut: CMSampleBuffer?
         CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb,
                                                  formatDescription: fmtDesc, sampleTiming: &timing, sampleBufferOut: &sbOut)
@@ -288,6 +303,7 @@ extension LyricPiPController: AVPictureInPictureControllerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isActive = true
+            self.startHeartbeat()
             // 앱을 내리면서 저절로 켜진 PIP
             if UIApplication.shared.applicationState != .active { self.closeOnReturn = true }
             self.render(current: self.lastCurrent, next: self.lastNext, previous: self.lastPrev, force: true)
@@ -302,6 +318,7 @@ extension LyricPiPController: AVPictureInPictureControllerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isActive = false
+            self.stopHeartbeat()
             self.closeOnReturn = false
             // PIP에서 앱으로 돌아올 때 재생이 멈추지 않게
             if self.wasPlayingBeforeStop {
