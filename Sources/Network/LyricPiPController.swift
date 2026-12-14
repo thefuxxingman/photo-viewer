@@ -35,6 +35,9 @@ final class LyricPiPController: NSObject, ObservableObject {
     private var lastNext = ""
     private var lastPrev = ""
     private var wasPlayingBeforeStop = false
+    private var pool: CVPixelBufferPool?
+    private var poolSize: CGSize = .zero
+    private var lastBuffer: CVPixelBuffer?
     private var lastSkip = Date.distantPast
 
     /// 앱 밖에서 떠 있던 PIP는, 확대 버튼 없이 앱으로 돌아와도 닫는다
@@ -94,9 +97,14 @@ final class LyricPiPController: NSObject, ObservableObject {
     func syncClock(time: Double, rate: Float) {
         guard let tb = timebase, time.isFinite else { return }
         let cur = CMTimebaseGetTime(tb).seconds
-        if abs(cur - time) > 0.3 || CMTimebaseGetRate(tb) != Float64(rate) {
+        // 조금 어긋난 건 그냥 둔다 (시계를 자주 튀기면 PIP가 화면을 다시 맞추느라 버벅임).
+        // 이동·속도 변경처럼 확실히 바뀐 경우에만 맞춘다
+        let rateChanged = CMTimebaseGetRate(tb) != Float64(rate)
+        if abs(cur - time) > 1.0 || rateChanged {
             CMTimebaseSetTime(tb, time: CMTime(seconds: time, preferredTimescale: 600))
             CMTimebaseSetRate(tb, rate: Float64(rate))
+            // 시계가 뒤로 가면 '미래' 그림이 되어 안 보일 수 있어서, 지금 그림을 새 시각으로 다시 넣는다
+            if abs(cur - time) > 1.0, let pb = lastBuffer { enqueue(pb) }
         }
     }
 
@@ -150,8 +158,21 @@ final class LyricPiPController: NSObject, ObservableObject {
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
         ]
+        // 그림 버퍼를 매번 새로 만들지 않고 돌려 쓴다 (새 버퍼마다 화면 합성 쪽에서 메모리를 새로 잡느라 끊길 수 있음)
+        if pool == nil || poolSize != size {
+            var p: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: 3] as CFDictionary,
+                                    attrs.merging([kCVPixelBufferWidthKey as String: Int(size.width),
+                                                   kCVPixelBufferHeightKey as String: Int(size.height),
+                                                   kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]) { $1 } as CFDictionary,
+                                    &p)
+            pool = p; poolSize = size
+        }
         var pbOut: CVPixelBuffer?
-        CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pbOut)
+        if let pool { CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pbOut) }
+        if pbOut == nil {
+            CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pbOut)
+        }
         guard let pb = pbOut else { return nil }
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
@@ -200,6 +221,7 @@ final class LyricPiPController: NSObject, ObservableObject {
     }
 
     private func enqueue(_ pb: CVPixelBuffer) {
+        lastBuffer = pb
         if displayLayer.status == .failed { displayLayer.flush() }
         var fmtDesc: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &fmtDesc)
