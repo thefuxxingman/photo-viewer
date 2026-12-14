@@ -183,7 +183,7 @@ final class PlayerEngine: ObservableObject {
         }
         AudioSettings.apply(muted: false)   // 앱 소리 설정(독점/섞기)을 따른다
 
-        let url = LocalStreamServer.shared.register(item, server: server)
+        let url = LocalStreamServer.shared.register(item, server: server, prefetch: item.ext == "mp3")
         // MP3는 중간으로 옮길 때 위치를 어림잡아 실제 소리와 시간이 어긋날 수 있어서(가변 비트레이트),
         // 정확한 시간 계산을 켠다 (처음 옮길 때 파일을 앞에서부터 훑느라 조금 늦을 수 있음)
         let precise = item.ext == "mp3"

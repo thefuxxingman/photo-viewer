@@ -324,6 +324,7 @@ struct AudioPlayerScreen: View {
             }
 
             VStack(spacing: 4) {
+                if engine.isBuffering { LoadingBadge(compact: false).foregroundStyle(.secondary) }
                 // 제목을 탭하면 가사가 지금 줄로 돌아온다
                 Text(engine.metaTitle).font(.title3.weight(.bold)).lineLimit(2).multilineTextAlignment(.center)
                     .onTapGesture { recenter += 1 }
@@ -810,6 +811,25 @@ struct SubtitleMenu: View {
         } label: {
             Image(systemName: engine.subtitle == nil ? "captions.bubble" : "captions.bubble.fill").font(.title3)
                 .frame(width: 40, height: 40).contentShape(Rectangle())
+        }
+    }
+}
+
+
+/// 불러오는 중 표시 (MP3를 미리 받는 중이면 받은 비율도)
+struct LoadingBadge: View {
+    var compact: Bool
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.3)) { _ in
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                if let p = LocalStreamServer.shared.prefetchProgress {
+                    Text(String(format: "불러오는 중 %.0f%%", p * 100))
+                } else {
+                    Text("불러오는 중")
+                }
+            }
+            .font(compact ? .system(size: 10, weight: .medium).monospacedDigit() : .caption.weight(.medium).monospacedDigit())
         }
     }
 }
