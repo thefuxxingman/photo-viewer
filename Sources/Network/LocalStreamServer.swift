@@ -10,7 +10,6 @@ final class LocalStreamServer {
         let server: ServerConfig
         let item: RemoteItem
         var size: Int64?
-        var prefetch: StreamPrefetch?
     }
 
     private var listener: NWListener?
@@ -67,42 +66,11 @@ final class LocalStreamServer {
         }
     }
 
-    /// 지금 미리 받는 중인 파일의 진행률 (nil = 미리 받기 안 함 / 다 받음)
-    var prefetchProgress: Double? {
-        lock.lock(); let p = activePrefetch; lock.unlock()
-        guard let p, !p.complete, !p.failed else { return nil }
-        return p.progress
-    }
-    private var activePrefetch: StreamPrefetch?
-
-    /// prefetch: 여러 연결로 나눠 미리 받아 임시 파일에서 내보낼지 (MP3 정확한 시간 계산용)
-    func register(_ item: RemoteItem, server: ServerConfig, prefetch: Bool = false) -> URL {
-        let token = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))
+    func register(_ item: RemoteItem, server: ServerConfig) -> URL {
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
         lock.lock()
-        // 새 파일을 열면 예전에 미리 받던 건 멈추고 임시 파일도 지운다
-        activePrefetch?.cancel(); activePrefetch = nil
-        for k in entries.keys where entries[k]?.prefetch != nil { entries[k]?.prefetch = nil }
-        entries[token] = Entry(server: server, item: item, size: item.size)
+        entries[String(token)] = Entry(server: server, item: item, size: item.size)
         lock.unlock()
-        if prefetch {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let self else { return }
-                var size = item.size
-                if size == nil || size == 0 {
-                    size = (try? FTPPool.shared.with(server) { try $0.size(item.pathData) }) ?? nil
-                }
-                guard let total = size, let p = StreamPrefetch(server: server, item: item, total: total) else { return }
-                self.lock.lock()
-                if self.entries[token] != nil {
-                    self.entries[token]?.size = total
-                    self.entries[token]?.prefetch = p
-                    self.activePrefetch = p
-                    self.lock.unlock()
-                } else {
-                    self.lock.unlock(); p.cancel()
-                }
-            }
-        }
         let ext = item.ext.isEmpty ? "bin" : item.ext
         return URL(string: "http://127.0.0.1:\(port)/s/\(token)/media.\(ext)")!
     }
@@ -189,25 +157,10 @@ final class LocalStreamServer {
         guard sendSync(conn, Data(h.utf8)) else { return conn.cancel() }
         if method == "HEAD" { return close(conn) }
 
-        // 미리 받는 중이면 임시 파일에서 (아직 안 온 부분은 올 때까지 기다림).
-        // 미리 받기가 실패하면 남은 부분은 아래의 서버 직접 받기로 이어서
-        lock.lock(); let pre = entries[token]?.prefetch; lock.unlock()
-        var sentFromCache: Int64 = 0
-        if let pre, method != "HEAD" {
-            var off = start
-            while off <= end {
-                guard let d = pre.read(at: off, max: Int(min(Int64(256 * 1024), end - off + 1))), !d.isEmpty else { break }
-                if !sendSync(conn, d) { return conn.cancel() }
-                off += Int64(d.count)
-            }
-            sentFromCache = off - start
-            if off > end { return close(conn) }
-        }
-
         // 본문: FTP에서 읽어서 흘려보냄.
         // 중간에 FTP 연결이 끊기면 보낸 데까지 이어서 새 연결로 다시 받는다 (최대 3번).
         // 예전엔 그냥 끊어서, AVPlayer가 '열 수 없음'으로 재생을 포기하는 경우가 있었다
-        var remaining = length - sentFromCache
+        var remaining = length
         var clientGone = false
         var attempt = 0
         // HEVC 'hev1' 표기를 'hvc1'로 바꿔서 보낸다 (아이폰은 hev1 표기 MP4의 화면을 못 그림. 크기는 그대로)

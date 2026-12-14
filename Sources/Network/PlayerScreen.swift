@@ -816,20 +816,14 @@ struct SubtitleMenu: View {
 }
 
 
-/// 불러오는 중 표시 (MP3를 미리 받는 중이면 받은 비율도)
+/// 불러오는 중 표시
 struct LoadingBadge: View {
     var compact: Bool
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.3)) { _ in
-            HStack(spacing: 5) {
-                ProgressView().controlSize(.mini)
-                if let p = LocalStreamServer.shared.prefetchProgress {
-                    Text(String(format: "불러오는 중 %.0f%%", p * 100))
-                } else {
-                    Text("불러오는 중")
-                }
-            }
-            .font(compact ? .system(size: 10, weight: .medium).monospacedDigit() : .caption.weight(.medium).monospacedDigit())
+        HStack(spacing: 5) {
+            ProgressView().controlSize(.mini)
+            Text("불러오는 중")
         }
+        .font(compact ? .system(size: 10, weight: .medium) : .caption.weight(.medium))
     }
 }

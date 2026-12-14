@@ -54,6 +54,7 @@ struct ServerListView: View {
 
         }
         .onChange(of: path) { _, p in
+            savePath(p)
             SidebarModel.shared.ftpDepth = p.count
             let r = FTPRouter.shared
             r.currentPath = p
@@ -65,7 +66,7 @@ struct ServerListView: View {
             }
         }
         .onChange(of: FTPRouter.shared.jumpRequest) { _, _ in consumeJump() }
-        .onAppear { consumeJump() }
+        .onAppear { consumeJump(); restorePath() }
         .onChange(of: FTPRouter.shared.pendingOpen) { _, s in
             guard let s else { return }
             FTPRouter.shared.pendingOpen = nil
@@ -90,6 +91,34 @@ struct ServerListView: View {
         let back = FTPRouter.shared.returnTo
         path = req
         FTPRouter.shared.returnTo = back
+    }
+
+    // MARK: 마지막 위치 기억 (FTP 화면을 다시 열면 거기서부터)
+
+    private static let lastPathKey = "ftpLastPath"
+
+    private func savePath(_ p: [BrowseTarget]) {
+        let arr = p.map { ["s": $0.server.id.uuidString, "p": $0.pathData.base64EncodedString(), "t": $0.title] }
+        UserDefaults.standard.set(arr, forKey: Self.lastPathKey)
+    }
+
+    private func restorePath() {
+        guard path.isEmpty, FTPRouter.shared.jumpRequest == nil, FTPRouter.shared.pendingOpen == nil,
+              let arr = UserDefaults.standard.array(forKey: Self.lastPathKey) as? [[String: String]], !arr.isEmpty else { return }
+        var out: [BrowseTarget] = []
+        for d in arr {
+            // 서버 설정은 지금 것으로 (주소·암호 등이 바뀌었을 수 있음). 서버가 지워졌으면 처음 화면
+            guard let id = d["s"], let s = store.servers.first(where: { $0.id.uuidString == id }),
+                  let p = d["p"].flatMap({ Data(base64Encoded: $0) }) else { return }
+            out.append(BrowseTarget(server: s, pathData: p, title: d["t"] ?? ""))
+        }
+        let s = out[0].server
+        guard ServerLock.needsUnlock(s) else { path = out; return }
+        // 잠긴 서버면 Face ID를 거친 뒤에
+        let ctx = LAContext()
+        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "\(s.displayTitle) 열기") { ok, _ in
+            if ok { DispatchQueue.main.async { ServerLock.passed(s); if path.isEmpty { path = out } } }
+        }
     }
 
     private func open(_ s: ServerConfig) {

@@ -37,8 +37,20 @@ final class LyricPiPController: NSObject, ObservableObject {
     private var wasPlayingBeforeStop = false
     private var lastSkip = Date.distantPast
 
+    /// 앱 밖에서 떠 있던 PIP는, 확대 버튼 없이 앱으로 돌아와도 닫는다
+    private var closeOnReturn = false
+
     override init() {
         super.init()
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            if self.pip?.isPictureInPictureActive == true { self.closeOnReturn = true }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.closeOnReturn else { return }
+            self.closeOnReturn = false
+            if let pip = self.pip, pip.isPictureInPictureActive { pip.stopPictureInPicture() }
+        }
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
         var tb: CMTimebase?
@@ -254,6 +266,8 @@ extension LyricPiPController: AVPictureInPictureControllerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isActive = true
+            // 앱을 내리면서 저절로 켜진 PIP
+            if UIApplication.shared.applicationState != .active { self.closeOnReturn = true }
             self.render(current: self.lastCurrent, next: self.lastNext, previous: self.lastPrev, force: true)
         }
     }
@@ -266,6 +280,7 @@ extension LyricPiPController: AVPictureInPictureControllerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isActive = false
+            self.closeOnReturn = false
             // PIP에서 앱으로 돌아올 때 재생이 멈추지 않게
             if self.wasPlayingBeforeStop {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {

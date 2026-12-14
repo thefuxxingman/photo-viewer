@@ -9,6 +9,21 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
     @Published var isActive = false
     private(set) var controller: AVPictureInPictureController?
     private var obs: NSKeyValueObservation?
+    /// 앱 밖에서 떠 있던 PIP는, 확대 버튼 없이 앱으로 돌아와도 닫는다
+    private var closeOnReturn = false
+
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            if self.controller?.isPictureInPictureActive == true { self.closeOnReturn = true }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.closeOnReturn else { return }
+            self.closeOnReturn = false
+            if let c = self.controller, c.isPictureInPictureActive { c.stopPictureInPicture() }
+        }
+    }
 
     func attach(_ layer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
@@ -39,7 +54,10 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
     }
 
     func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
-        DispatchQueue.main.async { self.isActive = true }
+        DispatchQueue.main.async {
+            self.isActive = true
+            if UIApplication.shared.applicationState != .active { self.closeOnReturn = true }
+        }
     }
     private var wasPlaying = false
     func pictureInPictureControllerWillStopPictureInPicture(_ c: AVPictureInPictureController) {
@@ -48,6 +66,7 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
     func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
         DispatchQueue.main.async {
             self.isActive = false
+            self.closeOnReturn = false
             // PIP에서 앱으로 돌아올 때 재생이 멈추지 않게
             if self.wasPlaying {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
