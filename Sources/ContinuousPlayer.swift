@@ -309,20 +309,21 @@ private struct VideoRunView: View {
                     forName: AVPlayerItem.didPlayToEndTimeNotification, object: it, queue: .main) { _ in finish() }
             }
         }
-        /// 한 항목만: 그 항목 구간을 AVPlayerLooper로 끊김 없이 반복 (단일 영상 반복과 같은 방식)
+        /// 한 항목만: 그 영상만 따로 떼어 낸 짧은 타임라인을 통째로 반복 (단일 영상 반복과 같은 방식).
+        /// 긴 타임라인의 일부 구간을 반복하면 구간 끝에서 재생을 잘라야 해서 돌아갈 때마다 살짝 멈칫했다
         func configureRepeat(_ i: Int) {
             ctl.looper?.disableLooping(); ctl.looper = nil
             if let o = ctl.endObserver { NotificationCenter.default.removeObserver(o); ctl.endObserver = nil }
             p.removeAllItems()
-            let range = CMTimeRange(start: CMTime(seconds: finalRun.bounds[i], preferredTimescale: 600),
-                                    duration: CMTime(seconds: finalRun.durations[i], preferredTimescale: 600))
-            ctl.looper = AVPlayerLooper(player: p, templateItem: makeItem(finalRun), timeRange: range)
+            ctl.looper = AVPlayerLooper(player: p, templateItem: clipItem(finalRun, i))
         }
         configureNormal()
         let bounds = run.bounds, durs = run.durations, length = run.length
         p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) { t in
             MainActor.assumeIsolated {
                 guard length > 0 else { return }
+                // 한 항목 반복 중에는 그 영상만의 시간
+                if let r = ctl.repeating { onProgress(r, t.seconds, durs[r]); return }
                 let x = t.seconds.truncatingRemainder(dividingBy: length)
                 let i = max(0, bounds.lastIndex { $0 <= x + 0.001 } ?? 0)
                 onProgress(i, x - bounds[i], durs[i])
@@ -333,6 +334,7 @@ private struct VideoRunView: View {
             p.seek(to: CMTime(seconds: loopStart + base, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
         func currentItemAndOffset() -> (Int, Double) {
+            if let r = ctl.repeating { return (r, max(0, p.currentTime().seconds)) }
             let x = p.currentTime().seconds.truncatingRemainder(dividingBy: length)
             let i = max(0, bounds.lastIndex { $0 <= x + 0.001 } ?? 0)
             return (i, max(0, x - bounds[i]))
@@ -342,8 +344,10 @@ private struct VideoRunView: View {
             if let item {
                 ctl.repeating = item
                 configureRepeat(item)
-                p.seek(to: CMTime(seconds: bounds[item] + min(offset, durs[item] - 0.05), preferredTimescale: 600),
-                       toleranceBefore: .zero, toleranceAfter: .zero)
+                if offset > 0.05 {
+                    p.seek(to: CMTime(seconds: min(offset, durs[item] - 0.05), preferredTimescale: 600),
+                           toleranceBefore: .zero, toleranceAfter: .zero)
+                }
             } else if let r = ctl.repeating {
                 ctl.repeating = nil
                 configureNormal()
@@ -359,7 +363,7 @@ private struct VideoRunView: View {
         handle.scrub = { t in
             let (i, _) = currentItemAndOffset()
             if ctl.repeating != nil {
-                p.seek(to: CMTime(seconds: bounds[i] + min(t, durs[i] - 0.05), preferredTimescale: 600),
+                p.seek(to: CMTime(seconds: min(t, durs[i] - 0.05), preferredTimescale: 600),
                        toleranceBefore: .zero, toleranceAfter: .zero)
             } else {
                 seek(bounds[i] + min(t, durs[i] - 0.05))
@@ -417,6 +421,28 @@ private struct VideoRunView: View {
         queue = q
         player = q.player
         if !paused { q.player.play() }
+    }
+
+    /// 타임라인에서 영상 하나만 정확한 프레임 경계로 떼어 낸 재생 항목
+    private func clipItem(_ run: RunBuilder.Run, _ i: Int) -> AVPlayerItem {
+        let comp = run.composition
+        let vTrack = comp.tracks(withMediaType: .video).first
+        // 타임라인을 만들 때 영상마다 조각 하나씩 넣었으므로, i번째 조각의 실제 범위를 그대로 쓴다
+        let range: CMTimeRange = {
+            if let segs = vTrack?.segments, segs.indices.contains(i), !segs[i].isEmpty { return segs[i].timeMapping.target }
+            return CMTimeRange(start: CMTime(seconds: run.bounds[i], preferredTimescale: 600),
+                               duration: CMTime(seconds: run.durations[i], preferredTimescale: 600))
+        }()
+        let sub = AVMutableComposition()
+        do {
+            try sub.insertTimeRange(range, of: comp, at: .zero)
+        } catch {
+            return makeItem(run)
+        }
+        if let t = vTrack?.preferredTransform {
+            for tr in sub.tracks(withMediaType: .video) { tr.preferredTransform = t }
+        }
+        return AVPlayerItem(asset: sub)
     }
 
     private func makeItem(_ run: RunBuilder.Run) -> AVPlayerItem {
