@@ -44,6 +44,7 @@ struct ServerListView: View {
             .navigationTitle("FTP")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { SidebarButton() }
+                ToolbarItem(placement: .topBarLeading) { SectionJumpButton(to: .photos) }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { editing = ServerConfig() } label: { Image(systemName: "plus") }
                 }

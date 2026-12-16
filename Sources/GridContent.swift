@@ -403,20 +403,19 @@ struct GridContent: View {
     private var toolbar: some ToolbarContent {
         if !searchMode && !sel.selecting {
             ToolbarItem(placement: .topBarLeading) { SidebarButton() }
-        }
-        if !searchMode && !isAlbum && !sel.selecting {
-            ToolbarItem(placement: .topBarLeading) {
-                NavigationLink {
-                    GridContent(title: "검색", source: .all, searchMode: true)
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                }
-            }
+            ToolbarItem(placement: .topBarLeading) { SectionJumpButton(to: .ftp) }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if sel.selecting {
                 Button(isInbox ? "취소" : "완료") { endSelection() }
             } else {
+                if !searchMode && !isAlbum {
+                    NavigationLink {
+                        GridContent(title: "검색", source: .all, searchMode: true)
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                }
                 // 누르면 패널, 길게 누르면 바로 해제
                 Menu {
                     Button("필터 모두 해제", systemImage: "xmark.circle") { prefs.filter = GridFilter() }

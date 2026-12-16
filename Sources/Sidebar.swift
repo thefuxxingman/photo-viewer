@@ -35,6 +35,16 @@ struct SidebarButton: View {
     }
 }
 
+/// 사진 ↔ FTP 바로 가기 (왼쪽 위, 사이드 탭 버튼 옆)
+struct SectionJumpButton: View {
+    let to: SidebarModel.Section
+    var body: some View {
+        Button { SidebarModel.shared.go(to) } label: {
+            Image(systemName: to == .ftp ? "externaldrive.connected.to.line.below" : "photo.on.rectangle")
+        }
+    }
+}
+
 /// 사이드 탭 화면
 struct SidebarOverlay: View {
     @Bindable var model = SidebarModel.shared

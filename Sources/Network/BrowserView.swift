@@ -111,6 +111,7 @@ struct BrowserView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { SidebarButton() }
+            ToolbarItem(placement: .topBarLeading) { SectionJumpButton(to: .photos) }
             if selecting {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("완료") { selecting = false; selected = [] }.bold()
@@ -186,14 +187,18 @@ struct BrowserView: View {
         return ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 4) {
-                    Button { stack = [] } label: {
+                    Button { FTPRouter.shared.returnTo = nil; stack = [] } label: {
                         Image(systemName: "house.fill").frame(width: 40, height: 34).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     ForEach(Array(crumbs.enumerated()), id: \.offset) { i, c in
                         Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
                         Button {
-                            if i < crumbs.count - 1 { stack = Array(stack.prefix(i + 1)) }
+                            if i < crumbs.count - 1 {
+                                // 경로 표시줄로 옮기는 건 FTP 안에서 일부러 이동한 것 → 바로 가기 전 화면으로 돌아가지 않음
+                                FTPRouter.shared.returnTo = nil
+                                stack = Array(stack.prefix(i + 1))
+                            }
                         } label: {
                             Text(c.title).lineLimit(1)
                                 .fontWeight(i == crumbs.count - 1 ? .semibold : .regular)
