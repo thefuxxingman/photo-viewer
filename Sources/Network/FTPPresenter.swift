@@ -882,13 +882,13 @@ enum MixPolicy {
     /// 사진 영상 볼륨 배율
     static var photoVolumeFactor: Float {
         guard ftpActive else { return 1 }
-        switch value { case 1: return 0.3; case 3: return 0; default: return 1 }
+        switch value { case 1: return AudioSettings.lowered; case 3: return 0; default: return 1 }
     }
 
     static func photoVideoStarted() {
         guard ftpActive else { return }
         switch value {
-        case 2: PlayerEngine.shared.player.volume = 0.3
+        case 2: PlayerEngine.shared.player.volume = AudioSettings.lowered
         case 4: PlayerEngine.shared.pause()
         default: break
         }

@@ -174,6 +174,14 @@ struct ViewerHost: View {
         }
         .onChange(of: audioMix) { applyAudio() }
         .onChange(of: audioBalance) { applyAudio() }
+        .onChange(of: mixPolicy) {
+            applyAudio()
+            // 영상이 재생 중이면 FTP 쪽도 바뀐 설정대로
+            if hub.active?.player.rate ?? 0 > 0 {
+                MixPolicy.photoVideoStopped()
+                MixPolicy.photoVideoStarted()
+            }
+        }
         .onAppear { open(size) }
         .sheet(isPresented: $showInfo) {
             if let current { InfoSheet(asset: current) }
@@ -251,25 +259,27 @@ struct ViewerHost: View {
                 Button("앨범에 추가", systemImage: "rectangle.stack.badge.plus") { showAlbumPicker = true }
                 Button("메모 · 정보", systemImage: "info.circle") { showInfo = true }
                 Section("소리") {
-                    Toggle(isOn: $audioMix) { Label("다른 앱 소리와 함께 재생", systemImage: "speaker.wave.2.bubble") }
-                    if audioMix {
-                        Picker(selection: $audioBalance) {
-                            Text("둘 다 그대로").tag(0)
-                            Text("다른 앱 소리 낮추기").tag(1)
-                            Text("이 영상 소리 낮추기").tag(2)
-                        } label: {
-                            Label("소리 크기", systemImage: "slider.horizontal.below.square.filled.and.square")
-                        }
-                        .pickerStyle(.menu)
+                    // 두 항목을 같은 모양으로: 둘 다 그대로 → 상대 소리 낮추기 → 이 영상 소리 낮추기 → 그 밖
+                    Picker(selection: Binding(get: { audioMix ? audioBalance : -1 },
+                                              set: { v in
+                                                  if v < 0 { audioMix = false } else { audioBalance = v; audioMix = true }
+                                              })) {
+                        Text("둘 다 그대로").tag(0)
+                        Text("다른 앱 소리 낮추기").tag(1)
+                        Text("이 영상 소리 낮추기").tag(2)
+                        Text("다른 앱 멈추기").tag(-1)
+                    } label: {
+                        Label("다른 앱이 재생 중일 때", systemImage: "speaker.wave.2.bubble")
                     }
+                    .pickerStyle(.menu)
                     Picker(selection: $mixPolicy) {
                         Text("둘 다 그대로").tag(0)
-                        Text("이 영상 소리 줄이기").tag(1)
-                        Text("FTP 소리 줄이기").tag(2)
+                        Text("FTP 소리 낮추기").tag(2)
+                        Text("이 영상 소리 낮추기").tag(1)
                         Text("이 영상 소리 끄기").tag(3)
                         Text("FTP 일시정지").tag(4)
                     } label: {
-                        Label("FTP 재생 중일 때", systemImage: "music.note.tv")
+                        Label("FTP가 재생 중일 때", systemImage: "music.note.tv")
                     }
                     .pickerStyle(.menu)
                 }

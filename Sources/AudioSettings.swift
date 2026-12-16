@@ -13,8 +13,19 @@ enum AudioSettings {
     static var ftpMix: Bool { UserDefaults.standard.bool(forKey: ftpMixKey) }
     static var balance: Int { UserDefaults.standard.integer(forKey: balanceKey) }
 
-    /// 이 앱 동영상의 볼륨 (함께 재생 + '이 영상 소리 낮추기'일 때만 줄임)
-    static var videoVolume: Float { (mix && balance == 2 ? 0.35 : 1.0) * MixPolicy.photoVolumeFactor }
+    /// '소리 낮추기'로 줄이는 정도 (약 -7dB, 예전 0.3~0.35보다 조금 크게)
+    static let lowered: Float = 0.45
+
+    /// 이 앱 동영상의 볼륨.
+    /// 다른 앱 설정과 FTP 설정이 둘 다 '이 영상 소리 낮추기'여도 곱해서 두 번 줄이지 않고, 더 작은 쪽 하나만 쓴다.
+    /// 다른 앱 설정은 FTP가 재생 중일 땐 실제로 다른 앱 소리가 날 때만 적용 (FTP는 '다른 앱'이 아님)
+    static var videoVolume: Float {
+        var other: Float = 1
+        if mix && balance == 2 && (!MixPolicy.ftpActive || AVAudioSession.sharedInstance().isOtherAudioPlaying) {
+            other = lowered
+        }
+        return min(other, MixPolicy.photoVolumeFactor)
+    }
 
     static func apply(muted: Bool) {
         let s = AVAudioSession.sharedInstance()
