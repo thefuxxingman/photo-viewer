@@ -36,6 +36,7 @@ enum RemoteFetch {
     }
 
     static func cached(_ item: RemoteItem) -> Data? { cache.object(forKey: item.pathData as NSData) as Data? }
+    static func forget(_ item: RemoteItem) { cache.removeObject(forKey: item.pathData as NSData) }
 }
 
 /// 위쪽 닫기 줄 (사진·텍스트·PDF 공용)
@@ -43,12 +44,14 @@ private struct ViewerTopBar<Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
     var dark = false
+    /// 닫기 전에 확인할 게 있으면 (고친 내용이 저장 안 됨 등)
+    var onClose: (() -> Void)? = nil
     @ViewBuilder var trailing: () -> Trailing
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         HStack(spacing: 8) {
-            Button { dismiss() } label: {
+            Button { if let onClose { onClose() } else { dismiss() } } label: {
                 Image(systemName: "xmark").font(.headline)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
@@ -238,29 +241,60 @@ private struct RemoteImagePage: View {
 struct RemoteTextViewer: View {
     let item: RemoteItem
     let server: ServerConfig
+    var startEditing = false
     @AppStorage("ftpTextFont") private var fontSize = 15.0
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var engine: PlayerEngine
     @State private var text: String?
+    @State private var original: Data?
+    @State private var format: TextDecoding.Format = .utf8
+    @State private var crlf = false
     @State private var truncated = false
     @State private var error: String?
     @State private var findTick = 0
+    // 편집
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var saving = false
+    @State private var notice: String?
+    @State private var askDiscard = false
+    @State private var askUTF8 = false
     private static let limit = 5 * 1024 * 1024
+
+    private var dirty: Bool { editing && draft != (text ?? "") }
 
     var body: some View {
         VStack(spacing: 0) {
-            ViewerTopBar(title: item.name, subtitle: formatSize(item.size)) {
+            ViewerTopBar(title: item.name, subtitle: subtitleLine, onClose: { dirty ? (askDiscard = true) : dismiss() }) {
                 HStack(spacing: 0) {
                     Button { findTick += 1 } label: { icon("magnifyingglass") }
-                    Button { fontSize = max(10, fontSize - 1) } label: { icon("textformat.size.smaller") }
-                    Button { fontSize = min(32, fontSize + 1) } label: { icon("textformat.size.larger") }
+                    if editing {
+                        Button { if dirty { askDiscard = true } else { editing = false } } label: { Text("취소").padding(.horizontal, 6).frame(height: 44) }
+                        Button { save(format) } label: {
+                            Group { if saving { ProgressView() } else { Text("저장").bold() } }
+                                .padding(.horizontal, 6).frame(height: 44)
+                        }
+                        .disabled(!dirty || saving)
+                    } else {
+                        Button { fontSize = max(10, fontSize - 1) } label: { icon("textformat.size.smaller") }
+                        Button { fontSize = min(32, fontSize + 1) } label: { icon("textformat.size.larger") }
+                        if text != nil && !truncated {
+                            Button { draft = text ?? ""; editing = true } label: { icon("square.and.pencil") }
+                        }
+                    }
                 }
             }
             Divider()
+            if let notice {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(.vertical, 4).background(.quaternary)
+            }
             if let text {
                 if truncated {
-                    Text("파일이 커서 앞 5MB만 보여요").font(.caption).foregroundStyle(.secondary)
+                    Text("파일이 커서 앞 5MB만 보여요 (고칠 수 없어요)").font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity).padding(.vertical, 4).background(.quaternary)
                 }
-                ReadOnlyTextView(text: text, fontSize: fontSize, findTick: findTick)
+                FTPTextView(text: editing ? $draft : .constant(text), editable: editing, fontSize: fontSize, findTick: findTick)
             } else if let error {
                 Spacer()
                 Text(error).foregroundStyle(.secondary).padding()
@@ -269,14 +303,76 @@ struct RemoteTextViewer: View {
                 Spacer(); ProgressView(); Spacer()
             }
         }
+        .interactiveDismissDisabled(dirty)
+        .confirmationDialog("고친 내용을 저장하지 않았어요", isPresented: $askDiscard, titleVisibility: .visible) {
+            Button("저장하지 않고 버리기", role: .destructive) { draft = text ?? ""; editing = false }
+            Button("계속 고치기", role: .cancel) {}
+        }
+        .alert("\(TextDecoding.name(format))로 담을 수 없는 글자가 있어요", isPresented: $askUTF8) {
+            Button("UTF-8로 바꿔 저장") { save(.utf8) }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("이모지 같은 글자는 원래 방식(\(TextDecoding.name(format)))으로 저장할 수 없어요. UTF-8로 바꾸면 대부분의 앱에서 그대로 열려요.")
+        }
         .task {
             do {
                 let d = try await RemoteFetch.data(server, item, limit: Self.limit)
                 truncated = (item.size ?? 0) > Int64(Self.limit)
-                text = await Task.detached { TextDecoding.decodeText(d) }.value
+                original = d
+                format = TextDecoding.detect(d)
+                let t = await Task.detached { TextDecoding.decodeText(d) }.value
+                crlf = t.contains("\r\n")
+                text = t
+                if startEditing && !truncated { draft = t; editing = true }
             } catch {
                 self.error = "받아오기 실패: \(error.localizedDescription)"
             }
+        }
+    }
+
+    private var subtitleLine: String {
+        var s = formatSize(item.size)
+        if text != nil { s += " · \(TextDecoding.name(format))" + (crlf ? " · CRLF" : "") }
+        if editing { s += " · 고치는 중" }
+        return s
+    }
+
+    /// 저장: 처음 한 번은 원본을 .photoviewer 폴더에 백업해 두고, 원래 글자 방식·줄바꿈 그대로 덮어쓴다
+    private func save(_ fmt: TextDecoding.Format) {
+        var out = draft.replacingOccurrences(of: "\r\n", with: "\n")
+        if crlf { out = out.replacingOccurrences(of: "\n", with: "\r\n") }
+        guard let data = TextDecoding.encode(out, as: fmt) else { askUTF8 = true; return }
+        guard let orig = original else { return }
+        saving = true
+        let s = server, it = item
+        Task {
+            do {
+                try await runBlocking {
+                    try FTPPool.shared.with(s) { c in
+                        if let rp = LoudnessStore.remotePaths(it.pathData) {
+                            var bak = rp.file
+                            bak.removeLast(5)   // ".loud" 대신 ".bak"
+                            bak.append(contentsOf: Array(".bak".utf8))
+                            if ((try? c.size(bak)) ?? nil) == nil {
+                                try? c.makeDir(rp.dir)
+                                try? c.store(bak, data: orig)
+                            }
+                        }
+                        try c.store(it.pathData, data: data)
+                    }
+                }
+                RemoteFetch.forget(it)
+                original = data
+                format = fmt
+                text = draft
+                editing = false
+                notice = "저장했어요 · 처음 원본은 .photoviewer 폴더에 \(it.name).bak 으로 남아 있어요"
+                // 지금 재생 중인 곡에 붙은 자막이면 바로 다시 읽기
+                if engine.subtitleFile?.pathData == it.pathData { engine.loadSubtitle(it) }
+            } catch {
+                notice = "저장 실패: \(error.localizedDescription)"
+            }
+            saving = false
         }
     }
 
@@ -286,13 +382,22 @@ struct RemoteTextViewer: View {
     }
 }
 
-/// 읽기 전용 글 상자 (긴 글도 가볍게, 길게 눌러 선택·복사, iOS 기본 찾기 막대)
-private struct ReadOnlyTextView: UIViewRepresentable {
-    let text: String
+/// 글 상자 (긴 글도 가볍게, 길게 눌러 선택·복사, iOS 기본 찾기 막대). 편집 모드면 고칠 수 있음
+private struct FTPTextView: UIViewRepresentable {
+    @Binding var text: String
+    let editable: Bool
     let fontSize: Double
     let findTick: Int
 
-    final class Coordinator { var lastFind = 0; var lastText = "" }
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var lastFind = 0
+        var lastText = ""
+        var onChange: ((String) -> Void)?
+        func textViewDidChange(_ v: UITextView) {
+            lastText = v.text
+            onChange?(v.text)
+        }
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UITextView {
@@ -301,21 +406,32 @@ private struct ReadOnlyTextView: UIViewRepresentable {
         v.isSelectable = true
         v.isFindInteractionEnabled = true
         v.alwaysBounceVertical = true
+        v.autocorrectionType = .no
+        v.autocapitalizationType = .none
+        v.smartQuotesType = .no
+        v.smartDashesType = .no
+        v.keyboardDismissMode = .interactive
         v.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 40, right: 10)
         v.backgroundColor = .systemBackground
+        v.delegate = context.coordinator
         return v
     }
 
     func updateUIView(_ v: UITextView, context: Context) {
+        context.coordinator.onChange = { t in text = t }
         if context.coordinator.lastText != text {
             context.coordinator.lastText = text
             v.text = text
+        }
+        if v.isEditable != editable {
+            v.isEditable = editable
+            if editable { v.becomeFirstResponder() } else { v.resignFirstResponder() }
         }
         let f = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         if v.font != f { v.font = f }
         if findTick != context.coordinator.lastFind {
             context.coordinator.lastFind = findTick
-            v.findInteraction?.presentFindNavigator(showingReplace: false)
+            v.findInteraction?.presentFindNavigator(showingReplace: editable)
         }
     }
 }

@@ -79,6 +79,9 @@ struct BrowserView: View {
                 }
                 .contextMenu {
                     if !selecting {
+                        if item.kind == .text || item.kind == .subtitle {
+                            Button { opened = OpenedFile(item: item, siblings: shown, edit: true) } label: { Label("내용 고치기", systemImage: "square.and.pencil") }
+                        }
                         Button { startRename(item) } label: { Label("이름 바꾸기", systemImage: "pencil") }
                         Button { startMove([item]) } label: { Label("이동", systemImage: "folder") }
                         Button { selecting = true; selected = [item.pathData] } label: { Label("선택", systemImage: "checkmark.circle") }
@@ -165,7 +168,8 @@ struct BrowserView: View {
             case .pdf:
                 RemotePDFViewer(item: f.item, server: target.server)
             default:
-                RemoteTextViewer(item: f.item, server: target.server)
+                RemoteTextViewer(item: f.item, server: target.server, startEditing: f.edit)
+                    .environmentObject(engine)
             }
         }
         .alert("이 형식은 열 수 없어요", isPresented: Binding(get: { cantOpen != nil }, set: { if !$0 { cantOpen = nil } })) {
@@ -375,6 +379,7 @@ struct BrowserView: View {
         case .subtitle:
             // 재생 중인 항목에 자막 수동 적용
             if engine.current != nil { engine.loadSubtitle(item); showPlayer = true }
+            else { opened = OpenedFile(item: item, siblings: shown) }
         case .image, .text, .pdf:
             opened = OpenedFile(item: item, siblings: shown)
         case .other:
@@ -459,4 +464,5 @@ struct OpenedFile: Identifiable {
     let id = UUID()
     let item: RemoteItem
     let siblings: [RemoteItem]
+    var edit = false
 }

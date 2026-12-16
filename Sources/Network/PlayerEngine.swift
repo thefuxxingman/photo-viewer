@@ -688,7 +688,11 @@ final class PlayerEngine: ObservableObject {
         if let best { loadSubtitle(best) }
     }
 
+    /// 지금 붙어 있는 자막 파일 (자막을 고쳐 저장하면 다시 읽으려고)
+    private(set) var subtitleFile: RemoteItem?
+
     func loadSubtitle(_ file: RemoteItem?) {
+        subtitleFile = file
         guard let file else {
             subtitle = nil; subtitleText = ""; lyricIndex = nil
             lyricPiP.setEnabled(false)

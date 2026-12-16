@@ -221,6 +221,35 @@ enum TextDecoding {
     }
 
     /// 자막 파일: BOM → UTF-8 → CP949
+    /// 파일이 어떤 글자 방식으로 저장돼 있었는지 (고쳐서 저장할 때 그대로 지키려고)
+    enum Format { case utf8, utf8BOM, utf16LE, utf16BE, cp949 }
+    static func detect(_ data: Data) -> Format {
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) { return .utf8BOM }
+        if data.starts(with: [0xFF, 0xFE]) { return .utf16LE }
+        if data.starts(with: [0xFE, 0xFF]) { return .utf16BE }
+        if String(data: data, encoding: .utf8) != nil { return .utf8 }
+        if String(data: data, encoding: cp949) != nil { return .cp949 }
+        return .utf8
+    }
+    /// 글 → 바이트. 그 방식으로 못 담는 글자가 있으면 nil
+    static func encode(_ text: String, as f: Format) -> Data? {
+        switch f {
+        case .utf8: return Data(text.utf8)
+        case .utf8BOM: return Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8)
+        case .utf16LE: return text.data(using: .utf16LittleEndian).map { Data([0xFF, 0xFE]) + $0 }
+        case .utf16BE: return text.data(using: .utf16BigEndian).map { Data([0xFE, 0xFF]) + $0 }
+        case .cp949: return text.data(using: cp949, allowLossyConversion: false)
+        }
+    }
+    static func name(_ f: Format) -> String {
+        switch f {
+        case .utf8: "UTF-8"
+        case .utf8BOM: "UTF-8 (BOM)"
+        case .utf16LE, .utf16BE: "UTF-16"
+        case .cp949: "CP949"
+        }
+    }
+
     static func decodeText(_ data: Data) -> String {
         if data.starts(with: [0xEF, 0xBB, 0xBF]) {
             return String(decoding: data.dropFirst(3), as: UTF8.self)
