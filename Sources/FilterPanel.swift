@@ -9,6 +9,8 @@ struct FilterPanel: View {
     var showUnalbumed = true
     var showFavorites = true
     var allowCustom = false
+    /// 정렬·묶어 보기 없이 거르기만 (별점 모드)
+    var filterOnly = false
     @Environment(\.dismiss) private var dismiss
 
     static func color(for label: String) -> Color? {
@@ -28,6 +30,7 @@ struct FilterPanel: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                  if !filterOnly {
                     section("정렬") {
                         ForEach(sorts, id: \.self) { m in
                             chip(m.title, on: prefs.sort == m) { prefs.sort = m }
@@ -67,6 +70,7 @@ struct FilterPanel: View {
                             }
                         }
                     }
+                  }
                     if showMedia {
                         section("미디어 유형") {
                             ForEach(MediaFilter.allCases, id: \.self) { m in
@@ -108,7 +112,7 @@ struct FilterPanel: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("모두 해제") { prefs = ViewPrefs() }
+                    Button("모두 해제") { if filterOnly { prefs.filter = GridFilter() } else { prefs = ViewPrefs() } }
                         .disabled(!prefs.filter.isActive && prefs.sort == .newest && !prefs.grouping)
                 }
                 ToolbarItem(placement: .confirmationAction) {

@@ -46,6 +46,12 @@ struct ViewerHost: View {
     @AppStorage(AudioSettings.balanceKey) private var audioBalance = 0
     @AppStorage(MixPolicy.key) private var mixPolicy = 1
     @State private var ratingOverrides: [String: Int] = [:]
+    // 별점 모드: 별점 버튼을 길게 눌러 시작. 지금 목록(정렬 순서 그대로)에서 걸러 낸 것만 하나씩 보며 한 번 탭으로 매기고 다음으로
+    @State private var rmBase: AssetList?          // 별점 모드에 들어오기 전 목록 (끝내면 되돌림)
+    @State private var rmPrefs = ViewPrefs()
+    @State private var rmFilterShown = false
+    @State private var rmNotice: String?
+    private var ratingMode: Bool { rmBase != nil }
     @State private var undoDone: [String: Date] = [:]
 
     init(session: ViewerSession) {
@@ -123,7 +129,15 @@ struct ViewerHost: View {
                                 onChanged: { drag = $0 },
                                 onEnded: endDrag))
             .overlay(alignment: .bottom) {
-                if chromeVisible {
+                if ratingMode, phase == .open, drag == .zero {
+                    VStack(spacing: 10) {
+                        if isVideo, let m = hub.active, chromeVisible {
+                            VideoBar(model: m)
+                        }
+                        ratingBar
+                    }
+                    .padding(.bottom, 6)
+                } else if chromeVisible {
                     VStack(spacing: 10) {
                         if isVideo, let m = hub.active {
                             VideoBar(model: m)
@@ -140,12 +154,16 @@ struct ViewerHost: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if chromeVisible, let a = current {
+                if ratingMode, phase == .open, drag == .zero {
+                    ratingHeader
+                        .padding(.trailing, 14)
+                        .padding(.top, 4)
+                } else if chromeVisible, let a = current {
                     let id = a.localIdentifier
-                    RatingControl(rating: ratingOverrides[id] ?? Diamonds.shared.level(a)) { n in
+                    RatingControl(rating: ratingOverrides[id] ?? Diamonds.shared.level(a), onSet: { n in
                         ratingOverrides[id] = n
                         Task { await library.setRating(ids: [id], n) }
-                    }
+                    }, onLongPress: { startRatingMode() })
                     .id(id)
                     .padding(.trailing, 14)
                     .padding(.top, 4)
@@ -171,6 +189,11 @@ struct ViewerHost: View {
         .onAppear {
             if let id = current?.localIdentifier { Inbox.shared.markRead(id) }
             loadSize()
+        }
+        .onChange(of: rmPrefs) { applyRatingFilter() }
+        .sheet(isPresented: $rmFilterShown) {
+            FilterPanel(prefs: $rmPrefs, resultCount: assets.count, filterOnly: true)
+                .environmentObject(library)
         }
         .onChange(of: audioMix) { applyAudio() }
         .onChange(of: audioBalance) { applyAudio() }
@@ -351,6 +374,159 @@ struct ViewerHost: View {
             inbox.restore([id: d])
             undoDone[id] = nil
         }
+    }
+
+    // MARK: 별점 모드
+
+    private var ratingHeader: some View {
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("별점 모드").font(.caption.weight(.bold))
+                Text(assets.count == 0 ? "남은 항목 없음" : "\((position ?? 0) + 1) / \(assets.count)")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .padding(.leading, 12)
+            Button { rmFilterShown = true } label: {
+                Image(systemName: rmPrefs.filter.isActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .font(.title3).frame(width: 40, height: 40)
+            }
+            Button { endRatingMode() } label: {
+                Text("끝내기").font(.subheadline.weight(.semibold)).padding(.horizontal, 10).frame(height: 40)
+            }
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
+    private var ratingBar: some View {
+        let level = current.map { ratingOverrides[$0.localIdentifier] ?? Diamonds.shared.level($0) } ?? 0
+        return VStack(spacing: 6) {
+            if let rmNotice {
+                Text(rmNotice).font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .glassEffect(.regular, in: .capsule)
+                    .transition(.opacity)
+            }
+            HStack(spacing: 2) {
+                rmNav("chevron.left") { step(-1) }.disabled((position ?? 0) <= 0)
+                ForEach(1...6, id: \.self) { n in
+                    Button { rate(n) } label: {
+                        Group {
+                            if n == 6 { Text("💎") } else {
+                                HStack(spacing: 1) {
+                                    Image(systemName: "star.fill").font(.caption)
+                                    Text("\(n)").font(.subheadline.weight(.bold).monospacedDigit())
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(level == n ? Color.black : Color.primary)
+                        .background(level == n ? (n == 6 ? Color.cyan : Color.yellow) : Color.clear, in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressStyle())
+                }
+                rmNav("chevron.right") { step(1) }.disabled((position ?? 0) >= assets.count - 1)
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .glassEffect(.regular, in: Capsule())
+            .padding(.horizontal, 10)
+        }
+        .animation(.easeOut(duration: 0.2), value: rmNotice)
+    }
+
+    private func rmNav(_ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.body.weight(.bold)).frame(width: 36, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+    }
+
+    private func step(_ d: Int) {
+        guard let p = position else { return }
+        let t = p + d
+        guard t >= 0, t < assets.count else { return }
+        withAnimation(.easeInOut(duration: 0.35)) { position = t }
+    }
+
+    /// 한 번 탭으로 매기고, 잠깐 보여 준 뒤 부드럽게 다음 항목으로
+    private func rate(_ n: Int) {
+        guard let a = current else { return }
+        let id = a.localIdentifier
+        ratingOverrides[id] = n
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task { await library.setRating(ids: [id], n) }
+        let p = position ?? 0
+        Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard ratingMode, position == p else { return }
+            if p < assets.count - 1 {
+                withAnimation(.easeInOut(duration: 0.35)) { position = p + 1 }
+            } else {
+                flashNotice("마지막 항목이에요")
+            }
+        }
+    }
+
+    private func flashNotice(_ s: String) {
+        rmNotice = s
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if rmNotice == s { rmNotice = nil }
+        }
+    }
+
+    private func startRatingMode() {
+        guard !ratingMode else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        rmBase = assets
+        var p = ViewPrefs()
+        p.filter.ratings = [0]          // 처음엔 별점 없는 것만
+        rmPrefs = p
+        applyRatingFilter(fromCurrent: true)
+    }
+
+    private func endRatingMode() {
+        guard let base = rmBase else { return }
+        let id = current?.localIdentifier
+        rmBase = nil
+        rmNotice = nil
+        assets = base
+        let i = id.flatMap { base.indexOf[$0] } ?? 0
+        position = i
+    }
+
+    /// 별점 모드 목록 다시 계산: 들어오기 전 목록의 순서는 그대로, 필터에 맞는 것만
+    private func applyRatingFilter(fromCurrent: Bool = false) {
+        guard let base = rmBase else { return }
+        let f = rmPrefs.filter
+        let curID = current?.localIdentifier
+        let curBase = curID.flatMap { base.indexOf[$0] } ?? 0
+        var keep: [String]
+        if let index = library.metaIndex {
+            var p = ViewPrefs(); p.filter = f
+            let hit = Set(index.query(source: .all, prefs: p, searchIDs: Set(base.ids),
+                                      albumedIDs: f.unalbumed ? library.albumedIDs : nil,
+                                      animatedIDs: library.animatedIDs, sizes: [:], customOrder: nil,
+                                      inboxIDs: nil, diamonds: Diamonds.shared.ids).ids)
+            keep = base.ids.filter { hit.contains($0) }
+        } else {
+            // 색인이 아직 없으면 별점만 본다
+            keep = f.ratings.isEmpty ? base.ids : (0..<base.count).compactMap { i in
+                f.ratings.contains(Diamonds.shared.level(base[i])) ? base.ids[i] : nil
+            }
+        }
+        // 이번 별점 모드에서 방금 매긴 것도 바로 빠지지 않게: 지금 보던 항목은 남긴다 (목록이 갑자기 밀리지 않게)
+        if let curID, !fromCurrent, !keep.contains(curID), base.indexOf[curID] != nil {
+            let pos = keep.firstIndex { (base.indexOf[$0] ?? 0) > curBase } ?? keep.count
+            keep.insert(curID, at: pos)
+        }
+        let list = AssetList(ids: keep)
+        assets = list
+        // 들어올 때는 지금 항목부터(없으면 그 뒤의 첫 항목), 필터를 바꿀 때는 보던 항목 자리 그대로
+        let target = keep.firstIndex { (base.indexOf[$0] ?? 0) >= curBase } ?? 0
+        position = keep.isEmpty ? nil : min(target, keep.count - 1)
+        if keep.isEmpty { flashNotice("조건에 맞는 항목이 없어요") }
     }
 
     private func applyAudio() {
@@ -790,6 +966,8 @@ struct MetaLine1: View {
 struct RatingControl: View {
     let rating: Int
     let onSet: (Int) -> Void
+    /// 길게 누르면 별점 모드
+    var onLongPress: (() -> Void)? = nil
     @State private var expanded = false
 
     var body: some View {
@@ -827,10 +1005,7 @@ struct RatingControl: View {
                 .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 26))
                 .transition(.scale(scale: 0.6, anchor: .topTrailing).combined(with: .opacity))
             } else {
-                Button {
-                    withAnimation(.spring(duration: 0.3)) { expanded = true }
-                } label: {
-                    HStack(spacing: 5) {
+                HStack(spacing: 5) {
                         if rating == 6 {
                             Text("💎")
                         } else if rating > 0 {
@@ -840,13 +1015,15 @@ struct RatingControl: View {
                             Image(systemName: "star")
                         }
                         Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                    }
-                    .font(.subheadline)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
                 }
-                .buttonStyle(.plain)
+                .font(.subheadline)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .contentShape(Capsule())
                 .glassEffect(.regular.interactive(), in: .capsule)
+                // 짧게 누르면 펼치기, 길게 누르면 별점 모드
+                .onTapGesture { withAnimation(.spring(duration: 0.3)) { expanded = true } }
+                .onLongPressGesture(minimumDuration: 0.45) { onLongPress?() }
             }
         }
     }
