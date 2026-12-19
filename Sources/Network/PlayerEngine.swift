@@ -646,31 +646,62 @@ final class PlayerEngine: ObservableObject {
         preciseSeekTarget = nil
     }
 
+    /// 정확한 위치표를 쓰는 재생 항목을 '보이지 않는 두 번째 플레이어'에서 미리 다 준비해 둔 뒤,
+    /// 준비가 끝나면 플레이어째로 바꿔 낀다 (항목만 바꿔 끼우면 그 자리에서 다시 준비하느라 한참 멈췄다)
     private func startPreciseSwap(url: URL, item: RemoteItem) {
         preciseTask?.cancel()
         preparingPrecise = true
         preciseSeekTarget = nil
         preciseTask = Task { @MainActor [weak self] in
             let a = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            // 정확한 길이를 구하려면 파일을 끝까지 훑는다 (FTP로 파일 전체를 한 번 읽음)
-            let ok = (try? await a.load(.duration)) != nil
-            guard let self, !Task.isCancelled, self.current == item else { return }
-            guard ok else { self.preparingPrecise = false; self.flushPreciseSeek(); return }
             let npi = AVPlayerItem(asset: a)
             npi.audioTimePitchAlgorithm = .timeDomain
             AudioFX.apply(to: npi)
-            // 지금까지는 처음부터 순서대로 재생했으니 지금 시간이 정확하다. 기다리던 이동이 있으면 그 자리로
+            let shadow = AVPlayer()
+            shadow.volume = 0
+            shadow.replaceCurrentItem(with: npi)
+            // 1) 준비될 때까지 (정확한 위치표를 만들려고 파일을 훑음)
+            var ready = false
+            for await st in npi.publisher(for: \.status).values {
+                if st == .readyToPlay { ready = true; break }
+                if st == .failed { break }
+                if Task.isCancelled { break }
+            }
+            guard let self, !Task.isCancelled, self.current == item else { shadow.replaceCurrentItem(with: nil); return }
+            guard ready else { shadow.replaceCurrentItem(with: nil); self.preparingPrecise = false; self.flushPreciseSeek(); return }
+            // 2) 지금 듣는 자리(또는 기다리던 자리) 조금 앞으로 미리 옮겨 둔다 (여기서 위치표가 완성됨)
+            let first = self.preciseSeekTarget ?? self.player.currentTime().seconds
+            _ = await shadow.seek(to: CMTime(seconds: first + 0.5, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            guard !Task.isCancelled, self.current == item else { shadow.replaceCurrentItem(with: nil); return }
+            // 3) 그 사이 흘러간 만큼 다시 맞추고 (이제는 빠름) 바로 바꿔 끼우기
             let target = self.preciseSeekTarget ?? self.player.currentTime().seconds
-            let wasPlaying = self.player.rate > 0
-            self.player.pause()
-            self.player.replaceCurrentItem(with: npi)
+            _ = await shadow.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            guard !Task.isCancelled, self.current == item else { shadow.replaceCurrentItem(with: nil); return }
+            let old = self.player
+            let wasPlaying = old.rate > 0 || old.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            let now = self.preciseSeekTarget ?? old.currentTime().seconds
+            if let o = self.timeObserver { old.removeTimeObserver(o); self.timeObserver = nil }
+            self.playerBag.removeAll()
+            old.pause()
+            old.replaceCurrentItem(with: nil)
+            shadow.volume = old.volume
+            shadow.isMuted = old.isMuted
+            self.player = shadow
+            self.attachPlayer()
             self.rgAsset = a
             self.preparingPrecise = false
             self.preciseSeekTarget = nil
-            self.seek(to: target) { [weak self] in
-                guard let self else { return }
-                if wasPlaying { self.player.playImmediately(atRate: self.rate) }
+            // 위에서 맞춘 자리와 0.3초 넘게 다르면 한 번 더 (기다리던 이동이 그 사이 바뀐 경우 등)
+            if abs(now - target) > 0.3 {
+                self.seek(to: now) { [weak self] in
+                    guard let self, wasPlaying else { return }
+                    self.player.playImmediately(atRate: self.rate)
+                }
+            } else {
+                self.currentTime = target
+                if wasPlaying { shadow.playImmediately(atRate: self.rate) }
             }
+            self.syncExternal()
         }
     }
 
