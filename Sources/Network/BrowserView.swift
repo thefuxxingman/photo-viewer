@@ -86,7 +86,8 @@ struct BrowserView: View {
                         }
                     } else {
                         Button { tap(item) } label: {
-                            FileRow(item: item, isCurrent: engine.current == item, thumb: showThumbs ? thumbs[item.name] : nil, iconWidth: iconWidth)
+                            FileRow(item: item, isCurrent: engine.current == item, thumb: showThumbs ? thumbs[item.name] : nil, iconWidth: iconWidth,
+                                    note: Mp3Probe.label(target.server, item))
                         }
                         .foregroundStyle(.primary)
                     }
@@ -558,6 +559,8 @@ struct FileRow: View {
     var cover: UIImage? = nil
     var thumb: UIImage? = nil
     var iconWidth: CGFloat = 30
+    /// 크기 옆에 붙는 설명 (MP3 고정·가변 등)
+    var note: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -581,6 +584,7 @@ struct FileRow: View {
                 if !item.isDirectory {
                     HStack(spacing: 6) {
                         Text(formatSize(item.size))
+                        if let note { Text("· \(note)") }
                         if item.kind == .video && !item.isNativePlayable { Text("· 미지원") }
                     }
                     .font(.caption).foregroundStyle(.secondary)

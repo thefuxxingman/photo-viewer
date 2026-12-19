@@ -156,8 +156,10 @@ enum FileThumbs {
         if item.ext == "mp3" || item.ext == "flac" {
             guard let first = head(server, item, bytes: 64 * 1024) else { return nil }
             var data = first
-            let need = item.ext == "mp3" ? id3Size(first) : flacMetaSize(first)
+            let need = item.ext == "mp3" ? id3Size(first).map { $0 + 16 * 1024 } : flacMetaSize(first)
             if let need, need > data.count, need < 12 << 20 { data = head(server, item, bytes: need) ?? data }
+            // MP3면 고정·가변도 같이 알아 둔다 (목록에 표시)
+            Mp3Probe.note(server, item, head: data)
             let pic = item.ext == "mp3" ? id3Picture(data) : flacPicture(data)
             return pic.flatMap { FolderCovers.downsample($0, max: 200) }
         }

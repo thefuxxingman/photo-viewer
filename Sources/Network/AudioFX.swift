@@ -103,6 +103,18 @@ enum AudioFX {
         guard CACurrentMediaTime() - tapSeen < 1.5 else { return [("상태", "재생 중일 때 확인할 수 있어요")] }
         func db(_ v: Float) -> String { v <= 0.0001 ? "-∞" : String(format: "%.1f", 20 * log10(v)) }
         var rows: [(String, String)] = []
+        // 파일 형식과 재생 방식 (MP3는 고정·가변)
+        if let it = PlayerEngine.shared.current, let sv = PlayerEngine.shared.server {
+            let ext = it.ext.uppercased()
+            switch it.ext {
+            case "mp3":
+                if let k = Mp3Probe.kbps(sv, it) {
+                    rows.append(("파일", k > 0 ? "MP3 고정 \(k)kbps · 바로 재생" : "MP3 가변 · 받아서 재생"))
+                } else { rows.append(("파일", "MP3")) }
+            case "flac": rows.append(("파일", "FLAC · 받아서 재생"))
+            default: rows.append(("파일", "\(ext) · 바로 재생"))
+            }
+        }
         var on: [String] = []
         if boostOn { on.append("볼륨 \(boostPercent)%") }
         if rgOn { on.append("리플레이 게인") }

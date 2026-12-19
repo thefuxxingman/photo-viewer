@@ -118,21 +118,50 @@ enum AudioCache {
 /// MP3가 고정 비트레이트(CBR)인지: 고정이면 1초당 데이터 양이 같아 위치를 곱셈으로 정확히 알 수 있으므로
 /// 통째로 받지 않고 바로 스트리밍한다. 가변(VBR)일 때만 받아서 재생
 enum Mp3Probe {
-    private static let storeKey = "mp3CBR"
+    /// 파일별 결과: 고정이면 비트레이트(kbps), 가변이면 -1
+    private static let storeKey = "mp3Kind"
+    private static let lock = NSLock()
+    private static var memo: [String: Int] = (UserDefaults.standard.dictionary(forKey: storeKey) as? [String: Int]) ?? [:]
+
     private static func key(_ server: ServerConfig, _ item: RemoteItem) -> String {
         "\(server.id.uuidString)|\(item.pathData.base64EncodedString())|\(item.size ?? -1)|\(item.modified?.timeIntervalSince1970 ?? 0)"
     }
 
-    /// 전에 확인한 결과 (없으면 nil)
+    /// 전에 확인한 결과: true = 고정, false = 가변, nil = 아직 모름
     static func known(_ server: ServerConfig, _ item: RemoteItem) -> Bool? {
-        (UserDefaults.standard.dictionary(forKey: storeKey) as? [String: Bool])?[key(server, item)]
+        kbps(server, item).map { $0 > 0 }
     }
 
-    private static func remember(_ server: ServerConfig, _ item: RemoteItem, _ cbr: Bool) {
-        var d = (UserDefaults.standard.dictionary(forKey: storeKey) as? [String: Bool]) ?? [:]
-        if d.count > 3000 { d.removeAll() }
-        d[key(server, item)] = cbr
-        UserDefaults.standard.set(d, forKey: storeKey)
+    /// 고정이면 비트레이트, 가변이면 -1, 모르면 nil
+    static func kbps(_ server: ServerConfig, _ item: RemoteItem) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        return memo[key(server, item)]
+    }
+
+    /// 목록·상세 화면 표시용: "고정 320kbps" / "가변"
+    static func label(_ server: ServerConfig, _ item: RemoteItem) -> String? {
+        guard item.ext == "mp3", let k = kbps(server, item) else { return nil }
+        return k > 0 ? "고정 \(k)kbps" : "가변"
+    }
+
+    private static func remember(_ server: ServerConfig, _ item: RemoteItem, _ v: Int) {
+        lock.lock()
+        if memo.count > 5000 { memo.removeAll() }
+        memo[key(server, item)] = v
+        let copy = memo
+        lock.unlock()
+        UserDefaults.standard.set(copy, forKey: storeKey)
+    }
+
+    /// 이미 받아 둔 파일 앞부분으로 판단해 기억 (썸네일 만들 때 같이)
+    static func note(_ server: ServerConfig, _ item: RemoteItem, head: Data) {
+        guard item.ext == "mp3", kbps(server, item) == nil else { return }
+        var start = 0
+        if let tag = FileThumbs.id3Size(head) {
+            guard tag + 16 * 1024 <= head.count else { return }
+            start = tag
+        }
+        remember(server, item, analyze([UInt8](head), from: start))
     }
 
     private static func read(_ server: ServerConfig, _ item: RemoteItem, offset: Int64, bytes: Int) -> Data? {
@@ -161,9 +190,9 @@ enum Mp3Probe {
                 start = 0
             }
         }
-        let cbr = isCBR([UInt8](data), from: start)
-        remember(server, item, cbr)
-        return cbr
+        let v = analyze([UInt8](data), from: start)
+        remember(server, item, v)
+        return v > 0
     }
 
     private static let bitratesV1: [Int] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
@@ -185,7 +214,8 @@ enum Mp3Probe {
         return (kbps, len, v1, (b[i + 3] >> 6) == 3)
     }
 
-    static func isCBR(_ b: [UInt8], from: Int) -> Bool {
+    /// 고정이면 비트레이트(kbps), 가변이거나 모르면 -1
+    static func analyze(_ b: [UInt8], from: Int) -> Int {
         // 첫 프레임 찾기 (이어지는 프레임도 맞는지 확인해 우연한 0xFF를 거른다)
         var i = from
         var first: (kbps: Int, len: Int, v1: Bool, mono: Bool)?
@@ -193,21 +223,21 @@ enum Mp3Probe {
             if let h = header(b, i), let _ = header(b, i + h.len) { first = h; break }
             i += 1
         }
-        guard let h = first else { return false }
+        guard let h = first else { return -1 }
         // 첫 프레임 안의 표시: Xing·VBRI = 가변, Info = 고정 (LAME)
         let side = h.v1 ? (h.mono ? 17 : 32) : (h.mono ? 9 : 17)
         let tagAt = i + 4 + side
         if tagAt + 4 <= b.count, let t = String(bytes: b[tagAt..<tagAt + 4], encoding: .ascii) {
-            if t == "Xing" { return false }
-            if t == "Info" { return true }
+            if t == "Xing" { return -1 }
+            if t == "Info" { return h.kbps }
         }
-        if i + 36 + 4 <= b.count, String(bytes: b[i + 36..<i + 40], encoding: .ascii) == "VBRI" { return false }
+        if i + 36 + 4 <= b.count, String(bytes: b[i + 36..<i + 40], encoding: .ascii) == "VBRI" { return -1 }
         // 표시가 없으면: 이어지는 프레임들의 비트레이트가 모두 같은지
         var p = i, n = 0
         while let f = header(b, p), n < 40 {
-            if f.kbps != h.kbps { return false }
+            if f.kbps != h.kbps { return -1 }
             p += f.len; n += 1
         }
-        return n >= 10
+        return n >= 10 ? h.kbps : -1
     }
 }
