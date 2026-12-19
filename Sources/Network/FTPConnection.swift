@@ -306,12 +306,8 @@ final class FTPConnection {
                 break
             }
             guard aborted else { isBroken = true; return }
-            // 응답이 하나 더 남아 있을 수 있으니 NOOP으로 동기화 (200이 나올 때까지 버림)
-            try writeAll(Data("NOOP\r\n".utf8))
-            for _ in 0..<3 {
-                let r = try readResponse()
-                if r.code == 200 { lastUsed = Date(); return }
-            }
+            // 중간에 끊은 연결은 서버 응답이 늦게 하나 더 오는 경우가 있어(→ 다음 명령이 엉뚱한 응답을 받음:
+            // '227 Entering Passive Mode' 같은 오류), 다시 쓰지 않고 새 연결로 바꾼다
             isBroken = true
         } catch {
             isBroken = true
