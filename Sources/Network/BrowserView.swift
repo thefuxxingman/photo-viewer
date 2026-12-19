@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
 
 struct BrowserView: View {
     let target: BrowseTarget
@@ -29,6 +31,13 @@ struct BrowserView: View {
     @State private var newFolderName = ""
     @State private var busy: String?
     @State private var opError: String?
+    // 폴더 썸네일
+    @State private var covers: [String: UIImage] = [:]
+    @State private var coverTarget: RemoteItem?
+    @State private var showPhotoPicker = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showFileImporter = false
+    @State private var folderPickTarget: RemoteItem?
 
     private var shown: [RemoteItem] {
         var list = items.filter { $0.name != LoudnessStore.remoteFolderName }
@@ -61,18 +70,18 @@ struct BrowserView: View {
                                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                                     .font(.title3)
                                     .foregroundStyle(on ? Color.accentColor : Color.secondary)
-                                FileRow(item: item, isCurrent: engine.current == item)
+                                FileRow(item: item, isCurrent: engine.current == item, cover: covers[item.name], iconWidth: iconWidth)
                             }
                             .contentShape(Rectangle())
                         }
                         .foregroundStyle(.primary)
                     } else if item.isDirectory {
                         NavigationLink(value: BrowseTarget(server: target.server, pathData: item.pathData, title: item.name)) {
-                            FileRow(item: item, isCurrent: false)
+                            FileRow(item: item, isCurrent: false, cover: covers[item.name], iconWidth: iconWidth)
                         }
                     } else {
                         Button { tap(item) } label: {
-                            FileRow(item: item, isCurrent: engine.current == item)
+                            FileRow(item: item, isCurrent: engine.current == item, iconWidth: iconWidth)
                         }
                         .foregroundStyle(.primary)
                     }
@@ -81,6 +90,16 @@ struct BrowserView: View {
                     if !selecting {
                         if item.kind == .text || item.kind == .subtitle {
                             Button { opened = OpenedFile(item: item, siblings: shown, edit: true) } label: { Label("내용 고치기", systemImage: "square.and.pencil") }
+                        }
+                        if item.isDirectory {
+                            Menu {
+                                Button { coverTarget = item; showPhotoPicker = true } label: { Label("사진 앨범에서", systemImage: "photo.on.rectangle") }
+                                Button { coverTarget = item; showFileImporter = true } label: { Label("파일에서", systemImage: "folder") }
+                                Button { folderPickTarget = item } label: { Label("이 폴더 안 이미지에서", systemImage: "photo.stack") }
+                                if covers[item.name] != nil {
+                                    Button(role: .destructive) { Task { await removeCover(item) } } label: { Label("썸네일 지우기", systemImage: "xmark") }
+                                }
+                            } label: { Label("폴더 썸네일", systemImage: "photo.badge.plus") }
                         }
                         Button { startRename(item) } label: { Label("이름 바꾸기", systemImage: "pencil") }
                         Button { startMove([item]) } label: { Label("이동", systemImage: "folder") }
@@ -150,6 +169,31 @@ struct BrowserView: View {
                 pendingDelete = nil
             }
             Button("취소", role: .cancel) { pendingDelete = nil }
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { _, p in
+            guard let p, let f = coverTarget else { return }
+            photoItem = nil
+            Task {
+                if let d = try? await p.loadTransferable(type: Data.self),
+                   let img = FolderCovers.downsample(d, max: 1000) {
+                    await setCover(f, img)
+                }
+            }
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.image]) { result in
+            guard case .success(let url) = result, let f = coverTarget else { return }
+            let ok = url.startAccessingSecurityScopedResource()
+            defer { if ok { url.stopAccessingSecurityScopedResource() } }
+            guard let d = try? Data(contentsOf: url), let img = FolderCovers.downsample(d, max: 1000) else {
+                opError = "이미지를 열 수 없어요"; return
+            }
+            Task { await setCover(f, img) }
+        }
+        .sheet(item: $folderPickTarget) { f in
+            FolderImagePicker(server: target.server, folder: f) { img in
+                Task { await setCover(f, img) }
+            }
         }
         .alert("새 폴더", isPresented: $askNewFolder) {
             TextField("이름", text: $newFolderName)
@@ -224,6 +268,43 @@ struct BrowserView: View {
             .textCase(nil)
             .onAppear { proxy.scrollTo(crumbs.count - 1, anchor: .trailing) }
         }
+    }
+
+    // MARK: 폴더 썸네일
+
+    /// 썸네일 있는 폴더가 하나라도 있으면 아이콘 칸을 넓혀 줄을 맞춘다
+    private var iconWidth: CGFloat { covers.isEmpty ? 30 : 54 }
+
+    @MainActor private func loadCovers() async {
+        let s = target.server, dir = target.pathData
+        let files = (try? await runBlocking { try FTPPool.shared.with(s) { FolderCovers.list($0, parent: dir) } }) ?? [:]
+        var imgs: [String: UIImage] = [:]
+        for (name, f) in files { if let m = FolderCovers.cached(s, f) { imgs[name] = m } }
+        covers = imgs
+        for (name, f) in files where imgs[name] == nil {
+            let m = (try? await runBlocking { try FTPPool.shared.with(s) { FolderCovers.load($0, s, f) } }) ?? nil
+            if let m { covers[name] = m }
+        }
+    }
+
+    @MainActor private func setCover(_ folder: RemoteItem, _ img: UIImage) async {
+        guard let jpeg = FolderCovers.makeJPEG(img) else { opError = "이미지를 처리하지 못했어요"; return }
+        busy = "썸네일 저장 중…"
+        let s = target.server, dir = target.pathData, nb = FileOps.nameBytes(folder.pathData)
+        do {
+            try await runBlocking { try FTPPool.shared.with(s) { try FolderCovers.save($0, parent: dir, folderNameBytes: nb, jpeg: jpeg) } }
+            if let m = UIImage(data: jpeg) { covers[folder.name] = m }
+            busy = nil
+        } catch {
+            busy = nil
+            opError = "썸네일 저장 실패: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor private func removeCover(_ folder: RemoteItem) async {
+        let s = target.server, dir = target.pathData, nb = FileOps.nameBytes(folder.pathData)
+        _ = try? await runBlocking { try FTPPool.shared.with(s) { FolderCovers.remove($0, parent: dir, folderNameBytes: nb) } }
+        covers[folder.name] = nil
     }
 
     // MARK: 파일 관리
@@ -396,6 +477,8 @@ struct BrowserView: View {
             let list = try await runBlocking { try FTPPool.shared.with(t.server) { try $0.list(t.pathData) } }
             items = list
             error = nil
+            // 하위 폴더가 있으면 썸네일도 (목록은 먼저 보여 주고 뒤에서)
+            if list.contains(where: \.isDirectory) { Task { await loadCovers() } } else { covers = [:] }
         } catch {
             self.error = error.localizedDescription
         }
@@ -405,13 +488,21 @@ struct BrowserView: View {
 struct FileRow: View {
     let item: RemoteItem
     let isCurrent: Bool
+    var cover: UIImage? = nil
+    var iconWidth: CGFloat = 30
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(color)
-                .frame(width: 30)
+            Group {
+                if let cover, item.isDirectory {
+                    FolderCoverIcon(image: cover)
+                } else {
+                    Image(systemName: icon)
+                        .font(.title3)
+                        .foregroundStyle(color)
+                }
+            }
+            .frame(width: iconWidth)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
                     .font(.body.weight(isCurrent ? .semibold : .regular))

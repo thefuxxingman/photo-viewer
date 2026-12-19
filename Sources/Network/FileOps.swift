@@ -81,6 +81,7 @@ enum FileOps {
         try c.rename(item.pathData, to: newPath)
         followLocal(server, item, to: newPath)
         if isMedia(item) { followSidecar(c, from: item.pathData, to: newPath) }
+        if item.isDirectory { FolderCovers.follow(c, from: item.pathData, to: newPath) }
         var fails: [String] = []
         let newBase = (newName as NSString).deletingPathExtension
         for s in subs {
@@ -102,6 +103,7 @@ enum FileOps {
                 try c.rename(it.pathData, to: np)
                 followLocal(server, it, to: np)
                 if isMedia(it) { followSidecar(c, from: it.pathData, to: np) }
+                if it.isDirectory { FolderCovers.follow(c, from: it.pathData, to: np) }
             } catch { fails.append("\(it.name): \(error.localizedDescription)") }
         }
         return fails
@@ -113,6 +115,7 @@ enum FileOps {
             do {
                 if it.isDirectory {
                     try deleteTree(c, it.pathData)
+                    FolderCovers.remove(c, parent: parent(it.pathData), folderNameBytes: nameBytes(it.pathData))
                 } else {
                     try c.delete(it.pathData)
                     if isMedia(it) {
