@@ -242,6 +242,8 @@ final class FTPConnection {
         if config.useFTPS {
             if sem.wait(timeout: .now() + 15) == .timedOut {
                 closeData(); _ = sem.wait(timeout: .now() + 5)
+                // 이 연결은 서버와 상태가 어긋났을 수 있어 버리고, 풀에서 새 연결로 한 번 더 시도하게 한다
+                isBroken = true
                 throw FTPError("데이터 연결 TLS 시간 초과")
             }
             guard let t = box.tls else {

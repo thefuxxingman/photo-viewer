@@ -82,7 +82,18 @@ final class FTPPool {
             release(c)
             return r
         } catch {
+            let wasBroken = c.isBroken
             release(c)
+            guard wasBroken else { throw error }
+        }
+        // 새 연결도 중간에 꼬였으면(데이터 연결 시간 초과 등) 한 번만 더
+        let c2 = try fresh(server)
+        do {
+            let r = try body(c2)
+            release(c2)
+            return r
+        } catch {
+            release(c2)
             throw error
         }
     }
