@@ -241,8 +241,8 @@ struct VideoPlayerScreen: View {
             SpeedMenu()
             ABRepeatButton()
             Spacer(minLength: 4)
-            if !compact { OneEarMenu() }
-            AudioFXMenu()
+            if !compact { OneEarMenu().equatable() }
+            AudioFXMenu().equatable()
             SubtitleMenu(showFontSize: true)
             if !compact {
                 Button { pip.toggle() } label: {
@@ -319,8 +319,8 @@ struct AudioPlayerScreen: View {
                 HStack(spacing: 2) {
                     PlaylistButton()
                     FolderJumpButton().font(.title3)
-                    OneEarMenu()
-                    AudioFXMenu()
+                    OneEarMenu().equatable()
+                    AudioFXMenu().equatable()
                     SubtitleMenu(showFontSize: false)
                 }
             }

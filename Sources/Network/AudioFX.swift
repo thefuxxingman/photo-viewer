@@ -756,6 +756,8 @@ struct AudioFXMenu: View {
     private let widenNames = ["끄기", "약하게", "보통", "강하게"]
     @State private var confirmClear = false
     @State private var confirmCache = false
+    @State private var cacheSize = ""
+    @State private var loudSize = ""
     @AppStorage(AudioCache.limitKey) private var cacheGB = 5.0
 
     var body: some View {
@@ -837,10 +839,16 @@ struct AudioFXMenu: View {
                     Label("받아 둔 음악 보관 한도", systemImage: "internaldrive")
                 }
                 .pickerStyle(.menu)
-                Button(role: .destructive) { confirmCache = true } label: {
+                Button(role: .destructive) {
+                    cacheSize = ByteCountFormatter.string(fromByteCount: AudioCache.totalBytes, countStyle: .file)
+                    confirmCache = true
+                } label: {
                     Label("받아 둔 음악 지우기…", systemImage: "trash")
                 }
-                Button(role: .destructive) { confirmClear = true } label: {
+                Button(role: .destructive) {
+                    loudSize = ByteCountFormatter.string(fromByteCount: Int64(LoudnessStore.totalBytes), countStyle: .file)
+                    confirmClear = true
+                } label: {
                     Label("모든 파일의 잰 값 지우기…", systemImage: "trash")
                 }
             }
@@ -850,14 +858,14 @@ struct AudioFXMenu: View {
                 .frame(width: 40, height: 40).contentShape(Rectangle())
         }
         .confirmationDialog("모든 파일의 잰 값을 지울까요?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("지우기 (\(ByteCountFormatter.string(fromByteCount: Int64(LoudnessStore.totalBytes), countStyle: .file)))", role: .destructive) {
+            Button("지우기 (\(loudSize))", role: .destructive) {
                 LoudnessStore.removeAll(); PlayerEngine.shared.resetLoudness()
             }
         } message: {
             Text("리플레이 게인이 곡마다 잰 크기 기록이 모두 지워지고, 다음에 들을 때 처음부터 다시 재요.")
         }
         .confirmationDialog("받아 둔 음악 파일을 지울까요?", isPresented: $confirmCache, titleVisibility: .visible) {
-            Button("지우기 (\(ByteCountFormatter.string(fromByteCount: AudioCache.totalBytes, countStyle: .file)))", role: .destructive) {
+            Button("지우기 (\(cacheSize))", role: .destructive) {
                 AudioCache.removeAll()
             }
         } message: {
@@ -1074,3 +1082,9 @@ struct CoverageStrip: View {
         }
     }
 }
+
+
+// 재생 중에는 화면이 자주 다시 그려지는데, 그때마다 메뉴 내용이 새로 만들어져 열려 있는 메뉴가 맨 위로 돌아갔다.
+// 메뉴는 자기 설정(@AppStorage)이 바뀔 때만 다시 그리게 한다
+extension AudioFXMenu: Equatable { static func == (a: Self, b: Self) -> Bool { true } }
+extension OneEarMenu: Equatable { static func == (a: Self, b: Self) -> Bool { true } }

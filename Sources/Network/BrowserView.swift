@@ -38,6 +38,11 @@ struct BrowserView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var showFileImporter = false
     @State private var folderPickTarget: RemoteItem?
+    // 파일 썸네일
+    @AppStorage("ftpThumbs") private var showThumbs = true
+    @State private var thumbs: [String: UIImage] = [:]
+    @State private var customThumbs: [String: RemoteItem] = [:]
+    @State private var framePickTarget: RemoteItem?
 
     private var shown: [RemoteItem] {
         var list = items.filter { $0.name != LoudnessStore.remoteFolderName }
@@ -70,7 +75,7 @@ struct BrowserView: View {
                                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                                     .font(.title3)
                                     .foregroundStyle(on ? Color.accentColor : Color.secondary)
-                                FileRow(item: item, isCurrent: engine.current == item, cover: covers[item.name], iconWidth: iconWidth)
+                                FileRow(item: item, isCurrent: engine.current == item, cover: covers[item.name], thumb: showThumbs ? thumbs[item.name] : nil, iconWidth: iconWidth)
                             }
                             .contentShape(Rectangle())
                         }
@@ -81,25 +86,29 @@ struct BrowserView: View {
                         }
                     } else {
                         Button { tap(item) } label: {
-                            FileRow(item: item, isCurrent: engine.current == item, iconWidth: iconWidth)
+                            FileRow(item: item, isCurrent: engine.current == item, thumb: showThumbs ? thumbs[item.name] : nil, iconWidth: iconWidth)
                         }
                         .foregroundStyle(.primary)
                     }
                 }
+                .task(id: thumbTaskID(item)) { await loadThumb(item) }
                 .contextMenu {
                     if !selecting {
                         if item.kind == .text || item.kind == .subtitle {
                             Button { opened = OpenedFile(item: item, siblings: shown, edit: true) } label: { Label("내용 고치기", systemImage: "square.and.pencil") }
                         }
-                        if item.isDirectory {
+                        if item.isDirectory || [.audio, .video, .image].contains(item.kind) {
                             Menu {
                                 Button { coverTarget = item; showPhotoPicker = true } label: { Label("사진 앨범에서", systemImage: "photo.on.rectangle") }
                                 Button { coverTarget = item; showFileImporter = true } label: { Label("파일에서", systemImage: "folder") }
                                 Button { folderPickTarget = item } label: { Label("이 폴더 안 이미지에서", systemImage: "photo.stack") }
-                                if covers[item.name] != nil {
-                                    Button(role: .destructive) { Task { await removeCover(item) } } label: { Label("썸네일 지우기", systemImage: "xmark") }
+                                if item.kind == .video && item.isNativePlayable {
+                                    Button { framePickTarget = item } label: { Label("영상 장면 고르기", systemImage: "film") }
                                 }
-                            } label: { Label("폴더 썸네일", systemImage: "photo.badge.plus") }
+                                if item.isDirectory ? covers[item.name] != nil : customThumbs[item.name] != nil {
+                                    Button(role: .destructive) { Task { await removeCover(item) } } label: { Label("정한 썸네일 지우기", systemImage: "xmark") }
+                                }
+                            } label: { Label(item.isDirectory ? "폴더 썸네일" : "썸네일 바꾸기", systemImage: "photo.badge.plus") }
                         }
                         Button { startRename(item) } label: { Label("이름 바꾸기", systemImage: "pencil") }
                         Button { startMove([item]) } label: { Label("이동", systemImage: "folder") }
@@ -144,6 +153,7 @@ struct BrowserView: View {
                     Button { selecting = true; selected = [] } label: { Label("선택", systemImage: "checkmark.circle") }
                     Button { newFolderName = ""; askNewFolder = true } label: { Label("새 폴더", systemImage: "folder.badge.plus") }
                     Divider()
+                    Toggle("썸네일 보기", isOn: $showThumbs)
                     Toggle("미디어/자막만 보기", isOn: $mediaOnly)
                     Toggle("열 수 없는 파일 숨기기", isOn: $hideOther)
                     Toggle("최신순 정렬", isOn: $sortByDate)
@@ -191,7 +201,14 @@ struct BrowserView: View {
             Task { await setCover(f, img) }
         }
         .sheet(item: $folderPickTarget) { f in
-            FolderImagePicker(server: target.server, folder: f) { img in
+            // 파일이면 지금 폴더 안 이미지에서
+            let root = f.isDirectory ? f : RemoteItem(name: target.title, pathData: target.pathData, isDirectory: true, size: nil, modified: nil)
+            FolderImagePicker(server: target.server, folder: root) { img in
+                Task { await setCover(f, img) }
+            }
+        }
+        .sheet(item: $framePickTarget) { f in
+            VideoFramePicker(server: target.server, item: f) { img in
                 Task { await setCover(f, img) }
             }
         }
@@ -272,12 +289,41 @@ struct BrowserView: View {
 
     // MARK: 폴더 썸네일
 
-    /// 썸네일 있는 폴더가 하나라도 있으면 아이콘 칸을 넓혀 줄을 맞춘다
-    private var iconWidth: CGFloat { covers.isEmpty ? 30 : 54 }
+    /// 썸네일이 하나라도 보이면 아이콘 칸을 넓혀 줄을 맞춘다
+    private var iconWidth: CGFloat { covers.isEmpty && (thumbs.isEmpty || !showThumbs) ? 30 : 54 }
+
+    private func thumbTaskID(_ item: RemoteItem) -> String {
+        guard !item.isDirectory, showThumbs else { return "" }
+        return item.name + (customThumbs[item.name].map { "|c\($0.size ?? 0)" } ?? "")
+    }
+
+    /// 보이는 줄만: 직접 정한 썸네일 → 없으면 자동 (사진·음악 앨범 그림·영상 장면)
+    @MainActor private func loadThumb(_ item: RemoteItem) async {
+        guard showThumbs, !item.isDirectory else { return }
+        let s = target.server
+        if let f = customThumbs[item.name] {
+            if let m = FolderCovers.cached(s, f) { thumbs[item.name] = m; return }
+            let m = (try? await runBlocking { try FTPPool.shared.with(s) { FolderCovers.load($0, s, f) } }) ?? nil
+            if let m { thumbs[item.name] = m }
+            return
+        }
+        guard FileThumbs.wants(item) else { return }
+        switch FileThumbs.cached(s, item) {
+        case .image(let m): thumbs[item.name] = m
+        case .none: return
+        case .missing:
+            let m = await Task.detached(priority: .utility) { FileThumbs.make(s, item) }.value
+            if Task.isCancelled { return }
+            if let m { thumbs[item.name] = m }
+        }
+    }
 
     @MainActor private func loadCovers() async {
         let s = target.server, dir = target.pathData
-        let files = (try? await runBlocking { try FTPPool.shared.with(s) { FolderCovers.list($0, parent: dir) } }) ?? [:]
+        let (files, custom) = (try? await runBlocking { try FTPPool.shared.with(s) { c in
+            (FolderCovers.list(c, parent: dir), FileThumbs.listCustom(c, parent: dir))
+        } }) ?? ([:], [:])
+        customThumbs = custom
         var imgs: [String: UIImage] = [:]
         for (name, f) in files { if let m = FolderCovers.cached(s, f) { imgs[name] = m } }
         covers = imgs
@@ -288,13 +334,18 @@ struct BrowserView: View {
     }
 
     @MainActor private func setCover(_ folder: RemoteItem, _ img: UIImage) async {
-        guard let jpeg = FolderCovers.makeJPEG(img) else { opError = "이미지를 처리하지 못했어요"; return }
+        let isDir = folder.isDirectory
+        guard let jpeg = isDir ? FolderCovers.makeJPEG(img) : FileThumbs.makeJPEG(img) else { opError = "이미지를 처리하지 못했어요"; return }
         busy = "썸네일 저장 중…"
-        let s = target.server, dir = target.pathData, nb = FileOps.nameBytes(folder.pathData)
+        let s = target.server, dir = target.pathData, nb = FileOps.nameBytes(folder.pathData), path = folder.pathData
         do {
-            try await runBlocking { try FTPPool.shared.with(s) { try FolderCovers.save($0, parent: dir, folderNameBytes: nb, jpeg: jpeg) } }
-            if let m = UIImage(data: jpeg) { covers[folder.name] = m }
+            try await runBlocking { try FTPPool.shared.with(s) { c in
+                if isDir { try FolderCovers.save(c, parent: dir, folderNameBytes: nb, jpeg: jpeg) }
+                else { try FileThumbs.saveCustom(c, file: path, jpeg: jpeg) }
+            } }
+            if let m = UIImage(data: jpeg) { if isDir { covers[folder.name] = m } else { thumbs[folder.name] = m } }
             busy = nil
+            if !isDir { await loadCovers() }
         } catch {
             busy = nil
             opError = "썸네일 저장 실패: \(error.localizedDescription)"
@@ -302,9 +353,15 @@ struct BrowserView: View {
     }
 
     @MainActor private func removeCover(_ folder: RemoteItem) async {
-        let s = target.server, dir = target.pathData, nb = FileOps.nameBytes(folder.pathData)
-        _ = try? await runBlocking { try FTPPool.shared.with(s) { FolderCovers.remove($0, parent: dir, folderNameBytes: nb) } }
-        covers[folder.name] = nil
+        let s = target.server, dir = target.pathData, nb = FileOps.nameBytes(folder.pathData), path = folder.pathData
+        let isDir = folder.isDirectory
+        _ = try? await runBlocking { try FTPPool.shared.with(s) { c in
+            if isDir { FolderCovers.remove(c, parent: dir, folderNameBytes: nb) } else { FileThumbs.removeCustom(c, file: path) }
+        } }
+        if isDir { covers[folder.name] = nil } else {
+            thumbs[folder.name] = nil
+            customThumbs[folder.name] = nil   // 자동 썸네일로 돌아감
+        }
     }
 
     // MARK: 파일 관리
@@ -477,8 +534,8 @@ struct BrowserView: View {
             let list = try await runBlocking { try FTPPool.shared.with(t.server) { try $0.list(t.pathData) } }
             items = list
             error = nil
-            // 하위 폴더가 있으면 썸네일도 (목록은 먼저 보여 주고 뒤에서)
-            if list.contains(where: \.isDirectory) { Task { await loadCovers() } } else { covers = [:] }
+            // 폴더 썸네일·직접 정한 파일 썸네일 목록 (목록은 먼저 보여 주고 뒤에서)
+            Task { await loadCovers() }
         } catch {
             self.error = error.localizedDescription
         }
@@ -489,6 +546,7 @@ struct FileRow: View {
     let item: RemoteItem
     let isCurrent: Bool
     var cover: UIImage? = nil
+    var thumb: UIImage? = nil
     var iconWidth: CGFloat = 30
 
     var body: some View {
@@ -496,6 +554,8 @@ struct FileRow: View {
             Group {
                 if let cover, item.isDirectory {
                     FolderCoverIcon(image: cover)
+                } else if let thumb, !item.isDirectory {
+                    FileThumbIcon(image: thumb, kind: item.kind)
                 } else {
                     Image(systemName: icon)
                         .font(.title3)

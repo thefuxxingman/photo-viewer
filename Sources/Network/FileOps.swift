@@ -82,6 +82,7 @@ enum FileOps {
         followLocal(server, item, to: newPath)
         if isMedia(item) { followSidecar(c, from: item.pathData, to: newPath) }
         if item.isDirectory { FolderCovers.follow(c, from: item.pathData, to: newPath) }
+        else { FileThumbs.follow(c, from: item.pathData, to: newPath) }
         var fails: [String] = []
         let newBase = (newName as NSString).deletingPathExtension
         for s in subs {
@@ -104,6 +105,7 @@ enum FileOps {
                 followLocal(server, it, to: np)
                 if isMedia(it) { followSidecar(c, from: it.pathData, to: np) }
                 if it.isDirectory { FolderCovers.follow(c, from: it.pathData, to: np) }
+                else { FileThumbs.follow(c, from: it.pathData, to: np) }
             } catch { fails.append("\(it.name): \(error.localizedDescription)") }
         }
         return fails
@@ -118,6 +120,7 @@ enum FileOps {
                     FolderCovers.remove(c, parent: parent(it.pathData), folderNameBytes: nameBytes(it.pathData))
                 } else {
                     try c.delete(it.pathData)
+                    FileThumbs.removeCustom(c, file: it.pathData)
                     if isMedia(it) {
                         if let rp = LoudnessStore.remotePaths(it.pathData) { try? c.delete(rp.file) }
                         LoudnessStore.remove(PlayerEngine.loudKey(server, it.pathData))
