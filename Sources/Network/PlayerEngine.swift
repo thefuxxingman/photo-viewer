@@ -198,6 +198,9 @@ final class PlayerEngine: ObservableObject {
             if let local = AudioCache.cached(server, item) {
                 beginItem(item, server: server, url: local, precise: true)
             } else {
+                // 받는 동안 이전 곡이 계속 나오지 않게 지금 재생은 멈춘다
+                player.pause()
+                player.replaceCurrentItem(with: nil)
                 autoLoadSubtitle(for: item)
                 startDownload(item, server: server)
             }
@@ -209,8 +212,8 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: MP3·FLAC 내려받기
 
-    /// 내려받는 중 진행률 (0~1)
-    @Published private(set) var downloadProgress: Double?
+    /// 내려받는 중 진행률 (0~1). 화면 전체를 자꾸 다시 그리지 않게 알림 없이 두고, 표시는 따로 0.3초마다 읽는다
+    private(set) var downloadProgress: Double?
     private var downloadCancel: AudioCache.Cancel?
 
     private func cancelDownload() {
