@@ -46,6 +46,14 @@ struct RootView: View {
                 }
                 }
                 .onAppear { library.start(); MiniWindow.shared.update() }
+                // 사진 뷰어는 FTP 전체 화면 아래에 (사진 동영상을 보다가 FTP 미니플레이어를 키우면 그 위로 떠야 함)
+                .overlay {
+                    if let session = viewer.session {
+                        ViewerHost(session: session).id(session.id)
+                            .opacity(side.section == .photos ? 1 : 0)
+                            .allowsHitTesting(side.section == .photos)
+                    }
+                }
                 .overlay {
                     // FTP 재생: 전체 화면 / 미니 플레이어 (앱 전체 위)
                     switch FTPPresenter.shared.mode {
@@ -64,13 +72,6 @@ struct RootView: View {
                 .onChange(of: phase) { _, p in
                     // 오래 백그라운드에 있다 돌아오면 스트리밍용 로컬 서버가 죽어 있을 수 있음
                     if p == .active { try? LocalStreamServer.shared.ensureRunning() }
-                }
-                .overlay {
-                    if let session = viewer.session {
-                        ViewerHost(session: session).id(session.id)
-                            .opacity(side.section == .photos ? 1 : 0)
-                            .allowsHitTesting(side.section == .photos)
-                    }
                 }
             case .notDetermined:
                 ProgressView()
