@@ -755,6 +755,8 @@ struct AudioFXMenu: View {
 
     private let widenNames = ["끄기", "약하게", "보통", "강하게"]
     @State private var confirmClear = false
+    @State private var confirmCache = false
+    @AppStorage(AudioCache.limitKey) private var cacheGB = 5.0
 
     var body: some View {
         Menu {
@@ -825,6 +827,19 @@ struct AudioFXMenu: View {
                 }
             }
             Section {
+                // MP3·FLAC은 휴대폰에 받아 두고 재생 (다시 열면 바로)
+                Picker(selection: $cacheGB) {
+                    Text("✓ 2GB".dropFirst(cacheGB == 2 ? 0 : 2)).tag(2.0)
+                    Text("✓ 5GB".dropFirst(cacheGB == 5 ? 0 : 2)).tag(5.0)
+                    Text("✓ 10GB".dropFirst(cacheGB == 10 ? 0 : 2)).tag(10.0)
+                    Text("✓ 20GB".dropFirst(cacheGB == 20 ? 0 : 2)).tag(20.0)
+                } label: {
+                    Label("받아 둔 음악 보관 한도", systemImage: "internaldrive")
+                }
+                .pickerStyle(.menu)
+                Button(role: .destructive) { confirmCache = true } label: {
+                    Label("받아 둔 음악 지우기…", systemImage: "trash")
+                }
                 Button(role: .destructive) { confirmClear = true } label: {
                     Label("모든 파일의 잰 값 지우기…", systemImage: "trash")
                 }
@@ -841,6 +856,14 @@ struct AudioFXMenu: View {
         } message: {
             Text("리플레이 게인이 곡마다 잰 크기 기록이 모두 지워지고, 다음에 들을 때 처음부터 다시 재요.")
         }
+        .confirmationDialog("받아 둔 음악 파일을 지울까요?", isPresented: $confirmCache, titleVisibility: .visible) {
+            Button("지우기 (\(ByteCountFormatter.string(fromByteCount: AudioCache.totalBytes, countStyle: .file)))", role: .destructive) {
+                AudioCache.removeAll()
+            }
+        } message: {
+            Text("MP3·FLAC은 처음 열 때 휴대폰에 받아 두고 재생해요. 지우면 다음에 열 때 다시 받아요. (지금 재생 중인 곡은 다음에 열 때부터)")
+        }
+        .onChange(of: cacheGB) { AudioCache.trim() }
         .onChange(of: spatial) { AudioFX.reload() }
         .onChange(of: eq) { AudioFX.reload() }
         .onChange(of: level) { AudioFX.reload() }

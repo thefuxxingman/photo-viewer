@@ -160,6 +160,7 @@ final class PlayerEngine: ObservableObject {
         lyricPiP.setEnabled(false)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         cancelPreciseSwap()
+        cancelDownload()
     }
 
     private func load(_ item: RemoteItem) {
@@ -171,10 +172,12 @@ final class PlayerEngine: ObservableObject {
         recordKey = nil; record = nil
         itemBag.removeAll()
         cancelPreciseSwap()
+        cancelDownload()
 
         current = item
         isLoading = true
         subtitle = nil; subtitleText = ""; lyricIndex = nil
+        subtitleFile = nil
         subtitleOffset = 0
         currentTime = 0; duration = 0
         metaTitle = item.baseName; metaArtist = ""; artwork = nil
@@ -189,11 +192,67 @@ final class PlayerEngine: ObservableObject {
         }
         AudioSettings.apply(muted: false)   // 앱 소리 설정(독점/섞기)을 따른다
 
+        // MP3·FLAC: 중간으로 옮길 때 위치를 어림잡아 소리와 시간이 어긋나서 정확한 시간 계산이 필요한데,
+        // 그러려면 파일 전체를 읽어야 한다 → 한 번에 내려받아 휴대폰에 두고 거기서 재생 (다시 열면 바로)
+        if AudioCache.wants(item) {
+            if let local = AudioCache.cached(server, item) {
+                beginItem(item, server: server, url: local, precise: true)
+            } else {
+                autoLoadSubtitle(for: item)
+                startDownload(item, server: server)
+            }
+            return
+        }
         let url = LocalStreamServer.shared.register(item, server: server)
-        // MP3는 중간으로 옮길 때 위치를 어림잡아 실제 소리와 시간이 어긋날 수 있어서(가변 비트레이트),
-        // 정확한 시간 계산을 켠다 (처음 옮길 때 파일을 앞에서부터 훑느라 조금 늦을 수 있음)
-        // FLAC도 같은 문제가 있어서(중간부터 열면 위치를 어림잡음) 같은 방식으로
-        let precise = item.ext == "mp3" || item.ext == "flac"
+        beginItem(item, server: server, url: url, precise: false)
+    }
+
+    // MARK: MP3·FLAC 내려받기
+
+    /// 내려받는 중 진행률 (0~1)
+    @Published private(set) var downloadProgress: Double?
+    private var downloadCancel: AudioCache.Cancel?
+
+    private func cancelDownload() {
+        downloadCancel?.flag = true
+        downloadCancel = nil
+        downloadProgress = nil
+    }
+
+    private func startDownload(_ item: RemoteItem, server: ServerConfig) {
+        cancelDownload()
+        let cancel = AudioCache.Cancel()
+        downloadCancel = cancel
+        downloadProgress = 0
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let local = try AudioCache.download(server, item, cancel: cancel) { p in
+                    DispatchQueue.main.async {
+                        guard let self, self.downloadCancel === cancel else { return }
+                        self.downloadProgress = p ?? self.downloadProgress
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard let self, self.downloadCancel === cancel, self.current == item else { return }
+                    self.downloadCancel = nil
+                    self.downloadProgress = nil
+                    self.beginItem(item, server: server, url: local, precise: true)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self, self.downloadCancel === cancel, !cancel.flag else { return }
+                    self.downloadCancel = nil
+                    self.downloadProgress = nil
+                    // 내려받기가 안 되면 예전처럼 스트리밍으로라도 (위치는 어림잡을 수 있음)
+                    let url = LocalStreamServer.shared.register(item, server: server)
+                    self.beginItem(item, server: server, url: url, precise: false)
+                }
+            }
+        }
+    }
+
+    /// 재생 항목 만들어 틀기 (스트리밍 주소 또는 휴대폰에 받아 둔 파일)
+    private func beginItem(_ item: RemoteItem, server: ServerConfig, url: URL, precise: Bool) {
         let asset = AVURLAsset(url: url, options: precise ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
         let pi = AVPlayerItem(asset: asset)
         pi.audioTimePitchAlgorithm = .timeDomain
@@ -243,7 +302,7 @@ final class PlayerEngine: ObservableObject {
         rgAsset = asset
         rgSkipTag = false
         prepareLoudness()
-        autoLoadSubtitle(for: item)
+        if subtitleFile == nil && subtitle == nil { autoLoadSubtitle(for: item) }
         syncExternal()
     }
 
