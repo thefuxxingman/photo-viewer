@@ -192,7 +192,8 @@ final class PlayerEngine: ObservableObject {
         let url = LocalStreamServer.shared.register(item, server: server)
         // MP3는 중간으로 옮길 때 위치를 어림잡아 실제 소리와 시간이 어긋날 수 있어서(가변 비트레이트),
         // 정확한 시간 계산을 켠다 (처음 옮길 때 파일을 앞에서부터 훑느라 조금 늦을 수 있음)
-        let precise = item.ext == "mp3"
+        // FLAC도 같은 문제가 있어서(중간부터 열면 위치를 어림잡음) 같은 방식으로
+        let precise = item.ext == "mp3" || item.ext == "flac"
         let asset = AVURLAsset(url: url, options: precise ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
         let pi = AVPlayerItem(asset: asset)
         pi.audioTimePitchAlgorithm = .timeDomain
@@ -234,12 +235,6 @@ final class PlayerEngine: ObservableObject {
 
         let saved = PositionStore.get(server, item)
         pendingResume = saved > 0 ? saved : nil
-        // FLAC: 중간부터 열면 위치를 어림잡아 소리와 시간이 어긋나서, 항상 처음부터 바로 재생하고
-        // 뒤에서 정확한 위치표를 만든 뒤 같은 자리에서 바꿔 끼운다
-        if item.ext == "flac" {
-            pendingResume = nil
-            startPreciseSwap(url: url, item: item)
-        }
 
         player.replaceCurrentItem(with: pi)
         player.playImmediately(atRate: rate)
