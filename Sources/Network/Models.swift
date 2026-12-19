@@ -220,17 +220,66 @@ enum TextDecoding {
         }
     }
 
-    /// 자막 파일: BOM → UTF-8 → CP949
+    static let shiftJIS: String.Encoding = {
+        String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosJapanese.rawValue)))
+    }()
+
     /// 파일이 어떤 글자 방식으로 저장돼 있었는지 (고쳐서 저장할 때 그대로 지키려고)
-    enum Format { case utf8, utf8BOM, utf16LE, utf16BE, cp949 }
+    enum Format: CaseIterable { case utf8, utf8BOM, utf16LE, utf16BE, cp949, shiftJIS, eucJP }
+
+    static func encoding(_ f: Format) -> String.Encoding {
+        switch f {
+        case .utf8, .utf8BOM: .utf8
+        case .utf16LE: .utf16LittleEndian
+        case .utf16BE: .utf16BigEndian
+        case .cp949: cp949
+        case .shiftJIS: shiftJIS
+        case .eucJP: .japaneseEUC
+        }
+    }
+
+    /// 끝이 글자 중간에서 잘린 표본도 읽히게 1~3바이트까지 줄여 가며 시도
+    private static func strict(_ d: Data, _ e: String.Encoding) -> String? {
+        for cut in 0...3 where d.count > cut {
+            if let s = String(data: d.dropLast(cut), encoding: e) { return s }
+        }
+        return nil
+    }
+
+    /// BOM → UTF-8 → (한국어 CP949 / 일본어 Shift-JIS·EUC-JP 중 글자 분포로 판단)
     static func detect(_ data: Data) -> Format {
         if data.starts(with: [0xEF, 0xBB, 0xBF]) { return .utf8BOM }
         if data.starts(with: [0xFF, 0xFE]) { return .utf16LE }
         if data.starts(with: [0xFE, 0xFF]) { return .utf16BE }
         if String(data: data, encoding: .utf8) != nil { return .utf8 }
-        if String(data: data, encoding: cp949) != nil { return .cp949 }
-        return .utf8
+        let sample = Data(data.prefix(64 * 1024))
+        if strict(sample, .utf8) != nil && data.count > sample.count { return .utf8 }
+        // BOM 없는 UTF-16: 한쪽 바이트에 0이 많음
+        if sample.count >= 64 {
+            var evenZero = 0, oddZero = 0
+            for (i, b) in sample.prefix(4096).enumerated() where b == 0 { if i % 2 == 0 { evenZero += 1 } else { oddZero += 1 } }
+            let n = min(4096, sample.count) / 2
+            if oddZero > n / 3 && evenZero < n / 20 { return .utf16LE }
+            if evenZero > n / 3 && oddZero < n / 20 { return .utf16BE }
+        }
+        var best: (Format, Int)?
+        for f in [Format.cp949, .shiftJIS, .eucJP] {
+            guard let s = strict(sample, encoding(f)) else { continue }
+            var score = 0
+            if f == .cp949 {
+                // 자주 쓰는 한글(KS X 1001 2350자)은 가산, 드문 확장 한글은 감점 (일본어를 잘못 읽으면 드문 한글이 잔뜩 나옴)
+                for ch in s.unicodeScalars where (0xAC00...0xD7A3).contains(ch.value) {
+                    if String(ch).data(using: .EUC_KR) != nil { score += 2 } else { score -= 3 }
+                }
+            } else {
+                for ch in s.unicodeScalars where (0x3040...0x30FF).contains(ch.value) { score += 2 }   // 히라가나·가타카나
+                for ch in s.unicodeScalars where (0xAC00...0xD7A3).contains(ch.value) { score += 1 }
+            }
+            if best == nil || score > best!.1 { best = (f, score) }
+        }
+        return best?.0 ?? .utf8
     }
+
     /// 글 → 바이트. 그 방식으로 못 담는 글자가 있으면 nil
     static func encode(_ text: String, as f: Format) -> Data? {
         switch f {
@@ -238,7 +287,7 @@ enum TextDecoding {
         case .utf8BOM: return Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8)
         case .utf16LE: return text.data(using: .utf16LittleEndian).map { Data([0xFF, 0xFE]) + $0 }
         case .utf16BE: return text.data(using: .utf16BigEndian).map { Data([0xFE, 0xFF]) + $0 }
-        case .cp949: return text.data(using: cp949, allowLossyConversion: false)
+        default: return text.data(using: encoding(f), allowLossyConversion: false)
         }
     }
     static func name(_ f: Format) -> String {
@@ -246,22 +295,26 @@ enum TextDecoding {
         case .utf8: "UTF-8"
         case .utf8BOM: "UTF-8 (BOM)"
         case .utf16LE, .utf16BE: "UTF-16"
-        case .cp949: "CP949"
+        case .cp949: "CP949 (한국어)"
+        case .shiftJIS: "Shift-JIS (일본어)"
+        case .eucJP: "EUC-JP (일본어)"
         }
     }
 
-    static func decodeText(_ data: Data) -> String {
-        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
-            return String(decoding: data.dropFirst(3), as: UTF8.self)
+    /// 정해진 방식으로 읽기 (BOM은 떼고, 못 읽는 바이트는 �로)
+    static func decode(_ data: Data, as f: Format) -> String {
+        switch f {
+        case .utf8BOM: return String(decoding: data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data[...], as: UTF8.self)
+        case .utf8: return String(decoding: data, as: UTF8.self)
+        case .utf16LE, .utf16BE:
+            let body = (data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])) ? data.dropFirst(2) : data[...]
+            return (String(data: Data(body), encoding: encoding(f)) ?? "").replacingOccurrences(of: "\u{FEFF}", with: "")
+        default:
+            return strict(data, encoding(f)) ?? String(data: data, encoding: encoding(f)) ?? String(decoding: data, as: UTF8.self)
         }
-        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
-            let s = String(data: data, encoding: .utf16) ?? ""
-            return s.replacingOccurrences(of: "\u{FEFF}", with: "")
-        }
-        if let s = String(data: data, encoding: .utf8) { return s }
-        if let s = String(data: data, encoding: cp949) { return s }
-        return String(decoding: data, as: UTF8.self)
     }
+
+    static func decodeText(_ data: Data) -> String { decode(data, as: detect(data)) }
 }
 
 // MARK: - 이어보기 위치

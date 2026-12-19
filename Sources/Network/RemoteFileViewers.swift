@@ -276,6 +276,14 @@ struct RemoteTextViewer: View {
                         }
                         .disabled(!dirty || saving)
                     } else {
+                        // 글자가 깨져 보이면 글자 방식을 직접 고른다 (저장도 그 방식으로)
+                        if original != nil {
+                            Menu {
+                                Picker("글자 방식", selection: Binding(get: { format }, set: { reinterpret($0) })) {
+                                    ForEach(TextDecoding.Format.allCases, id: \.self) { f in Text(TextDecoding.name(f)).tag(f) }
+                                }
+                            } label: { icon("character.textbox") }
+                        }
                         Button { fontSize = max(10, fontSize - 1) } label: { icon("textformat.size.smaller") }
                         Button { fontSize = min(32, fontSize + 1) } label: { icon("textformat.size.larger") }
                         if text != nil && !truncated {
@@ -319,8 +327,9 @@ struct RemoteTextViewer: View {
                 let d = try await RemoteFetch.data(server, item, limit: Self.limit)
                 truncated = (item.size ?? 0) > Int64(Self.limit)
                 original = d
-                format = TextDecoding.detect(d)
-                let t = await Task.detached { TextDecoding.decodeText(d) }.value
+                let fmt = await Task.detached { TextDecoding.detect(d) }.value
+                format = fmt
+                let t = await Task.detached { TextDecoding.decode(d, as: fmt) }.value
                 crlf = t.contains("\r\n")
                 text = t
                 if startEditing && !truncated { draft = t; editing = true }
@@ -328,6 +337,14 @@ struct RemoteTextViewer: View {
                 self.error = "받아오기 실패: \(error.localizedDescription)"
             }
         }
+    }
+
+    private func reinterpret(_ f: TextDecoding.Format) {
+        guard let d = original else { return }
+        format = f
+        let t = TextDecoding.decode(d, as: f)
+        crlf = t.contains("\r\n")
+        text = t
     }
 
     private var subtitleLine: String {
