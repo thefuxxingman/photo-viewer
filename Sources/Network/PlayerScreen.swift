@@ -98,45 +98,7 @@ struct VideoPlayerScreen: View {
                 .allowsHitTesting(false)
             }
 
-            VStack {
-                Spacer()
-                let pv = PlaybackClock.shared.scrub.flatMap { engine.scrubPreview(at: $0) }
-                let scrubText = pv?.text
-                let subText = scrubText ?? engine.subtitleText
-                if !subText.isEmpty || subEditing {
-                    // 자막: 탭하면 크기 조절 버튼이 뜨고, 위아래로 끌어 위치를 옮긴다
-                    VStack(spacing: 6) {
-                        if subEditing {
-                            HStack(spacing: 10) {
-                                Button { subFontSize = max(12, subFontSize - 2); keepEditing() } label: { Image(systemName: "textformat.size.smaller").frame(width: 36, height: 32).contentShape(Rectangle()) }
-                                Text("\(Int(subFontSize))").font(.caption.monospacedDigit())
-                                Button { subFontSize = min(56, subFontSize + 2); keepEditing() } label: { Image(systemName: "textformat.size.larger").frame(width: 36, height: 32).contentShape(Rectangle()) }
-                                Button { subOffsetY = 0; keepEditing() } label: { Image(systemName: "arrow.counterclockwise").frame(width: 36, height: 32).contentShape(Rectangle()) }
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                        }
-                        Text(subText.isEmpty ? "자막 위치" : subText)
-                            .font(.system(size: subFontSize, weight: .semibold))
-                            .foregroundColor(pv.map { Color.blue.opacity($0.inGap ? 0.55 : 1) } ?? .white)
-                            .multilineTextAlignment(.center)
-                            .shadow(color: .black, radius: 1, x: 1, y: 1)
-                            .shadow(color: .black, radius: 3)
-                            .padding(.horizontal, 8).padding(.vertical, 4)
-                            .background(Color.black.opacity(subEditing ? 0.5 : 0.3), in: RoundedRectangle(cornerRadius: 6))
-                            .overlay { if subEditing { RoundedRectangle(cornerRadius: 6).stroke(.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4])) } }
-                            .onTapGesture { subEditing.toggle(); if subEditing { keepEditing() } }
-                            .gesture(DragGesture(minimumDistance: 4)
-                                .onChanged { v in subEditing = true; subDrag = v.translation.height }
-                                .onEnded { _ in subOffsetY += subDrag; subDrag = 0; keepEditing() })
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, showControls ? 110 : 28)
-                    .offset(y: subOffsetY + subDrag)
-                }
-            }
-            .animation(.easeOut(duration: 0.3), value: showControls)
+            VideoSubtitleOverlay(showControls: showControls)
 
             if engine.isBuffering { ProgressView().tint(.white).scaleEffect(1.5) }
             if let issue = engine.videoIssue {
@@ -825,6 +787,9 @@ struct SubtitleMenu: View {
     @EnvironmentObject var engine: PlayerEngine
     let showFontSize: Bool
     @AppStorage("subFontSize") private var subFontSize = 22.0
+    @AppStorage(SubtitleStyle.colorKey) private var subColor = 0
+    @AppStorage(SubtitleStyle.bgKey) private var subBG = 1
+    @AppStorage(SubtitleStyle.edgeKey) private var subEdge = 0
 
     var body: some View {
         Menu {
@@ -844,6 +809,20 @@ struct SubtitleMenu: View {
                 Button { engine.subtitleOffset = 0 } label: { Label("초기화", systemImage: "arrow.counterclockwise") }
             }
             if showFontSize {
+                Section("자막 모양") {
+                    Picker(selection: $subColor) {
+                        ForEach(0..<SubtitleStyle.colorNames.count, id: \.self) { i in Text(SubtitleStyle.colorNames[i]).tag(i) }
+                    } label: { Label("글자 색", systemImage: "paintpalette") }
+                    .pickerStyle(.menu)
+                    Picker(selection: $subBG) {
+                        ForEach(0..<SubtitleStyle.bgNames.count, id: \.self) { i in Text(SubtitleStyle.bgNames[i]).tag(i) }
+                    } label: { Label("배경", systemImage: "rectangle.fill") }
+                    .pickerStyle(.menu)
+                    Picker(selection: $subEdge) {
+                        ForEach(0..<SubtitleStyle.edgeNames.count, id: \.self) { i in Text(SubtitleStyle.edgeNames[i]).tag(i) }
+                    } label: { Label("글자 테두리", systemImage: "character") }
+                    .pickerStyle(.menu)
+                }
                 Section("글자 크기 \(Int(subFontSize))") {
                     Button { subFontSize = min(48, subFontSize + 2) } label: { Label("크게", systemImage: "textformat.size.larger") }
                     Button { subFontSize = max(12, subFontSize - 2) } label: { Label("작게", systemImage: "textformat.size.smaller") }
@@ -929,5 +908,119 @@ struct PreciseBadge: View {
             }
             .font(compact ? .system(size: 10, weight: .medium).monospacedDigit() : .caption.weight(.medium).monospacedDigit())
         }
+    }
+}
+
+
+/// 영상 자막: 위아래로 끌어 위치 옮기기, 좌우로 밀어 이전·다음 자막으로, 탭하면 크기 버튼.
+/// 따로 떼어 둔 이유: 끄는 동안 이 부분만 다시 그려서 손가락을 바로 따라오게 (전체 화면을 다시 그리면 버벅였다)
+struct VideoSubtitleOverlay: View {
+    @EnvironmentObject var engine: PlayerEngine
+    let showControls: Bool
+    @AppStorage("subOffsetY") private var subOffsetY = 0.0     // 자막 위치 (위로 끌면 음수)
+    @AppStorage("subFontSize") private var subFontSize = 22.0
+    @AppStorage(SubtitleStyle.colorKey) private var colorIdx = 0
+    @AppStorage(SubtitleStyle.bgKey) private var bgIdx = 1
+    @AppStorage(SubtitleStyle.edgeKey) private var edgeIdx = 0
+    @State private var subDrag: CGFloat = 0
+    @State private var axis = 0          // 0 아직, 1 세로(위치), 2 가로(자막 넘기기)
+    @State private var editing = false
+    @State private var editWork: DispatchWorkItem?
+
+    /// 조작 패널(아래 약 110pt)에 가릴 때만 그만큼 올린다
+    private var lift: CGFloat {
+        guard showControls else { return 0 }
+        let fromBottom = 28 - (subOffsetY + subDrag)
+        return max(0, 110 - fromBottom)
+    }
+
+    var body: some View {
+        VStack {
+            Spacer()
+            let pv = PlaybackClock.shared.scrub.flatMap { engine.scrubPreview(at: $0) }
+            let subText = pv?.text ?? engine.subtitleText
+            if !subText.isEmpty || editing {
+                VStack(spacing: 6) {
+                    if editing {
+                        HStack(spacing: 10) {
+                            Button { subFontSize = max(12, subFontSize - 2); keep() } label: { Image(systemName: "textformat.size.smaller").frame(width: 36, height: 32).contentShape(Rectangle()) }
+                            Text("\(Int(subFontSize))").font(.caption.monospacedDigit())
+                            Button { subFontSize = min(56, subFontSize + 2); keep() } label: { Image(systemName: "textformat.size.larger").frame(width: 36, height: 32).contentShape(Rectangle()) }
+                            Button { subOffsetY = 0; keep() } label: { Image(systemName: "arrow.counterclockwise").frame(width: 36, height: 32).contentShape(Rectangle()) }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                    }
+                    SubtitleStyle.text(subText.isEmpty ? "자막 위치" : subText, size: subFontSize,
+                                       color: pv.map { Color.blue.opacity($0.inGap ? 0.55 : 1) } ?? SubtitleStyle.colors[colorIdx],
+                                       bg: editing ? max(0.5, SubtitleStyle.bgs[bgIdx]) : SubtitleStyle.bgs[bgIdx], edge: edgeIdx)
+                        .overlay { if editing { RoundedRectangle(cornerRadius: 6).stroke(.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4])) } }
+                        .onTapGesture { editing.toggle(); if editing { keep() } }
+                        // 화면 좌표로 재야 자막이 움직여도 손가락 이동량이 그대로 (자기 좌표로 재면 움직일수록 어긋났다)
+                        .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                            .onChanged { v in
+                                if axis == 0 { axis = abs(v.translation.width) > abs(v.translation.height) * 1.3 ? 2 : 1 }
+                                if axis == 1 {
+                                    if !editing { editing = true }
+                                    subDrag = v.translation.height
+                                }
+                            }
+                            .onEnded { v in
+                                if axis == 1 {
+                                    subOffsetY += subDrag; subDrag = 0; keep()
+                                } else if axis == 2 {
+                                    // 왼쪽으로 밀면 다음 자막, 오른쪽으로 밀면 이전 자막
+                                    if v.translation.width < -40 { engine.seekToNextSubtitle() }
+                                    else if v.translation.width > 40 { engine.seekToPreviousSubtitle() }
+                                }
+                                axis = 0
+                            })
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 28)
+                .offset(y: subOffsetY + subDrag - lift)
+            }
+        }
+        .animation(.easeOut(duration: 0.3), value: showControls)
+    }
+
+    private func keep() {
+        editWork?.cancel()
+        let w = DispatchWorkItem { withAnimation { editing = false } }
+        editWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
+    }
+}
+
+/// 자막 모양 (글자 색·배경·테두리)
+enum SubtitleStyle {
+    static let colorKey = "subColor", bgKey = "subBG", edgeKey = "subEdge"
+    static let colors: [Color] = [.white, .yellow, Color(red: 0.55, green: 0.95, blue: 1), Color(red: 0.6, green: 1, blue: 0.6)]
+    static let colorNames = ["흰색", "노란색", "하늘색", "연두색"]
+    static let bgs: [Double] = [0, 0.3, 0.6, 0.85]
+    static let bgNames = ["배경 없음", "옅은 배경", "진한 배경", "검은 상자"]
+    static let edgeNames = ["그림자", "테두리", "없음"]
+
+    @ViewBuilder
+    static func text(_ s: String, size: Double, color: Color, bg: Double, edge: Int) -> some View {
+        let t = Text(s)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundColor(color)
+            .multilineTextAlignment(.center)
+        Group {
+            switch edge {
+            case 1:
+                // 테두리: 여러 방향 그림자를 겹쳐 글자 둘레를 감싼다
+                t.shadow(color: .black, radius: 0, x: 1.2, y: 1.2)
+                    .shadow(color: .black, radius: 0, x: -1.2, y: -1.2)
+                    .shadow(color: .black, radius: 0, x: 1.2, y: -1.2)
+                    .shadow(color: .black, radius: 0, x: -1.2, y: 1.2)
+            case 2: t
+            default: t.shadow(color: .black, radius: 1, x: 1, y: 1).shadow(color: .black, radius: 3)
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(Color.black.opacity(bg), in: RoundedRectangle(cornerRadius: 6))
     }
 }

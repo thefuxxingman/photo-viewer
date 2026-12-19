@@ -199,6 +199,17 @@ struct FTPMiniPlayer: View {
                 if engine.isVideo {
                     VideoLayerView(player: engine.player)
                         .aspectRatio(16 / 9, contentMode: .fit)
+                        .overlay(alignment: .bottom) {
+                            // 작은 창에도 자막 (설정한 글자 색·배경·테두리 그대로, 작게)
+                            if !engine.subtitleText.isEmpty {
+                                SubtitleStyle.text(engine.subtitleText, size: 12,
+                                                   color: SubtitleStyle.colors[UserDefaults.standard.integer(forKey: SubtitleStyle.colorKey)],
+                                                   bg: SubtitleStyle.bgs[UserDefaults.standard.object(forKey: SubtitleStyle.bgKey) as? Int ?? 1],
+                                                   edge: UserDefaults.standard.integer(forKey: SubtitleStyle.edgeKey))
+                                    .lineLimit(2)
+                                    .padding(.horizontal, 6).padding(.bottom, 5)
+                            }
+                        }
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 } else {
                     SubtitleLines(current: engine.subtitleText,
