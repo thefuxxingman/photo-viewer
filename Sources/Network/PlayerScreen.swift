@@ -42,6 +42,8 @@ struct VideoPlayerScreen: View {
     @State private var hideWork: DispatchWorkItem?
     @State private var swipe = Scrubber()
     @AppStorage("subFontSize") private var subFontSize = 22.0
+    /// 가운데 버튼 위치: 0 = 영상 가운데, 1 = 영상 아래 빈 공간 (자리가 없으면 가운데)
+    @AppStorage("transportPlacement") private var transportPlacement = 0
 
     var body: some View {
         ZStack {
@@ -72,6 +74,17 @@ struct VideoPlayerScreen: View {
                     .onEnded { _ in swipe.end(engine: engine) }
             )
 
+            if swipe.active {
+                // 밀어서 이동 중: 아래에 재생바 (지금 어디쯤인지)
+                VStack {
+                    Spacer()
+                    SwipeSeekBar(value: swipe.value, origin: swipe.origin, total: engine.duration)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, showControls ? 120 : 36)
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
             if swipe.active {
                 // 밀어서 이동 중: 목표 시각과 차이
                 VStack(spacing: 4) {
@@ -149,6 +162,22 @@ struct VideoPlayerScreen: View {
             LinearGradient(colors: [.black.opacity(0.6), .clear, .clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
+            // 가운데 버튼: 화면(=영상) 한가운데, 또는 영상 아래 빈 공간 가운데
+            GeometryReader { geo in
+                VideoTransport(onInteract: scheduleHide)
+                    .contextMenu {
+                        Picker("버튼 위치", selection: $transportPlacement) {
+                            Label("영상 가운데", systemImage: "rectangle.center.inset.filled").tag(0)
+                            Label("영상 아래 빈 공간", systemImage: "rectangle.bottomhalf.inset.filled").tag(1)
+                        }
+                    }
+                    .position(transportCenter(geo.size))
+                    // 좌우로 밀어 이동하는 동안은 가운데 버튼을 감춘다 (시간 표시와 겹치지 않게)
+                    .opacity(swipe.active ? 0 : 1)
+                    .animation(.easeOut(duration: 0.15), value: swipe.active)
+                    .animation(.snappy(duration: 0.25), value: transportPlacement)
+            }
+            .ignoresSafeArea()
             VStack {
                 // 위: 내리기 · 제목(두 줄까지) · PIP
                 HStack(alignment: .top, spacing: 10) {
@@ -171,11 +200,6 @@ struct VideoPlayerScreen: View {
                 .padding(.horizontal).padding(.top, 4)
 
                 Spacer()
-                VideoTransport(onInteract: scheduleHide)
-                    // 좌우로 밀어 이동하는 동안은 가운데 버튼을 감춘다 (시간 표시와 겹치지 않게)
-                    .opacity(swipe.active ? 0 : 1)
-                    .animation(.easeOut(duration: 0.15), value: swipe.active)
-                Spacer()
 
                 VStack(spacing: 6) {
                     SeekBar()
@@ -192,6 +216,22 @@ struct VideoPlayerScreen: View {
             .foregroundStyle(.white)
         }
         .simultaneousGesture(TapGesture().onEnded { scheduleHide() })
+    }
+
+    /// 가운데 버튼 자리 (화면 전체 좌표). 영상은 화면 전체에 맞춰 가운데 놓이므로 화면 가운데 = 영상 가운데
+    private func transportCenter(_ size: CGSize) -> CGPoint {
+        let mid = CGPoint(x: size.width / 2, y: size.height / 2)
+        guard transportPlacement == 1 else { return mid }
+        let vs = engine.player.currentItem?.presentationSize ?? .zero
+        guard vs.width > 0, vs.height > 0 else { return mid }
+        let scale = min(size.width / vs.width, size.height / vs.height)
+        let videoBottom = (size.height + vs.height * scale) / 2
+        // 아래 조작부(재생바 + 버튼 줄 + 홈 표시줄)를 뺀 빈 공간
+        let safeBottom = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.safeAreaInsets.bottom ?? 0
+        let controlsTop = size.height - safeBottom - 110
+        let room = controlsTop - videoBottom
+        guard room >= 90 else { return mid }
+        return CGPoint(x: mid.x, y: videoBottom + room / 2)
     }
 
     /// level 0: 다 보임, 1: 한쪽 이어폰·PIP 빼기 (몇 번째는 제목 아래에)
@@ -831,5 +871,41 @@ struct LoadingBadge: View {
             }
             .font(compact ? .system(size: 10, weight: .medium).monospacedDigit() : .caption.weight(.medium).monospacedDigit())
         }
+    }
+}
+
+
+/// 화면을 좌우로 밀어 이동할 때 아래에 잠깐 뜨는 재생바: 밀기 시작한 곳(흰 눈금)과 옮겨 갈 곳(파란 점)
+struct SwipeSeekBar: View {
+    let value: Double
+    let origin: Double
+    let total: Double
+    var body: some View {
+        let f = total > 0 ? min(1, max(0, value / total)) : 0
+        let o = total > 0 ? min(1, max(0, origin / total)) : 0
+        VStack(spacing: 4) {
+            GeometryReader { g in
+                let w = g.size.width
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.25)).frame(height: 5)
+                    Capsule().fill(Color.blue).frame(width: max(5, w * f), height: 5)
+                    Rectangle().fill(.white.opacity(0.9)).frame(width: 2, height: 12).offset(x: w * o - 1)
+                    Circle().fill(Color.blue).frame(width: 14, height: 14)
+                        .overlay(Circle().stroke(.white, lineWidth: 2))
+                        .offset(x: w * f - 7)
+                }
+                .frame(height: 14)
+            }
+            .frame(height: 14)
+            HStack {
+                Text(formatTime(value))
+                Spacer()
+                Text(formatTime(total))
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.8))
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
     }
 }
