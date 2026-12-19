@@ -128,6 +128,7 @@ struct ContinuousPlayerView: View {
             }
         }
         .statusBarHidden(!showControls)
+        .onReceive(NotificationCenter.default.publisher(for: .ftpFullOpened)) { _ in paused = true }
         .preferredColorScheme(.dark)
         .presentationBackground(.clear)
     }

@@ -11,7 +11,12 @@ final class FTPPresenter {
     var dragY: CGFloat = 0
 
     var mode2: Mode { mode }
-    func showFull() { withAnimation(.snappy(duration: 0.3)) { mode = .full; dragY = 0 }; MiniWindow.shared.update() }
+    func showFull() {
+        // 사진 쪽 동영상을 보다가 FTP 재생 화면으로 넘어가면 사진 동영상은 멈춘다
+        NotificationCenter.default.post(name: .ftpFullOpened, object: nil)
+        withAnimation(.snappy(duration: 0.3)) { mode = .full; dragY = 0 }
+        MiniWindow.shared.update()
+    }
     func minimize() {
         // 가로로 보다가 내리면 앱 화면은 세로로 (유튜브처럼)
         if Orientation.isLandscape { Orientation.set(landscape: false) }
@@ -1125,4 +1130,10 @@ final class ZoomState {
     func reset() {
         withAnimation(.snappy) { scale = 1; base = 1; offset = .zero; baseOffset = .zero }
     }
+}
+
+
+extension Notification.Name {
+    /// FTP 재생 화면이 열림 (사진 동영상·연속 재생은 멈춤)
+    static let ftpFullOpened = Notification.Name("ftpFullOpened")
 }
