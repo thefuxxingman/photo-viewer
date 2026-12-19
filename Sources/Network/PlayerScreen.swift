@@ -365,6 +365,7 @@ struct AudioPlayerScreen: View {
 
             VStack(spacing: 4) {
                 if engine.isBuffering || engine.isLoading { LoadingBadge(compact: false).foregroundStyle(.secondary) }
+                else if engine.preparingPrecise, engine.preciseSeekTarget != nil { PreciseBadge(compact: false).foregroundStyle(.secondary) }
                 // 제목을 탭하면 가사가 지금 줄로 돌아온다
                 Text(engine.metaTitle).font(.title3.weight(.bold)).lineLimit(2).multilineTextAlignment(.center)
                     .onTapGesture { recenter += 1 }
@@ -907,5 +908,22 @@ struct SwipeSeekBar: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+
+/// FLAC 정확한 위치를 준비하는 동안 위치를 옮겼을 때: 준비되면 그 자리로 간다고 알려 줌
+struct PreciseBadge: View {
+    @EnvironmentObject private var engine: PlayerEngine
+    var compact: Bool
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                let p = LocalStreamServer.shared.loadProgress.map { String(format: " %.0f%%", min(99, $0 * 100)) } ?? ""
+                Text("위치 계산 중\(p) · \(formatTime(engine.preciseSeekTarget ?? 0))로 이동 예정")
+            }
+            .font(compact ? .system(size: 10, weight: .medium).monospacedDigit() : .caption.weight(.medium).monospacedDigit())
+        }
     }
 }

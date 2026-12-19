@@ -159,6 +159,7 @@ final class PlayerEngine: ObservableObject {
         subtitleText = ""
         lyricPiP.setEnabled(false)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        cancelPreciseSwap()
     }
 
     private func load(_ item: RemoteItem) {
@@ -169,6 +170,7 @@ final class PlayerEngine: ObservableObject {
         // 같은 곡을 다시 열어도 기록을 새로 읽고 서버에서도 다시 받게
         recordKey = nil; record = nil
         itemBag.removeAll()
+        cancelPreciseSwap()
 
         current = item
         isLoading = true
@@ -232,6 +234,12 @@ final class PlayerEngine: ObservableObject {
 
         let saved = PositionStore.get(server, item)
         pendingResume = saved > 0 ? saved : nil
+        // FLAC: 중간부터 열면 위치를 어림잡아 소리와 시간이 어긋나서, 항상 처음부터 바로 재생하고
+        // 뒤에서 정확한 위치표를 만든 뒤 같은 자리에서 바꿔 끼운다
+        if item.ext == "flac" {
+            pendingResume = nil
+            startPreciseSwap(url: url, item: item)
+        }
 
         player.replaceCurrentItem(with: pi)
         player.playImmediately(atRate: rate)
@@ -615,8 +623,60 @@ final class PlayerEngine: ObservableObject {
         let tries = recoverTries
         load(item)
         recoverTries = tries
-        pendingResume = t > 1 ? t : nil
+        if preparingPrecise {
+            pendingResume = nil
+            preciseSeekTarget = t > 1 ? t : nil
+        } else {
+            pendingResume = t > 1 ? t : nil
+        }
         recoverAt = t
+    }
+
+    // MARK: FLAC 정확한 위치 준비 (처음부터 재생하며 뒤에서)
+
+    /// 정확한 위치표를 만드는 중 (그동안 위치 옮기기는 기억해 뒀다가 준비되면 이동)
+    @Published private(set) var preparingPrecise = false
+    /// 준비되면 옮겨 갈 위치
+    @Published private(set) var preciseSeekTarget: Double?
+    private var preciseTask: Task<Void, Never>?
+
+    private func cancelPreciseSwap() {
+        preciseTask?.cancel(); preciseTask = nil
+        preparingPrecise = false
+        preciseSeekTarget = nil
+    }
+
+    private func startPreciseSwap(url: URL, item: RemoteItem) {
+        preciseTask?.cancel()
+        preparingPrecise = true
+        preciseSeekTarget = nil
+        preciseTask = Task { @MainActor [weak self] in
+            let a = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            // 정확한 길이를 구하려면 파일을 끝까지 훑는다 (FTP로 파일 전체를 한 번 읽음)
+            let ok = (try? await a.load(.duration)) != nil
+            guard let self, !Task.isCancelled, self.current == item else { return }
+            guard ok else { self.preparingPrecise = false; self.flushPreciseSeek(); return }
+            let npi = AVPlayerItem(asset: a)
+            npi.audioTimePitchAlgorithm = .timeDomain
+            AudioFX.apply(to: npi)
+            // 지금까지는 처음부터 순서대로 재생했으니 지금 시간이 정확하다. 기다리던 이동이 있으면 그 자리로
+            let target = self.preciseSeekTarget ?? self.player.currentTime().seconds
+            let wasPlaying = self.player.rate > 0
+            self.player.pause()
+            self.player.replaceCurrentItem(with: npi)
+            self.rgAsset = a
+            self.preparingPrecise = false
+            self.preciseSeekTarget = nil
+            self.seek(to: target) { [weak self] in
+                guard let self else { return }
+                if wasPlaying { self.player.playImmediately(atRate: self.rate) }
+            }
+        }
+    }
+
+    /// 준비에 실패했으면 기다리던 이동은 그냥 (어림잡은 위치로라도) 한다
+    private func flushPreciseSeek() {
+        if let t = preciseSeekTarget { preciseSeekTarget = nil; seek(to: t) }
     }
 
     /// 화면이 안 나올 때 이유 (아이폰이 못 푸는 영상 형식)
@@ -775,6 +835,13 @@ final class PlayerEngine: ObservableObject {
 
     func seek(to t: Double, completion: (() -> Void)? = nil) {
         let target = max(0, duration > 0 ? min(t, duration - 0.5) : t)
+        // FLAC 위치표를 만드는 중이면, 어림잡아 옮기지 않고 기억해 뒀다가 준비되면 옮긴다
+        if preparingPrecise {
+            preciseSeekTarget = target
+            PlaybackClock.shared.scrub = nil
+            completion?()
+            return
+        }
         seekGen += 1
         let gen = seekGen
         seekTarget = target

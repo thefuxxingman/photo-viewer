@@ -391,6 +391,7 @@ struct MiniProgress: View {
                     .foregroundStyle(sc.active ? Color.blue : fg.opacity(0.6))
                 Spacer()
                 if (engine.isBuffering || engine.isLoading) && !sc.active { LoadingBadge(compact: true).foregroundStyle(fg.opacity(0.7)) }
+                else if engine.preparingPrecise, engine.preciseSeekTarget != nil, !sc.active { PreciseBadge(compact: true).foregroundStyle(fg.opacity(0.7)) }
                 Spacer()
                 Text(formatTime(d)).foregroundStyle(fg.opacity(0.6))
             }
