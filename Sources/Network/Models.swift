@@ -220,6 +220,9 @@ enum TextDecoding {
         }
     }
 
+    static let eucKR: String.Encoding = {
+        String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.EUC_KR.rawValue)))
+    }()
     static let shiftJIS: String.Encoding = {
         String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosJapanese.rawValue)))
     }()
@@ -269,7 +272,7 @@ enum TextDecoding {
             if f == .cp949 {
                 // 자주 쓰는 한글(KS X 1001 2350자)은 가산, 드문 확장 한글은 감점 (일본어를 잘못 읽으면 드문 한글이 잔뜩 나옴)
                 for ch in s.unicodeScalars where (0xAC00...0xD7A3).contains(ch.value) {
-                    if String(ch).data(using: .EUC_KR) != nil { score += 2 } else { score -= 3 }
+                    if String(ch).data(using: eucKR) != nil { score += 2 } else { score -= 3 }
                 }
             } else {
                 for ch in s.unicodeScalars where (0x3040...0x30FF).contains(ch.value) { score += 2 }   // 히라가나·가타카나
