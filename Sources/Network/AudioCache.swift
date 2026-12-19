@@ -114,3 +114,100 @@ enum AudioCache {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 }
+
+/// MP3가 고정 비트레이트(CBR)인지: 고정이면 1초당 데이터 양이 같아 위치를 곱셈으로 정확히 알 수 있으므로
+/// 통째로 받지 않고 바로 스트리밍한다. 가변(VBR)일 때만 받아서 재생
+enum Mp3Probe {
+    private static let storeKey = "mp3CBR"
+    private static func key(_ server: ServerConfig, _ item: RemoteItem) -> String {
+        "\(server.id.uuidString)|\(item.pathData.base64EncodedString())|\(item.size ?? -1)|\(item.modified?.timeIntervalSince1970 ?? 0)"
+    }
+
+    /// 전에 확인한 결과 (없으면 nil)
+    static func known(_ server: ServerConfig, _ item: RemoteItem) -> Bool? {
+        (UserDefaults.standard.dictionary(forKey: storeKey) as? [String: Bool])?[key(server, item)]
+    }
+
+    private static func remember(_ server: ServerConfig, _ item: RemoteItem, _ cbr: Bool) {
+        var d = (UserDefaults.standard.dictionary(forKey: storeKey) as? [String: Bool]) ?? [:]
+        if d.count > 3000 { d.removeAll() }
+        d[key(server, item)] = cbr
+        UserDefaults.standard.set(d, forKey: storeKey)
+    }
+
+    private static func read(_ server: ServerConfig, _ item: RemoteItem, offset: Int64, bytes: Int) -> Data? {
+        var data = Data()
+        _ = try? FTPPool.shared.with(server) { c in
+            try c.retrieve(item.pathData, offset: offset) { chunk in
+                data.append(contentsOf: chunk.prefix(bytes - data.count))
+                return data.count < bytes
+            }
+        }
+        return data.isEmpty ? nil : data
+    }
+
+    /// 파일 앞부분을 읽어 판단 (백그라운드에서). 모르겠으면 false(가변 취급 = 안전한 쪽)
+    static func check(_ server: ServerConfig, _ item: RemoteItem) -> Bool {
+        if let k = known(server, item) { return k }
+        guard let first = read(server, item, offset: 0, bytes: 64 * 1024) else { return false }
+        var data = first
+        var start = 0
+        if let tag = FileThumbs.id3Size(first) {
+            if tag + 16 * 1024 <= first.count {
+                start = tag
+            } else {
+                guard let rest = read(server, item, offset: Int64(tag), bytes: 32 * 1024) else { return false }
+                data = rest
+                start = 0
+            }
+        }
+        let cbr = isCBR([UInt8](data), from: start)
+        remember(server, item, cbr)
+        return cbr
+    }
+
+    private static let bitratesV1: [Int] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
+    private static let bitratesV2: [Int] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
+    private static let rates: [[Int]] = [[11025, 12000, 8000], [0, 0, 0], [22050, 24000, 16000], [44100, 48000, 32000]]
+
+    /// 프레임 머리 해석: (비트레이트 kbps, 프레임 길이, MPEG1인지, 모노인지)
+    private static func header(_ b: [UInt8], _ i: Int) -> (kbps: Int, len: Int, v1: Bool, mono: Bool)? {
+        guard i + 4 <= b.count, b[i] == 0xFF, b[i + 1] & 0xE0 == 0xE0 else { return nil }
+        let ver = Int((b[i + 1] >> 3) & 3)        // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5
+        let layer = Int((b[i + 1] >> 1) & 3)      // 1 = Layer III
+        let bi = Int(b[i + 2] >> 4), si = Int((b[i + 2] >> 2) & 3), pad = Int((b[i + 2] >> 1) & 1)
+        guard ver != 1, layer == 1, bi != 0, bi != 15, si != 3 else { return nil }
+        let v1 = ver == 3
+        let kbps = (v1 ? bitratesV1 : bitratesV2)[bi]
+        let sr = rates[ver][si]
+        guard sr > 0 else { return nil }
+        let len = (v1 ? 144_000 : 72_000) * kbps / sr + pad
+        return (kbps, len, v1, (b[i + 3] >> 6) == 3)
+    }
+
+    static func isCBR(_ b: [UInt8], from: Int) -> Bool {
+        // 첫 프레임 찾기 (이어지는 프레임도 맞는지 확인해 우연한 0xFF를 거른다)
+        var i = from
+        var first: (kbps: Int, len: Int, v1: Bool, mono: Bool)?
+        while i + 4 < b.count {
+            if let h = header(b, i), let _ = header(b, i + h.len) { first = h; break }
+            i += 1
+        }
+        guard let h = first else { return false }
+        // 첫 프레임 안의 표시: Xing·VBRI = 가변, Info = 고정 (LAME)
+        let side = h.v1 ? (h.mono ? 17 : 32) : (h.mono ? 9 : 17)
+        let tagAt = i + 4 + side
+        if tagAt + 4 <= b.count, let t = String(bytes: b[tagAt..<tagAt + 4], encoding: .ascii) {
+            if t == "Xing" { return false }
+            if t == "Info" { return true }
+        }
+        if i + 36 + 4 <= b.count, String(bytes: b[i + 36..<i + 40], encoding: .ascii) == "VBRI" { return false }
+        // 표시가 없으면: 이어지는 프레임들의 비트레이트가 모두 같은지
+        var p = i, n = 0
+        while let f = header(b, p), n < 40 {
+            if f.kbps != h.kbps { return false }
+            p += f.len; n += 1
+        }
+        return n >= 10
+    }
+}

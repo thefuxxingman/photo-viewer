@@ -197,6 +197,27 @@ final class PlayerEngine: ObservableObject {
         if AudioCache.wants(item) {
             if let local = AudioCache.cached(server, item) {
                 beginItem(item, server: server, url: local, precise: true)
+            } else if item.ext == "mp3", Mp3Probe.known(server, item) == true {
+                // 고정 비트레이트 MP3: 위치를 정확히 알 수 있어 받지 않고 바로 스트리밍
+                beginItem(item, server: server, url: LocalStreamServer.shared.register(item, server: server), precise: false)
+            } else if item.ext == "mp3", Mp3Probe.known(server, item) == nil {
+                // 처음 여는 MP3: 앞부분만 읽어 고정인지 확인한 뒤 정한다
+                player.pause()
+                player.replaceCurrentItem(with: nil)
+                autoLoadSubtitle(for: item)
+                let token = UUID()
+                probeToken = token
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let cbr = Mp3Probe.check(server, item)
+                    DispatchQueue.main.async {
+                        guard let self, self.probeToken == token, self.current == item else { return }
+                        if cbr {
+                            self.beginItem(item, server: server, url: LocalStreamServer.shared.register(item, server: server), precise: false)
+                        } else {
+                            self.startDownload(item, server: server)
+                        }
+                    }
+                }
             } else {
                 // 받는 동안 이전 곡이 계속 나오지 않게 지금 재생은 멈춘다
                 player.pause()
@@ -215,8 +236,10 @@ final class PlayerEngine: ObservableObject {
     /// 내려받는 중 진행률 (0~1). 화면 전체를 자꾸 다시 그리지 않게 알림 없이 두고, 표시는 따로 0.3초마다 읽는다
     private(set) var downloadProgress: Double?
     private var downloadCancel: AudioCache.Cancel?
+    private var probeToken: UUID?
 
     private func cancelDownload() {
+        probeToken = nil
         downloadCancel?.flag = true
         downloadCancel = nil
         downloadProgress = nil
