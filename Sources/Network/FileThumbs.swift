@@ -78,8 +78,8 @@ enum FileThumbs {
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
-    /// 한 번에 2개씩만 만든다 (재생 스트리밍과 서버 연결을 다투지 않게)
-    private static let gate = DispatchSemaphore(value: 2)
+    /// 한 번에 하나씩만 만든다 (폴더 열기·재생과 서버 연결을 다투지 않게)
+    private static let gate = DispatchSemaphore(value: 1)
 
     private static func key(_ server: ServerConfig, _ item: RemoteItem) -> String {
         "\(server.id.uuidString)|\(item.pathData.base64EncodedString())|\(item.size ?? -1)|\(item.modified?.timeIntervalSince1970 ?? 0)"

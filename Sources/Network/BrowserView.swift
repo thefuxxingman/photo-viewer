@@ -320,6 +320,16 @@ struct BrowserView: View {
 
     @MainActor private func loadCovers() async {
         let s = target.server, dir = target.pathData
+        // 숨김 폴더 .photoviewer가 없으면 썸네일 목록을 찾지 않는다 (없는 폴더를 매번 두 번씩 물어 느려졌다).
+        // 숨김 파일을 안 보여 주는 서버면(점으로 시작하는 이름이 하나도 없으면) 한 번만 확인
+        let hasPV = items.contains { $0.name == LoudnessStore.remoteFolderName }
+        let showsHidden = items.contains { $0.name.hasPrefix(".") }
+        if !hasPV && showsHidden { covers = [:]; customThumbs = [:]; return }
+        if !hasPV {
+            let pv = RemoteItem.childPath(parent: dir, nameBytes: Data(LoudnessStore.remoteFolderName.utf8))
+            let exists = (try? await runBlocking { try FTPPool.shared.with(s) { try $0.list(pv) } }) != nil
+            if !exists { covers = [:]; customThumbs = [:]; return }
+        }
         let (files, custom) = (try? await runBlocking { try FTPPool.shared.with(s) { c in
             (FolderCovers.list(c, parent: dir), FileThumbs.listCustom(c, parent: dir))
         } }) ?? ([:], [:])

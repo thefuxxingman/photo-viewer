@@ -232,6 +232,8 @@ final class FTPConnection {
             throw error
         }
         if r.code == 421 { isBroken = true }
+        // 시작 답으로 2xx(227·229·226 등)가 오면 앞 명령의 답이 밀려 있는 것 → 이 연결은 버림
+        if r.code >= 200 && r.code < 300 { isBroken = true }
         guard r.code == 150 || r.code == 125 else {
             closeData()
             if config.useFTPS { _ = sem.wait(timeout: .now() + 5) }
@@ -316,10 +318,15 @@ final class FTPConnection {
 
     private func openDataStreams() throws -> (InputStream, OutputStream) {
         var port: Int?
-        if let r = try? send("EPSV"), r.code == 229 { port = Self.parseEPSV(r.text) }
+        if let r = try? send("EPSV") {
+            if r.code == 229 { port = Self.parseEPSV(r.text) }
+            // EPSV를 모르는 서버는 5xx. 그 밖의 답(226·227 등)이 오면 앞 명령의 답이 밀려 있는 것 → 이 연결은 버림
+            else if r.code < 500 { isBroken = true; throw FTPError("응답 순서가 어긋났어요 (\(r.code))") }
+        }
         if isBroken { throw FTPError("연결이 끊어졌습니다") }
         if port == nil {
             let r = try send("PASV")
+            if r.code != 227 && r.code < 500 { isBroken = true }
             guard r.code == 227, let p = Self.parsePASV(r.text) else { throw FTPError("패시브 모드 실패: \(r.text)") }
             port = p   // PASV가 내부 IP(192.168.x)를 주는 공유기 대비, 항상 컨트롤 호스트로 접속
         }
@@ -446,6 +453,7 @@ final class FTPConnection {
             }
             if n <= 0 {
                 isBroken = true
+                isBroken = true
                 throw FTPError(o.streamError?.localizedDescription ?? "쓰기 실패")
             }
             off += n
@@ -469,6 +477,11 @@ final class FTPConnection {
     }
 
     func readResponse() throws -> Response {
+        // 응답을 끝까지 못 읽었으면(시간 초과·끊김) 이 연결은 응답 순서를 믿을 수 없다 → 다시 쓰지 않음
+        do { return try readResponseRaw() } catch { isBroken = true; throw error }
+    }
+
+    private func readResponseRaw() throws -> Response {
         let first = TextDecoding.decodeName(try readLine(), encoding: config.encoding)
         guard first.count >= 3, let code = Int(first.prefix(3)) else { throw FTPError("잘못된 응답: \(first)") }
         var lines = [first]
