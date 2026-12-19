@@ -53,7 +53,7 @@ enum AudioCache {
         defer { try? h.close() }
         while true {
             do {
-                try FTPPool.shared.with(server) { c in
+                try FTPPool.shared.with(server, lane: .stream) { c in
                     _ = try c.retrieve(item.pathData, offset: got) { chunk in
                         if cancel.flag { return false }
                         do { try h.write(contentsOf: UnsafeRawBufferPointer(chunk)) } catch { return false }

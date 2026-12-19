@@ -10,6 +10,7 @@ final class LocalStreamServer {
         let server: ServerConfig
         let item: RemoteItem
         var size: Int64?
+        var lane: FTPPool.Lane = .stream
         /// 지금까지 내보낸 가장 먼 위치 (불러오는 중 % 표시용)
         var served: Int64 = 0
     }
@@ -76,11 +77,12 @@ final class LocalStreamServer {
         }
     }
 
-    func register(_ item: RemoteItem, server: ServerConfig) -> URL {
+    /// lane: 재생은 .stream, 썸네일 만들기 등은 .background (재생·폴더 열기 자리를 뺏지 않게)
+    func register(_ item: RemoteItem, server: ServerConfig, lane: FTPPool.Lane = .stream) -> URL {
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
         lock.lock()
-        entries[String(token)] = Entry(server: server, item: item, size: item.size)
-        latestToken = String(token)
+        entries[String(token)] = Entry(server: server, item: item, size: item.size, lane: lane)
+        if lane == .stream { latestToken = String(token) }
         lock.unlock()
         let ext = item.ext.isEmpty ? "bin" : item.ext
         return URL(string: "http://127.0.0.1:\(port)/s/\(token)/media.\(ext)")!
@@ -125,7 +127,7 @@ final class LocalStreamServer {
         // 파일 크기 확보
         if e.size == nil {
             let path = e.item.pathData
-            let fetched: Int64?? = try? FTPPool.shared.with(e.server) { (c: FTPConnection) -> Int64? in
+            let fetched: Int64?? = try? FTPPool.shared.with(e.server, lane: e.lane) { (c: FTPConnection) -> Int64? in
                 try c.size(path)
             }
             e.size = fetched ?? nil
@@ -133,6 +135,7 @@ final class LocalStreamServer {
         }
         let item = e.item
         let server = e.server
+        let lane = e.lane
         guard let total = e.size, total > 0 else { return finish(conn, status: "502 Bad Gateway") }
 
         // Range 파싱
@@ -193,7 +196,7 @@ final class LocalStreamServer {
                 }
             }
             do {
-                try FTPPool.shared.with(server, pump)
+                try FTPPool.shared.with(server, lane: lane, pump)
                 if remaining > 0 && !clientGone { attempt += 1 }   // 서버가 일찍 끝냄
             } catch {
                 attempt += 1

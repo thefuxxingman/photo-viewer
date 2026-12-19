@@ -304,7 +304,7 @@ struct BrowserView: View {
         let s = target.server
         if let f = customThumbs[item.name] {
             if let m = FolderCovers.cached(s, f) { thumbs[item.name] = m; return }
-            let m = (try? await runBlocking { try FTPPool.shared.with(s) { FolderCovers.load($0, s, f) } }) ?? nil
+            let m = (try? await runBlocking { try FTPPool.shared.with(s, lane: .background) { FolderCovers.load($0, s, f) } }) ?? nil
             if let m { thumbs[item.name] = m }
             return
         }
@@ -313,7 +313,7 @@ struct BrowserView: View {
         case .image(let m): thumbs[item.name] = m
         case .none: return
         case .missing:
-            let m = await Task.detached(priority: .utility) { FileThumbs.make(s, item) }.value
+            let m = await FileThumbs.request(s, item)
             if Task.isCancelled { return }
             if let m { thumbs[item.name] = m }
         }
@@ -339,7 +339,7 @@ struct BrowserView: View {
         for (name, f) in files { if let m = FolderCovers.cached(s, f) { imgs[name] = m } }
         covers = imgs
         for (name, f) in files where imgs[name] == nil {
-            let m = (try? await runBlocking { try FTPPool.shared.with(s) { FolderCovers.load($0, s, f) } }) ?? nil
+            let m = (try? await runBlocking { try FTPPool.shared.with(s, lane: .background) { FolderCovers.load($0, s, f) } }) ?? nil
             if let m { covers[name] = m }
         }
     }

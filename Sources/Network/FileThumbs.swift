@@ -78,8 +78,30 @@ enum FileThumbs {
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
-    /// 한 번에 하나씩만 만든다 (폴더 열기·재생과 서버 연결을 다투지 않게)
-    private static let gate = DispatchSemaphore(value: 1)
+    /// 썸네일 만들기 줄: 한 번에 하나씩. 기다리는 동안은 스레드를 붙잡지 않고,
+    /// 차례가 왔을 때 그 줄이 더 이상 화면에 없으면 건너뛴다.
+    /// (예전엔 줄마다 스레드가 막혀 기다리다 앱 전체의 비동기 작업이 멈춰 폴더가 계속 '불러오는 중'이었다)
+    private static let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .utility
+        return q
+    }()
+
+    final class Want: @unchecked Sendable { var on = true }
+
+    /// 화면에 보이는 줄에서 부른다. 줄이 사라지면(작업 취소) 차례가 와도 만들지 않음
+    static func request(_ server: ServerConfig, _ item: RemoteItem) async -> UIImage? {
+        let want = Want()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<UIImage?, Never>) in
+                queue.addOperation {
+                    guard want.on else { cont.resume(returning: nil); return }
+                    cont.resume(returning: make(server, item))
+                }
+            }
+        } onCancel: { want.on = false }
+    }
 
     private static func key(_ server: ServerConfig, _ item: RemoteItem) -> String {
         "\(server.id.uuidString)|\(item.pathData.base64EncodedString())|\(item.size ?? -1)|\(item.modified?.timeIntervalSince1970 ?? 0)"
@@ -107,8 +129,6 @@ enum FileThumbs {
     /// 만들기 (오래 걸릴 수 있음: 백그라운드에서 부를 것)
     static func make(_ server: ServerConfig, _ item: RemoteItem) -> UIImage? {
         if case .image(let m) = cached(server, item) { return m }
-        gate.wait()
-        defer { gate.signal() }
         var img: UIImage?
         switch item.kind {
         case .image: img = imageThumb(server, item)
@@ -129,7 +149,7 @@ enum FileThumbs {
 
     private static func head(_ server: ServerConfig, _ item: RemoteItem, bytes: Int) -> Data? {
         var data = Data()
-        _ = try? FTPPool.shared.with(server) { c in
+        _ = try? FTPPool.shared.with(server, lane: .background) { c in
             try c.retrieve(item.pathData, offset: 0) { chunk in
                 data.append(contentsOf: chunk.prefix(bytes - data.count))
                 return data.count < bytes
@@ -163,7 +183,7 @@ enum FileThumbs {
             let pic = item.ext == "mp3" ? id3Picture(data) : flacPicture(data)
             return pic.flatMap { FolderCovers.downsample($0, max: 200) }
         }
-        let url = LocalStreamServer.shared.register(item, server: server)
+        let url = LocalStreamServer.shared.register(item, server: server, lane: .background)
         let asset = AVURLAsset(url: url)
         let sem = DispatchSemaphore(value: 0)
         var out: UIImage?
@@ -181,7 +201,7 @@ enum FileThumbs {
 
     /// 영상: 앞 10% 지점(최대 30초)의 한 장면
     private static func videoFrame(_ server: ServerConfig, _ item: RemoteItem) -> UIImage? {
-        let url = LocalStreamServer.shared.register(item, server: server)
+        let url = LocalStreamServer.shared.register(item, server: server, lane: .background)
         return frame(AVURLAsset(url: url), at: nil, max: 240)
     }
 
@@ -373,9 +393,9 @@ struct VideoFramePicker: View {
         job += 1
         let my = job, at = t
         busy = true
-        Task.detached {
+        DispatchQueue.global(qos: .userInitiated).async {
             let img = FileThumbs.frame(a, at: at, max: 1000)
-            await MainActor.run {
+            DispatchQueue.main.async {
                 guard my == job else { return }
                 preview = img
                 busy = false

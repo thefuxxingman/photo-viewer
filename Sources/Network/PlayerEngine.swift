@@ -482,7 +482,7 @@ final class PlayerEngine: ObservableObject {
               let rp = LoudnessStore.remotePaths(item) else { return }
         remotePulling = true; remotePullAt = Date()
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let data = try? FTPPool.shared.with(server) { c in try? c.download(rp.file, maxBytes: 4 << 20) }
+            let data = try? FTPPool.shared.with(server, lane: .background) { c in try? c.download(rp.file, maxBytes: 4 << 20) }
             let remote = (data ?? nil).flatMap(LoudnessStore.decode)
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -549,7 +549,7 @@ final class PlayerEngine: ObservableObject {
         remotePushing = true; remotePushAt = Date()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var merged = r
-            let ok = (try? FTPPool.shared.with(server) { c -> Bool in
+            let ok = (try? FTPPool.shared.with(server, lane: .background) { c -> Bool in
                 if let d = try? c.download(rp.file, maxBytes: 4 << 20), let rem = LoudnessStore.decode(d) {
                     merged.merge(rem)
                     if !merged.hasMore(than: rem) { return true }   // 서버에 이미 다 있음

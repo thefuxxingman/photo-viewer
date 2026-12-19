@@ -6,16 +6,23 @@ final class FTPPool {
     private let lock = NSLock()
     private var idle: [UUID: [FTPConnection]] = [:]
     private let maxIdle = 3
-    /// 서버당 동시에 쓰는 연결 수 제한 (영상은 AVPlayer가 여러 구간을 한꺼번에 요청해서,
-    /// 서버의 '동시 접속 수 초과'로 끊기는 일이 잦았다)
-    private let maxActive = 4
-    private var slots: [UUID: DispatchSemaphore] = [:]
+    /// 연결 자리를 용도별로 나눈다. 재생 스트리밍은 곡을 듣는 내내 연결을 붙잡고 있고,
+    /// 썸네일 등 뒷작업도 오래 걸릴 수 있어서, 한 칸을 같이 쓰면 폴더 열기가 자리를 못 얻어 한없이 '불러오는 중'이었다.
+    /// - interactive: 폴더 목록·파일 관리·사진/텍스트 열기 (사용자가 기다리는 것)
+    /// - stream: 재생 스트리밍·곡 내려받기
+    /// - background: 썸네일·측정 기록 동기화 같은 뒷작업
+    enum Lane: String { case interactive, stream, background }
+    private func limit(_ l: Lane) -> Int {
+        switch l { case .interactive: 2; case .stream: 3; case .background: 1 }
+    }
+    private var slots: [String: DispatchSemaphore] = [:]
 
-    private func slot(_ id: UUID) -> DispatchSemaphore {
+    private func slot(_ id: UUID, _ lane: Lane) -> DispatchSemaphore {
         lock.lock(); defer { lock.unlock() }
-        if let s = slots[id] { return s }
-        let s = DispatchSemaphore(value: maxActive)
-        slots[id] = s
+        let k = "\(id.uuidString)|\(lane.rawValue)"
+        if let s = slots[k] { return s }
+        let s = DispatchSemaphore(value: limit(lane))
+        slots[k] = s
         return s
     }
 
@@ -61,9 +68,9 @@ final class FTPPool {
     }
 
     /// 블로킹. 재사용 연결이 죽어 있으면 새 연결로 한 번 재시도.
-    func with<T>(_ server: ServerConfig, _ body: (FTPConnection) throws -> T) throws -> T {
-        let s = slot(server.id)
-        if s.wait(timeout: .now() + 25) == .timedOut { throw FTPError("서버 연결이 밀려 있어요") }
+    func with<T>(_ server: ServerConfig, lane: Lane = .interactive, _ body: (FTPConnection) throws -> T) throws -> T {
+        let s = slot(server.id, lane)
+        if s.wait(timeout: .now() + (lane == .interactive ? 20 : 60)) == .timedOut { throw FTPError("서버 연결이 밀려 있어요") }
         defer { s.signal() }
         if let c = takeIdle(server.id) {
             do {
