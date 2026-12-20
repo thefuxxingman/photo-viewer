@@ -205,10 +205,14 @@ final class LyricPiPController: NSObject, ObservableObject {
         para.alignment = .center
         para.lineBreakMode = .byWordWrapping
         var f = font
-        var attrs: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: color, .paragraphStyle: para]
+        // 자막 파일의 꾸밈(굵게·기울임·색 등)이 있으면 살려서 그린다
+        func make() -> NSAttributedString {
+            SubtitleMarkup.ns(text, font: f, color: color, para: para)
+                ?? NSAttributedString(string: text, attributes: [.font: f, .foregroundColor: color, .paragraphStyle: para])
+        }
+        var str = make()
         func measure() -> CGRect {
-            (text as NSString).boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude),
-                                            options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
+            str.boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil)
         }
         func limit(_ lines: Int) -> CGFloat { min(box.height, f.lineHeight * CGFloat(lines) + 2) }
         var bounds = measure()
@@ -216,7 +220,7 @@ final class LyricPiPController: NSObject, ObservableObject {
             // 정해진 줄 수(두 줄) 안에 다 들어갈 때까지 글씨를 줄인다 → … 생략 없이
             while bounds.height > limit(maxLines) && f.pointSize > 16 {
                 f = f.withSize(f.pointSize - 2)
-                attrs[.font] = f
+                str = make()
                 bounds = measure()
             }
             // 그래도 길면 영역 안에서 한 줄 더 쓴다
@@ -224,14 +228,15 @@ final class LyricPiPController: NSObject, ObservableObject {
             while bounds.height > limit(lines) && f.lineHeight * CGFloat(lines + 1) <= box.height { lines += 1 }
             let h = min(bounds.height, limit(lines))
             let r = CGRect(x: box.minX, y: box.midY - h / 2, width: box.width, height: h)
-            if bounds.height > h { para.lineBreakMode = .byTruncatingTail }
-            (text as NSString).draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
+            if bounds.height > h { para.lineBreakMode = .byTruncatingTail; str = make() }
+            str.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
             return
         }
         para.lineBreakMode = .byTruncatingTail
+        str = make()
         let h = min(bounds.height, limit(maxLines))
         let r = CGRect(x: box.minX, y: box.midY - h / 2, width: box.width, height: h)
-        (text as NSString).draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
+        str.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
     }
 
     private func enqueue(_ pb: CVPixelBuffer) {

@@ -600,7 +600,7 @@ struct SubtitleLines: View {
             ZStack(alignment: .top) {
                 if title == nil && current.isEmpty && !previous.isEmpty {
                     // 빈 구간: 지난 줄을 첫 줄에 작게
-                    Text(previous.replacingOccurrences(of: "\n", with: " "))
+                    Text(subtitle: previous, oneLine: true)
                         .font(.system(size: fontSize * 0.8, weight: .medium))
                         .foregroundStyle(color.opacity(0.5))
                         .lineLimit(1)
@@ -609,7 +609,7 @@ struct SubtitleLines: View {
                         .frame(maxWidth: .infinity)
                         .transition(.opacity)
                 } else {
-                    Text(title ?? current.replacingOccurrences(of: "\n", with: " "))
+                    (title.map { Text($0) } ?? Text(subtitle: current, oneLine: true))
                         .font(.system(size: fontSize, weight: .bold))
                         .foregroundStyle(color)
                         .multilineTextAlignment(.center)
@@ -621,8 +621,7 @@ struct SubtitleLines: View {
             }
             .animation(.easeInOut(duration: 0.18), value: current.isEmpty)
             .frame(height: fontSize * 2.6)
-            Text(preview.map { $0.text.replacingOccurrences(of: "\n", with: " ") }
-                 ?? (title == nil ? next.replacingOccurrences(of: "\n", with: " ") : ""))
+            Text(subtitle: preview.map { $0.text } ?? (title == nil ? next : ""), oneLine: true)
                 .font(.system(size: fontSize * 0.8, weight: preview == nil ? .medium : .bold))
                 .foregroundStyle(preview.map { Color.blue.opacity($0.inGap ? 0.45 : 1) } ?? color.opacity(0.5))
                 .lineLimit(1)

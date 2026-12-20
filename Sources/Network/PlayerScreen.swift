@@ -419,7 +419,7 @@ struct LyricList: View {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     ForEach(Array(track.cues.enumerated()), id: \.offset) { i, cue in
-                        Text(cue.text)
+                        Text(subtitle: cue.text)
                             .font(.system(size: 18, weight: i == shownIndex ? .bold : .regular))
                             .foregroundStyle(i == shownIndex ? (pv.map { Color.blue.opacity($0.inGap ? 0.45 : 1) } ?? Color.primary) : Color.secondary)
                             .multilineTextAlignment(.center)
@@ -790,6 +790,7 @@ struct SubtitleMenu: View {
     @AppStorage(SubtitleStyle.colorKey) private var subColor = 0
     @AppStorage(SubtitleStyle.bgKey) private var subBG = 1
     @AppStorage(SubtitleStyle.edgeKey) private var subEdge = 0
+    @AppStorage(SubtitleMarkup.enabledKey) private var fileStyle = true
 
     var body: some View {
         Menu {
@@ -810,6 +811,10 @@ struct SubtitleMenu: View {
             }
             if showFontSize {
                 Section("자막 모양") {
+                    Toggle(isOn: $fileStyle) {
+                        Text("자막 파일의 꾸밈 사용")
+                        Text("굵게·기울임·밑줄·글자 색")
+                    }
                     Picker(selection: $subColor) {
                         ForEach(0..<SubtitleStyle.colorNames.count, id: \.self) { i in Text(SubtitleStyle.colorNames[i]).tag(i) }
                     } label: { Label("글자 색", systemImage: "paintpalette") }
@@ -1004,7 +1009,7 @@ enum SubtitleStyle {
 
     @ViewBuilder
     static func text(_ s: String, size: Double, color: Color, bg: Double, edge: Int) -> some View {
-        let t = Text(s)
+        let t = Text(subtitle: s)
             .font(.system(size: size, weight: .semibold))
             .foregroundColor(color)
             .multilineTextAlignment(.center)

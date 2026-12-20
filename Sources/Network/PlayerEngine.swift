@@ -177,6 +177,7 @@ final class PlayerEngine: ObservableObject {
         current = item
         isLoading = true
         subtitle = nil; subtitleText = ""; lyricIndex = nil
+        SubtitleMarkup.load(nil)
         subtitleFile = nil
         subtitleOffset = 0
         currentTime = 0; duration = 0
@@ -866,6 +867,7 @@ final class PlayerEngine: ObservableObject {
         subtitleFile = file
         guard let file else {
             subtitle = nil; subtitleText = ""; lyricIndex = nil
+            SubtitleMarkup.load(nil)
             lyricPiP.setEnabled(false)
             return
         }
@@ -879,6 +881,7 @@ final class PlayerEngine: ObservableObject {
                     guard let self, self.current == forItem else { return }
                     guard let track else { self.errorMessage = "자막을 읽을 수 없습니다: \(file.name)"; return }
                     self.subtitle = track
+                    SubtitleMarkup.load(track)
                     self.lyricPiP.title = self.metaTitle
                     self.lyricPiP.artist = self.metaArtist
                     if self.current?.kind == .audio { self.lyricPiP.setEnabled(true) }

@@ -1,9 +1,13 @@
 import Foundation
+import SwiftUI
+import UIKit
 
 struct SubtitleCue: Hashable {
     let start: Double
     let end: Double
     let text: String
+    /// 꾸밈 태그(<b> <i> <u> <font color> 등)가 있으면 태그를 남긴 원문. 없으면 nil
+    var markup: String? = nil
 }
 
 struct SubtitleTrack {
@@ -104,8 +108,9 @@ enum SubtitleParser {
                         if lines[i].contains("-->") { break }
                         body.append(lines[i]); i += 1
                     }
-                    let text = cleanLines(stripTags(body.joined(separator: "\n")))
-                    if !text.isEmpty { cues.append(SubtitleCue(start: st, end: en, text: text)) }
+                    let raw = body.joined(separator: "\n")
+                    let text = cleanLines(stripTags(raw))
+                    if !text.isEmpty { cues.append(SubtitleCue(start: st, end: en, text: text, markup: styled(raw))) }
                     continue
                 }
             }
@@ -124,7 +129,7 @@ enum SubtitleParser {
         else { return [] }
 
         let syncs = syncRx.matches(in: s, range: NSRange(location: 0, length: src.length))
-        struct Sync { let start: Double; var byClass: [String: String] }
+        struct Sync { let start: Double; var byClass: [String: String]; var rawByClass: [String: String] = [:] }
         var list: [Sync] = []
         var classOrder: [String] = []
 
@@ -135,9 +140,11 @@ enum SubtitleParser {
             let body = src.substring(with: NSRange(location: bodyStart, length: max(0, bodyEnd - bodyStart))) as NSString
 
             var byClass: [String: String] = [:]
+            var rawByClass: [String: String] = [:]
             let ps = pRx.matches(in: body as String, range: NSRange(location: 0, length: body.length))
             if ps.isEmpty {
                 byClass[""] = smiText(body as String)
+                rawByClass[""] = smiRaw(body as String)
             } else {
                 for (j, pm) in ps.enumerated() {
                     let attrs = body.substring(with: pm.range(at: 1))
@@ -147,11 +154,13 @@ enum SubtitleParser {
                     }
                     let tStart = pm.range.location + pm.range.length
                     let tEnd = j + 1 < ps.count ? ps[j + 1].range.location : body.length
-                    byClass[cls] = smiText(body.substring(with: NSRange(location: tStart, length: max(0, tEnd - tStart))))
+                    let piece = body.substring(with: NSRange(location: tStart, length: max(0, tEnd - tStart)))
+                    byClass[cls] = smiText(piece)
+                    rawByClass[cls] = smiRaw(piece)
                     if !classOrder.contains(cls) { classOrder.append(cls) }
                 }
             }
-            list.append(Sync(start: start, byClass: byClass))
+            list.append(Sync(start: start, byClass: byClass, rawByClass: rawByClass))
         }
 
         // 한국어 클래스 우선
@@ -163,9 +172,24 @@ enum SubtitleParser {
             let text = sy.byClass[preferred] ?? sy.byClass[""] ?? ""
             guard !text.isEmpty else { continue }
             let end = i + 1 < filtered.count ? filtered[i + 1].start : sy.start + 5
-            if end > sy.start { cues.append(SubtitleCue(start: sy.start, end: end, text: text)) }
+            let raw = sy.rawByClass[preferred] ?? sy.rawByClass[""]
+            if end > sy.start { cues.append(SubtitleCue(start: sy.start, end: end, text: text, markup: raw.flatMap(styled))) }
         }
         return cues
+    }
+
+    /// 꾸밈 태그가 있으면 원문(태그 포함)을, 없으면 nil
+    static func styled(_ raw: String) -> String? {
+        guard raw.range(of: "<\\s*(b|i|u|s|strong|em|font|c\\.)[\\s>.]", options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        return normalizeNewlines(raw).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    /// SMI 한 덩어리: 줄바꿈 정리만 하고 꾸밈 태그는 남김
+    private static func smiRaw(_ raw: String) -> String {
+        var t = normalizeNewlines(raw).replacingOccurrences(of: "\n", with: " ")
+        t = t.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: [.regularExpression, .caseInsensitive])
+        t = t.replacingOccurrences(of: "</?(body|sami|html)[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
+        return t
     }
 
     private static func smiText(_ raw: String) -> String {
@@ -234,5 +258,169 @@ enum SubtitleParser {
             if !t.isEmpty { cues.append(SubtitleCue(start: st, end: en, text: t)) }
         }
         return cues
+    }
+}
+
+
+// MARK: - 자막 꾸밈 (굵게·기울임·밑줄·취소선·글자 색)
+
+enum SubtitleMarkup {
+    static let enabledKey = "subFileStyle"
+    static var enabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+    /// 지금 자막의 '태그 뺀 글 → 태그 있는 원문' (꾸밈이 있는 줄만)
+    static var map: [String: String] = [:]
+    private static var cache: [String: [Run]] = [:]
+
+    static func load(_ track: SubtitleTrack?) {
+        var m: [String: String] = [:]
+        for c in track?.cues ?? [] { if let mk = c.markup { m[c.text] = mk } }
+        map = m
+        cache = [:]
+    }
+
+    struct Run { var text: String; var b = false, i = false, u = false, s = false; var color: UIColor? }
+
+    /// 글 하나를 꾸밈 조각으로 (꾸밈 없는 글이면 nil)
+    static func runs(_ plain: String) -> [Run]? {
+        guard enabled, !map.isEmpty, !plain.isEmpty else { return nil }
+        if let c = cache[plain] { return c }
+        var out: [Run]?
+        if let mk = map[plain] {
+            out = parse(mk)
+        } else {
+            // 여러 자막이 겹쳐 한꺼번에 보일 때: 줄마다 찾아본다
+            let lines = plain.components(separatedBy: "\n")
+            if lines.count > 1 {
+                var all: [Run] = [], any = false
+                for (k, l) in lines.enumerated() {
+                    if k > 0 { all.append(Run(text: "\n")) }
+                    if let mk = map[l] { all += parse(mk); any = true } else { all.append(Run(text: l)) }
+                }
+                out = any ? all : nil
+            }
+        }
+        if cache.count > 500 { cache.removeAll() }
+        if let out { cache[plain] = out }
+        return out
+    }
+
+    private static func parse(_ markup: String) -> [Run] {
+        var runs: [Run] = []
+        var stack: [(String, Run)] = []
+        var cur = Run(text: "")
+        let ns = markup as NSString
+        guard let rx = try? NSRegularExpression(pattern: "<[^>]+>|[^<]+") else { return [Run(text: markup)] }
+        for m in rx.matches(in: markup, range: NSRange(location: 0, length: ns.length)) {
+            let tok = ns.substring(with: m.range)
+            if tok.hasPrefix("<") {
+                let inner = tok.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+                let closing = inner.hasPrefix("/")
+                let body = closing ? String(inner.dropFirst()).trimmingCharacters(in: .whitespaces) : inner
+                let name = body.split(whereSeparator: { $0 == " " || $0 == "." }).first.map { $0.lowercased() } ?? ""
+                if name == "br" { var r = cur; r.text = "\n"; runs.append(r); continue }
+                guard ["b", "strong", "i", "em", "u", "s", "strike", "font", "c", "span"].contains(name) else { continue }
+                if closing {
+                    if let k = stack.lastIndex(where: { $0.0 == name }) { cur = stack[k].1; stack.removeSubrange(k...) }
+                } else {
+                    stack.append((name, cur))
+                    switch name {
+                    case "b", "strong": cur.b = true
+                    case "i", "em": cur.i = true
+                    case "u": cur.u = true
+                    case "s", "strike": cur.s = true
+                    case "font", "span":
+                        if let v = attr(body, "color") ?? styleColor(body), let c = color(v) { cur.color = c }
+                    case "c":
+                        // VTT: <c.yellow> 같은 색 이름 클래스
+                        for cls in body.split(separator: ".").dropFirst() { if let c = color(String(cls)) { cur.color = c } }
+                    default: break
+                    }
+                }
+            } else {
+                var r = cur
+                r.text = SubtitleParser.decodeEntities(tok.replacingOccurrences(of: "\\{[^}]*\\}", with: "", options: .regularExpression))
+                if !r.text.isEmpty { runs.append(r) }
+            }
+        }
+        // 줄 앞뒤 공백 정리
+        return runs
+    }
+
+    private static func attr(_ tag: String, _ key: String) -> String? {
+        guard let r = tag.range(of: "\(key)\\s*=\\s*[\"']?([^\"' >]+)", options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let s = String(tag[r])
+        guard let eq = s.firstIndex(of: "=") else { return nil }
+        return s[s.index(after: eq)...].trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+    }
+
+    private static func styleColor(_ tag: String) -> String? {
+        guard let r = tag.range(of: "color\\s*:\\s*([#A-Za-z0-9]+)", options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let s = String(tag[r])
+        return s.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    private static let named: [String: UInt32] = [
+        "white": 0xFFFFFF, "black": 0x000000, "red": 0xFF0000, "lime": 0x00FF00, "green": 0x00C000, "blue": 0x3366FF,
+        "yellow": 0xFFFF00, "cyan": 0x00FFFF, "aqua": 0x00FFFF, "magenta": 0xFF00FF, "fuchsia": 0xFF00FF,
+        "orange": 0xFFA500, "pink": 0xFFC0CB, "purple": 0xB070FF, "gray": 0x9E9E9E, "grey": 0x9E9E9E,
+        "silver": 0xC0C0C0, "maroon": 0xB03030, "navy": 0x5070FF, "olive": 0xB0B000, "teal": 0x00B0B0, "gold": 0xFFD700,
+        "skyblue": 0x87CEEB, "violet": 0xEE82EE, "brown": 0xC08040,
+    ]
+
+    static func color(_ raw: String) -> UIColor? {
+        var s = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if let v = named[s] { return rgb(v) }
+        if s.hasPrefix("#") { s.removeFirst() }
+        if s.count == 3 { s = s.map { "\($0)\($0)" }.joined() }
+        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
+        return rgb(v)
+    }
+
+    private static func rgb(_ v: UInt32) -> UIColor {
+        UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+    }
+
+    /// SwiftUI용 (줄바꿈을 띄어쓰기로 바꿀 수 있음)
+    static func attributed(_ plain: String, oneLine: Bool = false) -> AttributedString? {
+        guard let rs = runs(plain) else { return nil }
+        var out = AttributedString()
+        for r in rs {
+            var a = AttributedString(oneLine ? r.text.replacingOccurrences(of: "\n", with: " ") : r.text)
+            var intent: InlinePresentationIntent = []
+            if r.b { intent.insert(.stronglyEmphasized) }
+            if r.i { intent.insert(.emphasized) }
+            if !intent.isEmpty { a.inlinePresentationIntent = intent }
+            if r.u { a.underlineStyle = .single }
+            if r.s { a.strikethroughStyle = .single }
+            if let c = r.color { a.foregroundColor = Color(c) }
+            out += a
+        }
+        return out
+    }
+
+    /// 그림으로 그릴 때 (가사 PIP)
+    static func ns(_ plain: String, font: UIFont, color: UIColor, para: NSParagraphStyle) -> NSAttributedString? {
+        guard let rs = runs(plain) else { return nil }
+        let out = NSMutableAttributedString()
+        for r in rs {
+            var f = font
+            var traits = font.fontDescriptor.symbolicTraits
+            if r.b { traits.insert(.traitBold) }
+            if r.i { traits.insert(.traitItalic) }
+            if let d = font.fontDescriptor.withSymbolicTraits(traits) { f = UIFont(descriptor: d, size: font.pointSize) }
+            var at: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: r.color ?? color, .paragraphStyle: para]
+            if r.u { at[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            if r.s { at[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            out.append(NSAttributedString(string: r.text, attributes: at))
+        }
+        return out
+    }
+}
+
+extension Text {
+    /// 꾸밈이 있으면 꾸민 글, 없으면 그냥 글
+    init(subtitle plain: String, oneLine: Bool = false) {
+        if let a = SubtitleMarkup.attributed(plain, oneLine: oneLine) { self.init(a) }
+        else { self.init(oneLine ? plain.replacingOccurrences(of: "\n", with: " ") : plain) }
     }
 }
