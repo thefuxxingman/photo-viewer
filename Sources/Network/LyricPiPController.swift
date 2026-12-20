@@ -153,8 +153,8 @@ final class LyricPiPController: NSObject, ObservableObject {
                          in: CGRect(x: 36, y: pad, width: size.width - 72, height: smallH),
                          font: .systemFont(ofSize: smallFont, weight: .medium), color: UIColor(white: 0.55, alpha: 1), maxLines: 1)
             }
-            // 위 두 줄분: 지금 자막 (한 줄이면 가운데, 길면 두 줄 + 자동 축소)
-            drawText(current.replacingOccurrences(of: "\n", with: " "),
+            // 위 두 줄분: 지금 자막 (자막 파일의 줄바꿈은 그대로, 길면 두 줄 + 자동 축소)
+            drawText(current,
                      in: CGRect(x: 36, y: pad, width: size.width - 72, height: size.height * 0.655 - pad),
                      font: .systemFont(ofSize: fontPt, weight: .bold), color: .white, maxLines: 2, shrink: true)
             // 아래 한 줄분: 다음 자막 (길면 … 생략)
