@@ -211,6 +211,16 @@ final class LyricPiPController: NSObject, ObservableObject {
                 ?? NSAttributedString(string: text, attributes: [.font: f, .foregroundColor: color, .paragraphStyle: para])
         }
         var str = make()
+        // 검은 배경 위에서 잘 안 보이는 색 글자에만 흰 테두리
+        func drawWithHalo(_ r: CGRect) {
+            if let h = SubtitleMarkup.ns(text, font: f, color: color, para: para, haloOnly: true) {
+                let d = max(1, f.pointSize * 0.05)
+                for (dx, dy) in [(d, d), (-d, -d), (d, -d), (-d, d), (d, 0), (-d, 0), (0, d), (0, -d)] {
+                    h.draw(with: r.offsetBy(dx: dx, dy: dy), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+                }
+            }
+            str.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+        }
         func measure() -> CGRect {
             str.boundingRect(with: CGSize(width: box.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], context: nil)
         }
@@ -229,14 +239,14 @@ final class LyricPiPController: NSObject, ObservableObject {
             let h = min(bounds.height, limit(lines))
             let r = CGRect(x: box.minX, y: box.midY - h / 2, width: box.width, height: h)
             if bounds.height > h { para.lineBreakMode = .byTruncatingTail; str = make() }
-            str.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+            drawWithHalo(r)
             return
         }
         para.lineBreakMode = .byTruncatingTail
         str = make()
         let h = min(bounds.height, limit(maxLines))
         let r = CGRect(x: box.minX, y: box.midY - h / 2, width: box.width, height: h)
-        str.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+        drawWithHalo(r)
     }
 
     private func enqueue(_ pb: CVPixelBuffer) {

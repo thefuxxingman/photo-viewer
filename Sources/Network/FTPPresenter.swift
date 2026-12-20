@@ -219,6 +219,7 @@ struct FTPMiniPlayer: View {
                                   title: engine.subtitle == nil ? engine.metaTitle : nil,
                                   fontSize: fontSize,
                                   color: fg,
+                                  darkBG: invert ? true : nil,
                                   nextRect: $nextRect)
                         .frame(height: fontSize * 4.2)
                 }
@@ -592,6 +593,8 @@ struct SubtitleLines: View {
     var title: String? = nil
     var fontSize: Double = 16
     var color: Color = .primary
+    /// 배경이 어두운지 (nil이면 화면 모드로)
+    var darkBG: Bool? = nil
     /// 다음 자막 글자가 차지하는 영역 (탭 위치 판별용, "miniContent" 좌표)
     var nextRect: Binding<CGRect>? = nil
 
@@ -600,7 +603,7 @@ struct SubtitleLines: View {
             ZStack(alignment: .top) {
                 if title == nil && current.isEmpty && !previous.isEmpty {
                     // 빈 구간: 지난 줄을 첫 줄에 작게
-                    Text(subtitle: previous, oneLine: true)
+                    SubtitleText(plain: previous, oneLine: true, darkBG: darkBG)
                         .font(.system(size: fontSize * 0.8, weight: .medium))
                         .foregroundStyle(color.opacity(0.5))
                         .lineLimit(1)
@@ -609,7 +612,9 @@ struct SubtitleLines: View {
                         .frame(maxWidth: .infinity)
                         .transition(.opacity)
                 } else {
-                    (title.map { Text($0) } ?? Text(subtitle: current, oneLine: true))
+                    Group {
+                        if let title { Text(title) } else { SubtitleText(plain: current, oneLine: true, darkBG: darkBG) }
+                    }
                         .font(.system(size: fontSize, weight: .bold))
                         .foregroundStyle(color)
                         .multilineTextAlignment(.center)
@@ -621,7 +626,7 @@ struct SubtitleLines: View {
             }
             .animation(.easeInOut(duration: 0.18), value: current.isEmpty)
             .frame(height: fontSize * 2.6)
-            Text(subtitle: preview.map { $0.text } ?? (title == nil ? next : ""), oneLine: true)
+            SubtitleText(plain: preview.map { $0.text } ?? (title == nil ? next : ""), oneLine: true, darkBG: darkBG)
                 .font(.system(size: fontSize * 0.8, weight: preview == nil ? .medium : .bold))
                 .foregroundStyle(preview.map { Color.blue.opacity($0.inGap ? 0.45 : 1) } ?? color.opacity(0.5))
                 .lineLimit(1)

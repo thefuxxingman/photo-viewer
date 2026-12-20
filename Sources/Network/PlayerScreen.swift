@@ -419,7 +419,7 @@ struct LyricList: View {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     ForEach(Array(track.cues.enumerated()), id: \.offset) { i, cue in
-                        Text(subtitle: cue.text)
+                        SubtitleText(plain: cue.text)
                             .font(.system(size: 18, weight: i == shownIndex ? .bold : .regular))
                             .foregroundStyle(i == shownIndex ? (pv.map { Color.blue.opacity($0.inGap ? 0.45 : 1) } ?? Color.primary) : Color.secondary)
                             .multilineTextAlignment(.center)

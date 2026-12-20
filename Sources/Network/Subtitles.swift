@@ -273,7 +273,12 @@ enum SubtitleMarkup {
 
     static func load(_ track: SubtitleTrack?) {
         var m: [String: String] = [:]
-        for c in track?.cues ?? [] { if let mk = c.markup { m[c.text] = mk } }
+        for c in track?.cues ?? [] {
+            guard let mk = c.markup else { continue }
+            m[c.text] = mk
+            // 한 줄로 이어 붙여 보여 주는 곳(가사 PIP 등)에서도 찾을 수 있게
+            if c.text.contains("\n") { m[c.text.replacingOccurrences(of: "\n", with: " ")] = mk }
+        }
         map = m
         cache = [:]
     }
@@ -380,6 +385,46 @@ enum SubtitleMarkup {
         UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
     }
 
+    // MARK: 배경과 비슷한 색에 테두리
+
+    /// 색의 밝기 (WCAG 상대 휘도, 0~1)
+    static func luminance(_ c: UIColor) -> CGFloat {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard c.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 0.5 }
+        func lin(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((min(max(v, 0), 1) + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    /// 이 글자 색이 배경 위에서 잘 안 보이나 (대비 3:1 미만)
+    static func needsHalo(_ c: UIColor, darkBG: Bool) -> Bool {
+        let l = luminance(c)
+        let ratio = darkBG ? (l + 0.05) / 0.05 : 1.05 / (l + 0.05)
+        return ratio < 3
+    }
+
+    /// 테두리 층: 잘 안 보이는 색 글자만 테두리 색, 나머지는 투명
+    static func halo(_ plain: String, oneLine: Bool = false, darkBG: Bool) -> AttributedString? {
+        guard let rs = runs(plain), rs.contains(where: { $0.color.map { needsHalo($0, darkBG: darkBG) } ?? false }) else { return nil }
+        let edge = darkBG ? Color.white : Color.black
+        var out = AttributedString()
+        for r in rs {
+            var a = piece(r, oneLine: oneLine)
+            a.foregroundColor = (r.color.map { needsHalo($0, darkBG: darkBG) } ?? false) ? edge : .clear
+            a.underlineStyle = nil; a.strikethroughStyle = nil
+            out += a
+        }
+        return out
+    }
+
+    private static func piece(_ r: Run, oneLine: Bool) -> AttributedString {
+        var a = AttributedString(oneLine ? r.text.replacingOccurrences(of: "\n", with: " ") : r.text)
+        var intent: InlinePresentationIntent = []
+        if r.b { intent.insert(.stronglyEmphasized) }
+        if r.i { intent.insert(.emphasized) }
+        if !intent.isEmpty { a.inlinePresentationIntent = intent }
+        return a
+    }
+
     /// SwiftUI용 (줄바꿈을 띄어쓰기로 바꿀 수 있음)
     static func attributed(_ plain: String, oneLine: Bool = false) -> AttributedString? {
         guard let rs = runs(plain) else { return nil }
@@ -398,9 +443,11 @@ enum SubtitleMarkup {
         return out
     }
 
-    /// 그림으로 그릴 때 (가사 PIP)
-    static func ns(_ plain: String, font: UIFont, color: UIColor, para: NSParagraphStyle) -> NSAttributedString? {
+    /// 그림으로 그릴 때 (가사 PIP). haloOnly: 잘 안 보이는 색 글자만 테두리 색으로, 나머지는 투명 (없으면 nil)
+    static func ns(_ plain: String, font: UIFont, color: UIColor, para: NSParagraphStyle,
+                   haloOnly darkBG: Bool? = nil) -> NSAttributedString? {
         guard let rs = runs(plain) else { return nil }
+        if let darkBG, !rs.contains(where: { $0.color.map { needsHalo($0, darkBG: darkBG) } ?? false }) { return nil }
         let out = NSMutableAttributedString()
         for r in rs {
             var f = font
@@ -409,9 +456,15 @@ enum SubtitleMarkup {
             if r.i { traits.insert(.traitItalic) }
             if let d = font.fontDescriptor.withSymbolicTraits(traits) { f = UIFont(descriptor: d, size: font.pointSize) }
             var at: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: r.color ?? color, .paragraphStyle: para]
-            if r.u { at[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-            if r.s { at[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            out.append(NSAttributedString(string: r.text, attributes: at))
+            if let darkBG {
+                let bad = r.color.map { needsHalo($0, darkBG: darkBG) } ?? false
+                at[.foregroundColor] = bad ? (darkBG ? UIColor.white : UIColor.black) : UIColor.clear
+            } else {
+                if r.u { at[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+                if r.s { at[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            }
+            // 한 줄로 이어 붙인 글이면 원문의 줄바꿈도 띄어쓰기로
+            out.append(NSAttributedString(string: plain.contains("\n") ? r.text : r.text.replacingOccurrences(of: "\n", with: " "), attributes: at))
         }
         return out
     }
@@ -422,5 +475,35 @@ extension Text {
     init(subtitle plain: String, oneLine: Bool = false) {
         if let a = SubtitleMarkup.attributed(plain, oneLine: oneLine) { self.init(a) }
         else { self.init(oneLine ? plain.replacingOccurrences(of: "\n", with: " ") : plain) }
+    }
+}
+
+/// 꾸밈 있는 자막 글 + 배경과 비슷한 색 글자에만 얇은 테두리
+/// (하얀 배경엔 검은 테두리, 검은 배경엔 흰 테두리)
+struct SubtitleText: View {
+    let plain: String
+    var oneLine = false
+    /// nil이면 화면 모드(라이트/다크)로 판단
+    var darkBG: Bool? = nil
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if let main = SubtitleMarkup.attributed(plain, oneLine: oneLine) {
+            let dark = darkBG ?? (scheme == .dark)
+            ZStack {
+                if let h = SubtitleMarkup.halo(plain, oneLine: oneLine, darkBG: dark) {
+                    let c = dark ? Color.white : Color.black
+                    Text(h)
+                        .shadow(color: c, radius: 0, x: 0.8, y: 0.8)
+                        .shadow(color: c, radius: 0, x: -0.8, y: -0.8)
+                        .shadow(color: c, radius: 0, x: 0.8, y: -0.8)
+                        .shadow(color: c, radius: 0, x: -0.8, y: 0.8)
+                        .accessibilityHidden(true)
+                }
+                Text(main)
+            }
+        } else {
+            Text(oneLine ? plain.replacingOccurrences(of: "\n", with: " ") : plain)
+        }
     }
 }
