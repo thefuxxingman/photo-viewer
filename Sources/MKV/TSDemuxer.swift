@@ -511,7 +511,9 @@ final class TSDemuxer: MediaDemuxer {
             for p in list { emit(id, p, out) }
         case .lpcm:
             guard d.count > 4, let pts else { return }
-            let ch = [0, 1, 0, 2, 3, 3, 4, 4, 5, 6, 7, 8, 0, 0, 0, 0][Int(d[2] >> 4)], rate = [1: 48000.0, 4: 96000, 5: 192000][Int(d[2] & 15)] ?? 0, bits = [0, 16, 24, 24][Int(d[3] >> 6)]
+            let rates: [Int: Double] = [1: 48000, 4: 96000, 5: 192000]
+            let rate: Double = rates[Int(d[2] & 15)] ?? 0
+            let ch = [0, 1, 0, 2, 3, 3, 4, 4, 5, 6, 7, 8, 0, 0, 0, 0][Int(d[2] >> 4)], bits = [0, 16, 24, 24][Int(d[3] >> 6)]
             guard ch > 0, rate > 0, bits > 0 else { return }
             let c = (ch + 1) & ~1
             if !s.ready { s.ready = true; s.track.sampleRate = rate; s.track.channels = c; s.track.bitDepth = bits }
