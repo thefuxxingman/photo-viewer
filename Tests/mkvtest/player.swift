@@ -23,7 +23,7 @@ func testPlayer(_ path: String) {
     let adv = time - a, real = Date().timeIntervalSince(ta)
     check(abs(adv - real) < 0.3, String(format: "시계 진행 %.2f / %.2f초", adv, real))
     var st = p.readStats()
-    print("  화면 \(st.frames) 늦음 \(st.late) 오류 \(st.errors) 소리표본 \(samples) 화면크기 \(p.videoSize)")
+    print("  화면 \(st.frames) 늦음 \(st.late) 오류 \(st.errors) 준비안됨 \(st.notReady) 소리표본 \(samples) 화면크기 \(p.videoSize)")
     check(st.frames > 40 && st.late < 5, "화면이 제때 풀림")
     var done = false
     let opens = FileSource.opens

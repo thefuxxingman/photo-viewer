@@ -191,7 +191,7 @@ final class MKVPlayer {
     private var videoDead = false
     private var primeStart = CACurrentMediaTime()
 
-    struct Stats { var ahead = 0.0, bytes = 0, frames = 0, late = 0, errors = 0 }
+    struct Stats { var ahead = 0.0, bytes = 0, frames = 0, late = 0, errors = 0, notReady = 0 }
     private var stats = Stats()
     /// 상태 표시용
     func readStats() -> Stats { q.sync { var s = stats; s.ahead = min(999, store.ahead(of: now)); s.bytes = store.info.bytes; s.errors = badFrames; return s } }
@@ -495,7 +495,9 @@ final class MKVPlayer {
 
     /// 다 풀린 그림을 시간 순서대로 화면 부품에 넘긴다
     private func releaseFrames(_ n: Double) {
-        while let f = waitingFrames.first, vout.isReadyForMoreMediaData {
+        // 쌓는 양은 우리가 정하므로(12장) 부품의 '더 받을 수 있음' 신호는 기다리지 않는다
+        if !vout.isReadyForMoreMediaData { stats.notReady += 1 }
+        while let f = waitingFrames.first {
             // 아직 안 푼 조각 중에 더 이른 화면이 있으면 기다린다
             if let m = inflightPTS.min(), m < f.pts { break }
             if let m = store.minUpcomingVideo() { if m < f.pts { break } } else if waitingFrames.count < 6 { break }

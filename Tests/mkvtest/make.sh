@@ -16,7 +16,7 @@ ff $X -c:a libopus h264_opus.mkv
 ff $X -c:a alac h264_alac.mkv
 ff -c:v libx265 -x265-params "log-level=error:bframes=4:keyint=72:open-gop=1" -crf 14 -pix_fmt yuv420p -c:a ac3 hevc_ac3.mkv
 ff -c:v libx265 -x265-params "log-level=error:keyint=72" -crf 14 -pix_fmt yuv420p10le -c:a eac3 hevc10_eac3.mkv
-ff $X -c:a aac -f matroska -live 1 pipe:1 | cat > nocues.mkv
+ff $X -c:a pcm_s32le -ar 192000 -f matroska -live 1 pipe:1 | cat > nocues.mkv
 ff $X -c:a aac -f matroska -cluster_time_limit 500 smallcluster.mkv
 ff -c:v libx264 -crf 16 -pix_fmt yuv420p10le -c:a dca -strict -2 bad_hi10_dts.mkv
 ff -c:v libvpx-vp9 -b:v 2M -g 72 -c:a libopus vp9.webm

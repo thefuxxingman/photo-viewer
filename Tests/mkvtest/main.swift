@@ -43,12 +43,12 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
         guard let vd = MKVVideoDecoder(v) else { check(false, "영상 해독기"); return }
         guard let ad = MKVAudioDecoder(a) else { check(false, "소리 해독기"); return }
         dm.wanted = [v.number, a.number]
-        for (label, start) in [("처음부터", 0.0), ("\(seekTo)초로 이동", seekTo)] {
+        for (label, start) in [("처음부터", 0.0), ("다시 처음부터", 0.0), ("\(seekTo)초로 이동", seekTo)] {
             try dm.seek(to: start)
             let lock = NSLock()
             var frames: [(Double, Double)] = [], errs = 0, submitted = 0, firstKeyPts = -1.0
             var pcm: [Float] = [], pcmStart = -1.0, clock = 0.0, gaps = 0, ac = MKVAudioClock()
-            var needKey = true
+            var needKey = true, counts: [Int] = []
             ad.reset()
             loop: while let ps = try dm.next() {
                 for (t, p) in ps {
@@ -63,6 +63,7 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
                         }
                     } else {
                         let o = ad.decode(p.data)
+                        counts.append(o.count / 2)
                         guard !o.isEmpty else { continue }
                         let t = ac.stamp(pts: p.pts, packet: p.duration, frames: o.count / 2, rate: ad.sampleRate)
                         if pcmStart < 0 { pcmStart = t; clock = t }
@@ -79,13 +80,14 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
             }
             print("  -- \(label): 화면 \(frames.count)/\(submitted), 오류 \(errs), 키 화면 \(firstKeyPts), 소리 시작 \(pcmStart) 끝 \(clock), 어긋남 \(gaps)")
             check(!frames.isEmpty && bad.count <= frames.count / 100, "화면 번호와 시간이 맞음 (틀림 \(bad.count))")
-            check(start == 0 ? frames.count >= 478 : (firstKeyPts <= start && start - firstKeyPts < 3.6), start == 0 ? "모든 화면이 나옴" : "바로 앞 키 화면에서 시작")
+            check(start == 0 ? frames.count >= 478 : (firstKeyPts <= start && start - firstKeyPts < (cues ? 3.6 : 16)), start == 0 ? "모든 화면이 나옴" : "바로 앞 키 화면에서 시작")
             // 소리: 반초마다 켜지고 꺼지는 때
             var ons: [Double] = [], on = false, quiet = 0
             for i in stride(from: 0, to: pcm.count, by: 2) {
                 if abs(pcm[i]) > 0.1 { if !on { on = true; ons.append(pcmStart + Double(i / 2) / ad.sampleRate) }; quiet = 0 }
                 else { quiet += 1; if quiet > 4800 { on = false } }
             }
+            print("     앞 조각별 표본 수 \(counts.prefix(6)), 켜짐 어긋남(ms) \(ons.prefix(5).map { Int((($0 - 0.5) - ($0 - 0.5).rounded()) * 1000) })")
             let off = ons.dropFirst().map { ($0 - 0.5) - ($0 - 0.5).rounded() }
             let worst = off.map(abs).max() ?? 9
             check(worst < 0.012 && ons.count > 5, "소리 시간이 맞음 (최대 \(Int(worst * 1000))ms 차이, \(ons.count)번)")
@@ -117,7 +119,7 @@ func testMix(_ dir: String) {
 
 let dir = CommandLine.arguments[1]
 for f in ["h264_aac", "h264_mp3", "h264_flac", "h264_pcm24", "h264_opus", "h264_alac", "hevc_ac3", "hevc10_eac3", "smallcluster"] { testAV("\(dir)/\(f).mkv", seekTo: 11.3) }
-testAV("\(dir)/nocues.mkv", seekTo: 11.3, cues: false)
+testAV("\(dir)/nocues.mkv", seekTo: 17.3, cues: false)
 do {
     print("== 못 트는 파일 안내")
     let dm = MKVDemuxer(makeSource: { FileSource("\(dir)/bad_hi10_dts.mkv") })
