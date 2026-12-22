@@ -47,7 +47,7 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
             try dm.seek(to: start)
             let lock = NSLock()
             var frames: [(Double, Double)] = [], errs = 0, submitted = 0, firstKeyPts = -1.0
-            var pcm: [Float] = [], pcmStart = -1.0, clock = 0.0, gaps = 0
+            var pcm: [Float] = [], pcmStart = -1.0, clock = 0.0, gaps = 0, ac = MKVAudioClock()
             var needKey = true
             ad.reset()
             loop: while let ps = try dm.next() {
@@ -62,9 +62,11 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
                             lock.lock(); if let img { frames.append((pts, luma(img))) } else { errs += 1 }; lock.unlock()
                         }
                     } else {
-                        if pcmStart < 0 { pcmStart = p.pts; clock = p.pts }
-                        if abs(p.pts - clock) > 0.05 { gaps += 1 }
                         let o = ad.decode(p.data)
+                        guard !o.isEmpty else { continue }
+                        let t = ac.stamp(pts: p.pts, packet: p.duration, frames: o.count / 2, rate: ad.sampleRate)
+                        if pcmStart < 0 { pcmStart = t; clock = t }
+                        if abs(t - clock) > 0.0005 { gaps += 1 }
                         pcm += o; clock += Double(o.count / 2) / ad.sampleRate
                     }
                 }
@@ -86,7 +88,7 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
             }
             let off = ons.dropFirst().map { ($0 - 0.5) - ($0 - 0.5).rounded() }
             let worst = off.map(abs).max() ?? 9
-            check(worst < 0.03 && ons.count > 5, "소리 시간이 맞음 (최대 \(Int(worst * 1000))ms 차이, \(ons.count)번)")
+            check(worst < 0.012 && ons.count > 5, "소리 시간이 맞음 (최대 \(Int(worst * 1000))ms 차이, \(ons.count)번)")
             check(abs(clock - 20) < 0.15 && gaps == 0, "소리가 끝까지 이어짐")
         }
         check(dm.cues.isEmpty != cues, cues ? "색인 \(dm.cues.count)개" : "색인 없는 파일")
@@ -125,5 +127,6 @@ do {
     for t in v.info.tracks { let l = t.kind == .video ? MKVCodec.video(t) : MKVCodec.audio(t); print("  \(l.name) · \(l.detail) → \(l.issue ?? "재생 가능")") }
 }
 testMix(dir)
+for f in ["h264_aac.mkv", "hevc10_eac3.mkv", "nocues.mkv", "vp9.webm"] { testPlayer("\(dir)/\(f)") }
 print(fails == 0 ? "전부 통과" : "실패 \(fails)개")
 exit(fails == 0 ? 0 : 1)

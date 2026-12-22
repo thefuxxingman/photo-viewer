@@ -277,6 +277,28 @@ final class MKVVideoDecoder {
 
 // MARK: - 소리
 
+/// 풀린 소리의 시각. 조각 시각은 1ms 단위로 반올림돼 있어서 그대로 이으면 틱틱거리므로, 표본 수로 세어 나간다.
+/// 해독기는 처음 켜질 때 앞부분을 덜 내놓기도 하는데(예열), 그땐 조각의 '끝'에 맞춘다
+struct MKVAudioClock {
+    private(set) var next: Double?
+    private var off = 0
+    mutating func reset() { next = nil; off = 0 }
+    /// 이번에 나온 소리의 시작 시각
+    mutating func stamp(pts: Double, packet dur: Double, frames: Int, rate: Double) -> Double {
+        let len = Double(frames) / rate
+        let want = dur > len ? pts + dur - len : pts
+        var t = want
+        if let n = next {
+            let d = want - n
+            off = abs(d) > 0.012 ? off + 1 : 0
+            // 크게 비었거나(0.1초), 작게라도 계속 어긋나면 다시 맞춘다
+            if abs(d) < 0.1 && off < 4 { t = n } else { off = 0 }
+        }
+        next = t + len
+        return t
+    }
+}
+
 /// 압축된 소리 조각 → 스테레오 실수(Float) 소리
 final class MKVAudioDecoder {
     let sampleRate: Double
@@ -366,6 +388,9 @@ final class MKVAudioDecoder {
                 let st = ck.withUnsafeBytes { AudioConverterSetProperty(c, kAudioConverterDecompressionMagicCookie, UInt32($0.count), $0.baseAddress!) }
                 if st != noErr { AudioConverterDispose(c); continue }
             }
+            // 맨 앞을 잘라 내지 않게 (소리가 화면보다 먼저 나오는 것을 막음)
+            var none = kConverterPrimeMethod_None
+            AudioConverterSetProperty(c, kAudioConverterPrimeMethod, 4, &none)
             conv = c
             break
         }

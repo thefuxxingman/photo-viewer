@@ -10,5 +10,5 @@ jobs:
       - run: brew install ffmpeg
       - run: mkdir -p /tmp/s && bash Tests/mkvtest/make.sh /tmp/s
       - run: |
-          swiftc -swift-version 5 -O -o /tmp/mkvtest Sources/MKV/MKVDemuxer.swift Sources/MKV/MKVDecoders.swift Tests/mkvtest/main.swift 2>&1 | grep -E "error|warning: unre" || true
+          swiftc -swift-version 5 -O -o /tmp/mkvtest Sources/MKV/MKVDemuxer.swift Sources/MKV/MKVDecoders.swift Sources/MKV/MKVPlayer.swift Tests/mkvtest/player.swift Tests/mkvtest/main.swift 2>&1 | grep -E "error|warning: unre" || true
           /tmp/mkvtest /tmp/s

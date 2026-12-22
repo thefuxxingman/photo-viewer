@@ -115,6 +115,9 @@ final class MKVReader {
         }
     }
 
+    /// 접속부터 새로
+    func reopen(at p: Int64) { src.open(at: p); cur = []; ci = 0; pos = p }
+
     func seek(to p: Int64) {
         // 지금 조각 안이면 그냥 자리만 옮긴다
         let lo = pos - Int64(ci), hi = lo + Int64(cur.count)
@@ -420,6 +423,41 @@ final class MKVDemuxer {
             parseCues(try q.read(Int(n)))
         } catch { }
     }
+
+    /// 길이가 안 적힌 파일(녹화본 등): 파일 끝부분의 마지막 조각 시각으로 알아낸다
+    func findDuration() {
+        guard info.duration <= 0, info.size > 0 else { return }
+        let s = makeSource()
+        defer { s.close(); extraSource = nil }
+        extraSource = s
+        let q = MKVReader(s, at: max(firstCluster, info.size - (8 << 20)))
+        var w: UInt32 = 0, last = 0.0, inside = false, base = 0.0
+        do {
+            while true {
+                if !inside {
+                    w = w << 8 | UInt32(try q.u8())
+                    if w == 0x1F43B675 { _ = try q.elementSize(); inside = true; w = 0; base = 0 }
+                    continue
+                }
+                guard let id = try? q.elementID(), let n = try? q.elementSize() else { inside = false; if q.pos >= info.size { break }; continue }
+                if id == 0x1F43B675 { base = 0; continue }
+                if id == 0xE7, n > 0, n <= 8 {
+                    base = Double(try q.read(Int(n)).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }) * scale
+                    last = max(last, base)
+                } else if (id == 0xA3 || id == 0xA0), n > 16 {
+                    var d = [UInt8](try q.read(16)), left = n - 16
+                    if id == 0xA0, d[0] == 0xA1 { var p = 1; _ = EBML.vint(d, &p, d.count); d = Array(d[min(p, 12)...]) }
+                    var p = 0
+                    if EBML.vint(d, &p, d.count) != nil, p + 2 <= d.count {
+                        last = max(last, base + Double(Int16(bitPattern: UInt16(d[p]) << 8 | UInt16(d[p + 1]))) * scale)
+                    }
+                    if left < 0 { left = 0 }
+                    try q.skip(left)
+                } else if n >= 0, n < 1 << 28 { try q.skip(n) } else { inside = false }
+            }
+        } catch { }
+        if last > 0 { info.duration = last + 0.04 }
+    }
     /// 색인을 받는 중인 접속 (닫을 때 같이 끊으려고)
     private(set) var extraSource: MKVByteSource?
 
@@ -458,6 +496,7 @@ final class MKVDemuxer {
             r.seek(to: lo == 0 ? firstCluster : cues[lo - 1].pos)
             return
         }
+        findDuration()
         try seekByGuess(t)
     }
 
@@ -501,11 +540,16 @@ final class MKVDemuxer {
 
     // MARK: 조각 꺼내기
 
+    private var elementStart: Int64 = 0
+    /// 읽다가 연결이 끊긴 뒤: 읽던 조각의 처음으로 돌아간다
+    func retryElement() { r.reopen(at: elementStart) }
+
     /// 다음 조각들 (원하는 트랙만). 파일 끝이면 nil
     func next() throws -> [(track: UInt64, packet: MKVPacket)]? {
         do {
             while true {
                 let id: UInt32, sz: Int64
+                elementStart = r.pos
                 do { id = try r.elementID(); sz = try r.elementSize() }
                 catch MKVError.corrupt { try resync(); continue }
                 switch id {
