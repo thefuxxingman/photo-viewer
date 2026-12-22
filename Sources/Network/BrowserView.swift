@@ -20,6 +20,7 @@ struct BrowserView: View {
     @State private var sortByDate = false
     @State private var search = ""
     @State private var unsupported: RemoteItem?
+    @State private var infoTarget: MediaInfoSheet.Target?
     // 파일 관리
     @State private var selecting = false
     @State private var selected: Set<Data> = []
@@ -110,6 +111,9 @@ struct BrowserView: View {
                                     Button(role: .destructive) { Task { await removeCover(item) } } label: { Label("정한 썸네일 지우기", systemImage: "xmark") }
                                 }
                             } label: { Label(item.isDirectory ? "폴더 썸네일" : "썸네일 바꾸기", systemImage: "photo.badge.plus") }
+                        }
+                        if item.kind == .video && item.isPlayable {
+                            Button { infoTarget = .init(server: target.server, item: item) } label: { Label("코덱 정보", systemImage: "info.circle") }
                         }
                         Button { startRename(item) } label: { Label("이름 바꾸기", systemImage: "pencil") }
                         Button { startMove([item]) } label: { Label("이동", systemImage: "folder") }
@@ -208,6 +212,9 @@ struct BrowserView: View {
                 Task { await setCover(f, img) }
             }
         }
+        .sheet(item: $infoTarget) { t in
+            MediaInfoSheet(target: t).environmentObject(engine).presentationDetents([.medium, .large])
+        }
         .sheet(item: $framePickTarget) { f in
             VideoFramePicker(server: target.server, item: f) { img in
                 Task { await setCover(f, img) }
@@ -242,7 +249,7 @@ struct BrowserView: View {
         .alert("이 형식은 아직 재생할 수 없어요", isPresented: Binding(get: { unsupported != nil }, set: { if !$0 { unsupported = nil } })) {
             Button("확인", role: .cancel) {}
         } message: {
-            Text("\(unsupported?.ext.uppercased() ?? "") 파일은 기본 엔진(AVPlayer)이 지원하지 않습니다. MKV 등은 VLC 엔진을 붙이면 재생 가능해요.")
+            Text("\(unsupported?.ext.uppercased() ?? "") 파일은 아직 재생할 수 없어요. 영상은 MP4·MOV·MKV·WebM을 틀 수 있어요.")
         }
     }
 
@@ -519,7 +526,7 @@ struct BrowserView: View {
     private func tap(_ item: RemoteItem) {
         switch item.kind {
         case .video, .audio:
-            guard item.isNativePlayable else { unsupported = item; return }
+            guard item.isPlayable else { unsupported = item; return }
             if engine.current == item { showPlayer = true; return }
             engine.play(item, folder: items, server: target.server)
             let depth = stack.firstIndex(of: target).map { $0 + 1 } ?? stack.count
@@ -585,7 +592,7 @@ struct FileRow: View {
                     HStack(spacing: 6) {
                         Text(formatSize(item.size))
                         if let note { Text("· \(note)") }
-                        if item.kind == .video && !item.isNativePlayable { Text("· 미지원") }
+                        if item.kind == .video && !item.isPlayable { Text("· 미지원") }
                     }
                     .font(.caption).foregroundStyle(.secondary)
                 }
@@ -594,7 +601,7 @@ struct FileRow: View {
             if isCurrent { Image(systemName: "speaker.wave.2.fill").foregroundStyle(.yellow).font(.caption) }
         }
         .padding(.vertical, 2)
-        .opacity(item.kind == .other ? 0.4 : (item.kind == .video && !item.isNativePlayable) ? 0.5 : 1)
+        .opacity(item.kind == .other ? 0.4 : (item.kind == .video && !item.isPlayable) ? 0.5 : 1)
     }
 
     private var icon: String {

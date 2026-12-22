@@ -197,7 +197,7 @@ struct FTPMiniPlayer: View {
             // 내용: 영상 창 또는 세 줄 자막. 탭 = 조작 줄 열고 닫기, 두 번 탭 = 전체 화면
             Group {
                 if engine.isVideo {
-                    VideoLayerView(player: engine.player)
+                    EngineVideoView()
                         .aspectRatio(16 / 9, contentMode: .fit)
                         .overlay(alignment: .bottom) {
                             // 작은 창에도 자막 (설정한 글자 색·배경·테두리 그대로, 작게)
@@ -909,14 +909,14 @@ enum MixPolicy {
     static func photoVideoStarted() {
         guard ftpActive else { return }
         switch value {
-        case 2: PlayerEngine.shared.player.volume = AudioSettings.lowered
+        case 2: PlayerEngine.shared.setVolume(AudioSettings.lowered)
         case 4: PlayerEngine.shared.pause()
         default: break
         }
     }
 
     static func photoVideoStopped() {
-        PlayerEngine.shared.player.volume = 1
+        PlayerEngine.shared.setVolume(1)
     }
 }
 

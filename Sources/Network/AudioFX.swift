@@ -749,6 +749,22 @@ private final class FXContext {
     }
 }
 
+/// 기본 재생기를 거치지 않는 소리(MKV)에 같은 처리를 한다. 스테레오 L R L R…
+final class FXStream {
+    private let ctx = FXContext()
+    private var rate: Double = 0
+    func run(_ p: UnsafeMutablePointer<Float>, frames: Int, sampleRate: Double) {
+        if rate != sampleRate {
+            rate = sampleRate
+            ctx.prepare(AudioStreamBasicDescription(mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
+                                                    mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 8,
+                                                    mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0))
+        }
+        var abl = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(frames * 8), mData: UnsafeMutableRawPointer(p)))
+        withUnsafeMutablePointer(to: &abl) { ctx.process(UnsafeMutableAudioBufferListPointer($0), frames: frames) }
+    }
+}
+
 /// 재생 화면 위쪽 음향 메뉴.
 /// 각 기능은 켜기/끄기(앞에 체크) 항목이고, 켜져 있으면 바로 아래에 옵션이 펼쳐진다 (하위 메뉴로 들어가지 않으므로 골라도 메뉴가 닫히지 않음)
 struct AudioFXMenu: View {

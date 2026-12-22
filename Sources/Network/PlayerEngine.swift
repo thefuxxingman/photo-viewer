@@ -52,7 +52,20 @@ final class PlayerEngine: ObservableObject {
         }
     }
     @Published private(set) var duration: Double = 0
-    @Published var rate: Float = 1 { didSet { if isPlaying { player.rate = rate }; syncExternal() } }
+    @Published var rate: Float = 1 {
+        didSet {
+            if let mkv { mkv.setRate(rate) } else if isPlaying { player.rate = rate }
+            syncExternal()
+        }
+    }
+
+    /// MKV를 틀 때만 쓰는 재생기 (그동안 player는 비어 있다)
+    @Published private(set) var mkv: MKVPlayer?
+    /// 지금 파일의 코덱 정보
+    @Published private(set) var mediaInfo: MediaInfoReport?
+    /// 화면에 나오는 영상 크기
+    var videoSize: CGSize { mkv?.videoSize ?? player.currentItem?.presentationSize ?? .zero }
+    func setVolume(_ v: Float) { player.volume = v; mkv?.volume = v }
 
     @Published private(set) var subtitle: SubtitleTrack?
     @Published private(set) var subtitleText = ""
@@ -104,11 +117,7 @@ final class PlayerEngine: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] n in
                 guard let self, let item = n.object as? AVPlayerItem, item === self.player.currentItem else { return }
-                if let s = self.server, let c = self.current { PositionStore.clear(s, c) }
-                self.mergeSegments()
-                self.takeTailSegment()
-                self.pushRemote(force: true)
-                if self.index + 1 < self.playlist.count { self.next() } else { self.isPlaying = false }
+                self.playedToEnd()
             }
             .store(in: &bag)
 
@@ -126,12 +135,86 @@ final class PlayerEngine: ObservableObject {
         setupRemoteCommands()
     }
 
+    /// 파일 끝까지 재생됨: 기록을 마무리하고 다음 파일로
+    private func playedToEnd() {
+        if let s = server, let c = current { PositionStore.clear(s, c) }
+        mergeSegments()
+        takeTailSegment()
+        pushRemote(force: true)
+        if index + 1 < playlist.count { next() } else { isPlaying = false }
+    }
+
+    // MARK: MKV
+
+    /// 이 자리부터 열기 (다시 열 때)
+    private var mkvStart: Double?
+
+    private func closeMKV() { mkv?.stop(); mkv = nil }
+
+    private func beginMKV(_ item: RemoteItem, server: ServerConfig) {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        rgAsset = nil; rgSkipTag = false
+        let saved = PositionStore.get(server, item)
+        let start = mkvStart ?? (saved > 5 ? saved : 0)
+        mkvStart = nil; pendingResume = nil
+        if start > 0 { currentTime = start }
+        let m = MKVPlayer(start: start, play: true, rate: rate) { FTPByteStream(server, item) }
+        m.volume = player.volume
+        let fx = FXStream()
+        m.processAudio = { p, n, sr, t in
+            AudioFX.mediaTime = t
+            fx.run(p, frames: n, sampleRate: sr)
+        }
+        m.onReady = { [weak self, weak m] info in
+            guard let self, let m, self.mkv === m else { return }
+            if info.duration > 0 { self.duration = info.duration }
+            self.mediaInfo = .make(info, item: item, playingAudio: m.audioTrack)
+            self.syncExternal()
+        }
+        m.onDuration = { [weak self, weak m] d in
+            guard let self, self.mkv === m else { return }
+            self.duration = d; self.syncExternal()
+        }
+        m.onState = { [weak self, weak m] playing, waiting in
+            guard let self, self.mkv === m else { return }
+            if self.isPlaying != playing { self.isPlaying = playing }
+            if self.isBuffering != waiting { self.isBuffering = waiting }
+            if !waiting { self.isLoading = false }
+            self.syncExternal()
+        }
+        m.onTime = { [weak self, weak m] t in
+            guard let self, self.mkv === m else { return }
+            self.tick(self.duration > 0 ? min(t, self.duration) : t)
+        }
+        m.onEnd = { [weak self, weak m] in
+            guard let self, self.mkv === m else { return }
+            self.playedToEnd()
+        }
+        m.onIssue = { [weak self, weak m] s in
+            guard let self, self.mkv === m else { return }
+            self.videoIssue = s
+        }
+        m.onFail = { [weak self, weak m] s in
+            guard let self, let m, self.mkv === m else { return }
+            if !m.info.tracks.isEmpty { self.mediaInfo = .make(m.info, item: item) }
+            self.isLoading = false; self.isBuffering = false; self.isPlaying = false
+            self.videoIssue = s
+            self.errorMessage = "재생할 수 없어요\n\(s)"
+        }
+        isPlaying = true; isBuffering = true
+        mkv = m
+        prepareLoudness()
+        autoLoadSubtitle(for: item)
+        syncExternal()
+    }
+
     // MARK: 재생 시작
 
     func play(_ item: RemoteItem, folder: [RemoteItem], server: ServerConfig) {
         self.server = server
         siblings = folder
-        playlist = folder.filter { $0.kind == item.kind && $0.isNativePlayable }
+        playlist = folder.filter { $0.kind == item.kind && $0.isPlayable }
         index = playlist.firstIndex(of: item) ?? 0
         if playlist.isEmpty { playlist = [item]; index = 0 }
         load(playlist[index])
@@ -151,6 +234,9 @@ final class PlayerEngine: ObservableObject {
         savePosition()
         storeLoudness(force: true)
         pushRemote(force: true)
+        closeMKV()
+        isPlaying = false; isBuffering = false
+        mediaInfo = nil
         player.pause()
         isLoading = false
         player.replaceCurrentItem(with: nil)
@@ -173,6 +259,9 @@ final class PlayerEngine: ObservableObject {
         itemBag.removeAll()
         cancelPreciseSwap()
         cancelDownload()
+        closeMKV()
+        mediaInfo = nil
+        if current != item { LoadMonitor.shared.mark() }
 
         current = item
         isLoading = true
@@ -192,6 +281,9 @@ final class PlayerEngine: ObservableObject {
             errorMessage = error.localizedDescription; return
         }
         AudioSettings.apply(muted: false)   // 앱 소리 설정(독점/섞기)을 따른다
+
+        if item.usesMKVEngine { beginMKV(item, server: server); return }
+        mkvStart = nil
 
         // MP3·FLAC: 중간으로 옮길 때 위치를 어림잡아 소리와 시간이 어긋나서 정확한 시간 계산이 필요한데,
         // 그러려면 파일 전체를 읽어야 한다 → 한 번에 내려받아 휴대폰에 두고 거기서 재생 (다시 열면 바로)
@@ -325,7 +417,13 @@ final class PlayerEngine: ObservableObject {
         player.replaceCurrentItem(with: pi)
         player.playImmediately(atRate: rate)
 
-        if item.kind == .audio { loadMetadata(asset) } else { checkVideoCodec(asset) }
+        if item.kind == .audio { loadMetadata(asset) } else {
+            checkVideoCodec(asset)
+            Task { [weak self] in
+                let r = await MediaInfoReport.make(asset, item: item)
+                await MainActor.run { if let self, self.current == item, self.mkv == nil { self.mediaInfo = r } }
+            }
+        }
         rgAsset = asset
         rgSkipTag = false
         prepareLoudness()
@@ -629,7 +727,8 @@ final class PlayerEngine: ObservableObject {
     private var lastCapDB: Float?
     private func checkMeasured() {
         guard AudioFX.wantsMeasure, current != nil else { return }
-        AudioFX.mediaTime = currentTime
+        // MKV는 소리를 미리 처리하므로 처리하는 쪽에서 시각을 직접 적는다
+        if mkv == nil { AudioFX.mediaTime = currentTime }
         // 큰 구간이 나와서 이득이 내려가야 하면 1.5초에 걸쳐 (리미터로 계속 누르지 않게)
         let total = AudioFX.rgGainDB + AudioFX.effBoostDB
         if let last = lastCapDB, total < last - 0.2 { AudioFX.rampSeconds = 1.5 }
@@ -702,8 +801,10 @@ final class PlayerEngine: ObservableObject {
     private func reopen(at t: Double, play: Bool) {
         guard let item = current else { return }
         let tries = recoverTries
+        if item.usesMKVEngine { mkvStart = max(0.01, t) }
         load(item)
         recoverTries = tries
+        if item.usesMKVEngine { return }
         if preparingPrecise {
             pendingResume = nil
             preciseSeekTarget = t > 1 ? t : nil
@@ -932,13 +1033,13 @@ final class PlayerEngine: ObservableObject {
     func togglePlay() { isPlaying ? pause() : resume() }
 
     func pause() {
-        player.pause()
+        if let mkv { mkv.pause() } else { player.pause() }
         savePosition()
     }
 
     func resume() {
         AudioSettings.apply(muted: false)   // 앱 소리 설정(독점/섞기)을 따른다
-        player.playImmediately(atRate: rate)
+        if let mkv { mkv.play() } else { player.playImmediately(atRate: rate) }
     }
 
     /// 이동이 끝날 때까지 화면 시간은 목표 시각에 고정 (그사이 들어오는 옛 위치는 무시).
@@ -960,8 +1061,18 @@ final class PlayerEngine: ObservableObject {
         let gen = seekGen
         seekTarget = target
         currentTime = target
-        AudioFX.mediaTime = target
+        if mkv == nil { AudioFX.mediaTime = target }
         seekStartedAt = Date()
+        if let mkv {
+            mkv.seek(to: target) { [weak self] in
+                guard let self, gen == self.seekGen else { completion?(); return }
+                self.seekTarget = nil
+                completion?()
+                self.syncExternal()
+            }
+            refreshSubtitle(force: true)
+            return
+        }
         player.currentItem?.cancelPendingSeeks()
         // 목표보다 앞에 떨어지지 않게 (앞에 떨어지면 자막이 이전 줄로 잠깐 돌아가 번쩍임)
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
@@ -1007,7 +1118,7 @@ final class PlayerEngine: ObservableObject {
             seekTarget = nil
         }
         currentTime = t
-        if isLoading, player.timeControlStatus != .waitingToPlayAtSpecifiedRate, player.currentItem?.status == .readyToPlay {
+        if mkv == nil, isLoading, player.timeControlStatus != .waitingToPlayAtSpecifiedRate, player.currentItem?.status == .readyToPlay {
             isLoading = false
         }
         if let a = loopA, let b = loopB, t >= b { seek(to: a) }
@@ -1073,12 +1184,13 @@ final class PlayerEngine: ObservableObject {
     private func attachPlayer() {
         player.automaticallyWaitsToMinimizeStalling = true
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
-            self?.tick(t.seconds)
+            guard let self, self.mkv == nil else { return }
+            self.tick(t.seconds)
         }
         player.publisher(for: \.timeControlStatus)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] st in
-                guard let self else { return }
+                guard let self, self.mkv == nil else { return }
                 // 값이 같아도 대입하면 이 객체를 보는 화면이 전부 다시 그려지므로, 바뀔 때만
                 let playing = st != .paused, buffering = st == .waitingToPlayAtSpecifiedRate
                 if self.isPlaying != playing { self.isPlaying = playing }

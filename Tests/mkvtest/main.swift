@@ -47,7 +47,7 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
             try dm.seek(to: start)
             let lock = NSLock()
             var frames: [(Double, Double)] = [], errs = 0, submitted = 0, firstKeyPts = -1.0
-            var pcm: [Float] = [], pcmStart = -1.0, clock = 0.0, gaps = 0, ac = MKVAudioClock()
+            var pcm: [Float] = [], pcmStart = -9.0, clock = 0.0, gaps = 0, ac = MKVAudioClock()
             var needKey = true, counts: [Int] = []
             ad.reset()
             loop: while let ps = try dm.next() {
@@ -66,7 +66,7 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
                         counts.append(o.count / 2)
                         guard !o.isEmpty else { continue }
                         let t = ac.stamp(pts: p.pts, packet: p.duration, frames: o.count / 2, rate: ad.sampleRate)
-                        if pcmStart < 0 { pcmStart = t; clock = t }
+                        if pcmStart < -8 { pcmStart = t; clock = t }
                         if abs(t - clock) > 0.0005 { gaps += 1 }
                         pcm += o; clock += Double(o.count / 2) / ad.sampleRate
                     }

@@ -140,8 +140,10 @@ enum MediaKind { case folder, video, audio, subtitle, image, text, pdf, other }
 enum MediaTypes {
     /// AVPlayer가 HTTP 스트리밍으로 재생 가능한 포맷
     static let video: Set<String> = ["mp4", "m4v", "mov", "3gp"]
-    /// 목록엔 보이지만 현재 엔진(AVPlayer)으론 재생 불가 → VLC 엔진 추가 시 지원
-    static let videoUnsupported: Set<String> = ["mkv", "avi", "wmv", "flv", "webm", "ts", "m2ts", "mpg", "mpeg", "rmvb", "asf"]
+    /// 직접 만든 재생기(MKVPlayer)로 트는 포맷
+    static let mkv: Set<String> = ["mkv", "webm", "mk3d"]
+    /// 목록엔 보이지만 아이폰 기본 재생기(AVPlayer)로는 못 트는 포맷 (이 중 mkv는 위 재생기로)
+    static let videoUnsupported: Set<String> = ["mkv", "mk3d", "avi", "wmv", "flv", "webm", "ts", "m2ts", "mpg", "mpeg", "rmvb", "asf"]
     static let audio: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aif", "aiff", "caf", "m4b", "alac"]
     static let subtitle: Set<String> = ["smi", "sami", "srt", "vtt", "lrc", "ass", "ssa"]
     static let image: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "bmp", "tif", "tiff", "avif"]
@@ -191,6 +193,11 @@ struct RemoteItem: Identifiable, Hashable {
     var isNativePlayable: Bool {
         MediaTypes.video.contains(ext) || MediaTypes.audio.contains(ext)
     }
+
+    /// 직접 만든 MKV 재생기로 트는 파일
+    var usesMKVEngine: Bool { MediaTypes.mkv.contains(ext) }
+    /// 이 앱에서 틀 수 있는 파일 (기본 재생기 또는 MKV 재생기)
+    var isPlayable: Bool { isNativePlayable || usesMKVEngine }
 
     static func childPath(parent: Data, nameBytes: Data) -> Data {
         var p = parent

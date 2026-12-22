@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 30
     env:
       BUILD_NO: ${{ github.run_number }}
-      VERSION: 0.3.${{ github.run_number }}
+      VERSION: 0.4.${{ github.run_number }}
       REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +64,15 @@ jobs:
                     "downloadURL": "https://github.com/$REPO/releases/download/build-$BUILD_NO/PhotoViewer.ipa",
                     "size": $SIZE,
                     "minOSVersion": "27.0"
+                  },
+                  {
+                    "version": "0.3.178",
+                    "buildVersion": "178",
+                    "date": "2026-12-20T05:50:00Z",
+                    "localizedDescription": "체크포인트 (MKV 베타 전 안정판)",
+                    "downloadURL": "https://github.com/$REPO/releases/download/checkpoint-0.3.178/PhotoViewer.ipa",
+                    "size": 7105107,
+                    "minOSVersion": "27.0"
                   }
                 ],
                 "appPermissions": {
@@ -81,7 +90,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "build-$BUILD_NO" PhotoViewer.ipa source.json \
-            --repo "$REPO" --title "$VERSION" --notes "$(git log -1 --pretty=%s)" --latest
+            --repo "$REPO" --title "$VERSION 베타" --notes "$(git log -1 --pretty=%s)" --latest
           # 오래된 빌드(build-*)는 최근 5개만 남기고 정리. checkpoint-* 는 지우지 않는다
           gh release list --repo "$REPO" --limit 100 --json tagName -q '.[].tagName' | grep '^build-' | tail -n +6 | while read t; do
             gh release delete "$t" --repo "$REPO" --yes --cleanup-tag || true

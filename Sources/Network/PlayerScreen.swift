@@ -44,11 +44,13 @@ struct VideoPlayerScreen: View {
     @AppStorage("subFontSize") private var subFontSize = 22.0
     /// 가운데 버튼 위치: 0 = 영상 가운데, 1 = 영상 아래 빈 공간 (자리가 없으면 가운데)
     @AppStorage("transportPlacement") private var transportPlacement = 0
+    @State private var showInfo = false
+    @AppStorage(LoadMonitor.badgeKey) private var loadBadge = false
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VideoLayerView(player: engine.player).ignoresSafeArea()
+            EngineVideoView().ignoresSafeArea()
                 .modifier(ZoomPan(state: zoom, doubleTapResets: false, gestures: false))
 
             // 제스처 층: 좌/우 두 번 탭 = ∓10초, 탭 = 컨트롤, 두 손가락 = 확대·이동, 한 손가락 좌우로 밀기 = 그만큼 이동
@@ -112,7 +114,13 @@ struct VideoPlayerScreen: View {
                 .allowsHitTesting(false)
             }
             if showControls { controls.transition(.opacity) }
+            if loadBadge {
+                // 발열·CPU 계속 보기 (코덱 정보 창에서 켬)
+                VStack { LoadBadge().padding(.top, showControls ? 64 : 6); Spacer() }
+                    .allowsHitTesting(false)
+            }
         }
+        .sheet(isPresented: $showInfo) { MediaInfoSheet().environmentObject(engine).presentationDetents([.medium, .large]) }
         .onChange(of: PlaybackClock.shared.scrub == nil) { _, done in if done && showControls { scheduleHide() } }
         .statusBarHidden(!showControls)
         .persistentSystemOverlays(showControls ? .automatic : .hidden)
@@ -148,10 +156,19 @@ struct VideoPlayerScreen: View {
                         Text(engine.metaTitle.isEmpty ? (engine.current?.name ?? "") : engine.metaTitle)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(2)
-                        if engine.playlist.count > 1 {
-                            Text("\(engine.index + 1) / \(engine.playlist.count)")
-                                .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.6))
+                        HStack(spacing: 8) {
+                            if engine.playlist.count > 1 { Text("\(engine.index + 1) / \(engine.playlist.count)") }
+                            // 코덱 (누르면 자세히)
+                            Button { showInfo = true } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "info.circle")
+                                    Text(engine.mediaInfo?.short ?? "코덱 정보").lineLimit(1)
+                                }
+                                .padding(.vertical, 5).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 10)
@@ -184,7 +201,7 @@ struct VideoPlayerScreen: View {
     private func transportCenter(_ size: CGSize) -> CGPoint {
         let mid = CGPoint(x: size.width / 2, y: size.height / 2)
         guard transportPlacement == 1 else { return mid }
-        let vs = engine.player.currentItem?.presentationSize ?? .zero
+        let vs = engine.videoSize
         guard vs.width > 0, vs.height > 0 else { return mid }
         let scale = min(size.width / vs.width, size.height / vs.height)
         let videoBottom = (size.height + vs.height * scale) / 2
@@ -726,7 +743,7 @@ struct PlaylistSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let items = engine.siblings.filter { ($0.kind == .video || $0.kind == .audio) && $0.isNativePlayable }
+        let items = engine.siblings.filter { ($0.kind == .video || $0.kind == .audio) && $0.isPlayable }
         NavigationStack {
             ScrollViewReader { proxy in
                 List(items, id: \.self) { it in
@@ -848,7 +865,7 @@ struct LoadingBadge: View {
         TimelineView(.periodic(from: .now, by: 0.3)) { _ in
             HStack(spacing: 5) {
                 ProgressView().controlSize(.mini)
-                if let p = PlayerEngine.shared.downloadProgress ?? LocalStreamServer.shared.loadProgress, p < 0.995 {
+                if PlayerEngine.shared.mkv == nil, let p = PlayerEngine.shared.downloadProgress ?? LocalStreamServer.shared.loadProgress, p < 0.995 {
                     Text(String(format: "불러오는 중 %.0f%%", p * 100))
                 } else {
                     Text("불러오는 중")
