@@ -1,11 +1,17 @@
 name: Build IPA
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 빌드할 맥 (인텔은 배정이 빠르지만 Xcode 26.6)
+        type: choice
+        options: [macos-26-intel, xcode-27]
+        default: macos-26-intel
 permissions:
   contents: write
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     env:
       BUILD_NO: ${{ github.run_number }}
@@ -19,10 +25,14 @@ jobs:
           xcodegen generate
       - name: Build (unsigned)
         run: |
+          # 인텔 맥에는 iOS 27 SDK가 없어서, 최소 버전을 26.5로 낮춰 빌드한다 (iOS 27에서도 그대로 돈다)
+          EXTRA=""
+          if [ "${{ inputs.runner }}" = macos-26-intel ]; then EXTRA="IPHONEOS_DEPLOYMENT_TARGET=26.5"; fi
+          xcodebuild -version
           xcodebuild -project PhotoViewer.xcodeproj -scheme PhotoViewer \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NO" \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NO" $EXTRA \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build
       - name: Package IPA
