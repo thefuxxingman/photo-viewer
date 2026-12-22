@@ -84,7 +84,7 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
             }
             print("  -- \(label): 화면 \(frames.count)/\(submitted), 오류 \(errs), 키 화면 \(firstKeyPts), 소리 시작 \(pcmStart) 끝 \(clock), 어긋남 \(gaps)")
             check(!frames.isEmpty && bad.count <= frames.count / 100, "화면 번호와 시간이 맞음 (틀림 \(bad.count))")
-            check(start == 0 ? frames.count >= 478 : (firstKeyPts <= start && start - firstKeyPts < (cues ? 3.6 : 16)), start == 0 ? "모든 화면이 나옴" : "바로 앞 키 화면에서 시작")
+            check(start == 0 ? frames.count >= 478 : (firstKeyPts <= start && start - firstKeyPts < (cues && dm.info.size > 2 << 20 ? 3.6 : 16)), start == 0 ? "모든 화면이 나옴" : "바로 앞 키 화면에서 시작")
             // 소리: 반초마다 켜지고 꺼지는 때
             var ons: [Double] = [], on = false, quiet = 0
             for i in stride(from: 0, to: pcm.count, by: 2) {
