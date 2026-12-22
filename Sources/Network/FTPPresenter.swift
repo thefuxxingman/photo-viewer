@@ -9,6 +9,8 @@ final class FTPPresenter {
     enum Mode { case none, full, mini, hidden }
     var mode: Mode = .none
     var dragY: CGFloat = 0
+    /// 자막을 끄는 중: 화면 내리기를 하지 않는다
+    @ObservationIgnored var holdDismiss = false
 
     var mode2: Mode { mode }
     func showFull() {
@@ -62,7 +64,8 @@ struct MiniDismissDrag: ViewModifier {
             DragGesture(minimumDistance: 24)
                 .onChanged { v in
                     // 재생바·좌우 밀기로 탐색 중이면 내리기는 무시 (세로로 조금 흔들려도 화면이 내려가지 않게)
-                    guard PlaybackClock.shared.scrub == nil else {
+                    // 자막을 옮기는 중에도 무시
+                    guard PlaybackClock.shared.scrub == nil, !FTPPresenter.shared.holdDismiss else {
                         if FTPPresenter.shared.dragY != 0 { withAnimation(.snappy) { FTPPresenter.shared.dragY = 0 } }
                         return
                     }

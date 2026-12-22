@@ -50,8 +50,10 @@ struct VideoPlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            EngineVideoView().ignoresSafeArea()
+            // 안전 영역 무시는 확대 틀 바깥에 (안쪽에 두면 틀이 안전 영역 크기로 잡혀, 가로 화면에서 영상 위아래가 잘렸다)
+            EngineVideoView()
                 .modifier(ZoomPan(state: zoom, doubleTapResets: false, gestures: false))
+                .ignoresSafeArea()
 
             // 제스처 층: 좌/우 두 번 탭 = ∓10초, 탭 = 컨트롤, 두 손가락 = 확대·이동, 한 손가락 좌우로 밀기 = 그만큼 이동
             HStack(spacing: 0) {
@@ -945,6 +947,7 @@ struct VideoSubtitleOverlay: View {
     @AppStorage(SubtitleStyle.bgKey) private var bgIdx = 1
     @AppStorage(SubtitleStyle.edgeKey) private var edgeIdx = 0
     @State private var subDrag: CGFloat = 0
+    @GestureState private var touching = false
     @State private var axis = 0          // 0 아직, 1 세로(위치), 2 가로(자막 넘기기)
     @State private var editing = false
     @State private var editWork: DispatchWorkItem?
@@ -981,7 +984,10 @@ struct VideoSubtitleOverlay: View {
                         .onTapGesture { editing.toggle(); if editing { keep() } }
                         // 화면 좌표로 재야 자막이 움직여도 손가락 이동량이 그대로 (자기 좌표로 재면 움직일수록 어긋났다)
                         .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                            .updating($touching) { _, s, _ in s = true }
                             .onChanged { v in
+                                // 자막을 끄는 동안은 '아래로 쓸어 미니 플레이어로'를 막는다
+                                FTPPresenter.shared.holdDismiss = true
                                 if axis == 0 { axis = abs(v.translation.width) > abs(v.translation.height) * 1.3 ? 2 : 1 }
                                 if axis == 1 {
                                     if !editing { editing = true }
@@ -1005,6 +1011,15 @@ struct VideoSubtitleOverlay: View {
             }
         }
         .animation(.easeOut(duration: 0.3), value: showControls)
+        // 손을 떼거나 끌기가 취소되면 풀어 준다 (취소되면 onEnded가 안 불려서 여기서)
+        .onChange(of: touching) { _, on in
+            guard !on else { return }
+            DispatchQueue.main.async {
+                FTPPresenter.shared.holdDismiss = false
+                if axis != 0 { subOffsetY += subDrag; subDrag = 0; axis = 0 }
+            }
+        }
+        .onDisappear { FTPPresenter.shared.holdDismiss = false }
     }
 
     private func keep() {
