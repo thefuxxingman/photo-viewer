@@ -1,0 +1,32 @@
+name: Checkpoint
+# 빌드 하나를 지워지지 않는 체크포인트 릴리스로 복사한다
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: 빌드 번호 (예 178)
+        required: true
+      version:
+        description: 버전 (예 0.3.178)
+        required: true
+permissions:
+  contents: write
+jobs:
+  checkpoint:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      BUILD: ${{ inputs.build }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - run: |
+          set -euo pipefail
+          [[ "$BUILD" =~ ^[0-9]+$ && "$VERSION" =~ ^[0-9.]+$ ]]
+          gh release download "build-$BUILD" --repo "$REPO" --pattern '*'
+          unzip -p PhotoViewer.ipa Payload/PhotoViewer.app/Info.plist > i.plist
+          GOT=$(python3 -c "import plistlib;print(plistlib.load(open('i.plist','rb'))['CFBundleShortVersionString'])")
+          echo "ipa version $GOT"; [ "$GOT" = "$VERSION" ]
+          SHA=$(gh api "repos/$REPO/commits/build-$BUILD" --jq .sha)
+          gh release create "checkpoint-$VERSION" PhotoViewer.ipa source.json --repo "$REPO" --target "$SHA" \
+            --title "체크포인트 $VERSION" --notes "되돌아올 수 있게 남겨 둔 안정판" --latest=false
