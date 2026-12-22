@@ -11,6 +11,8 @@ final class LocalStreamServer {
         let item: RemoteItem
         var size: Int64?
         var lane: FTPPool.Lane = .stream
+        /// 실제 형식 (확장자가 틀린 파일이 있어서 따로 둔다)
+        var ext = ""
         /// 지금까지 내보낸 가장 먼 위치 (불러오는 중 % 표시용)
         var served: Int64 = 0
     }
@@ -78,13 +80,13 @@ final class LocalStreamServer {
     }
 
     /// lane: 재생은 .stream, 썸네일 만들기 등은 .background (재생·폴더 열기 자리를 뺏지 않게)
-    func register(_ item: RemoteItem, server: ServerConfig, lane: FTPPool.Lane = .stream) -> URL {
+    func register(_ item: RemoteItem, server: ServerConfig, lane: FTPPool.Lane = .stream, ext forced: String? = nil) -> URL {
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
         lock.lock()
-        entries[String(token)] = Entry(server: server, item: item, size: item.size, lane: lane)
+        entries[String(token)] = Entry(server: server, item: item, size: item.size, lane: lane, ext: forced ?? item.ext)
         if lane == .stream { latestToken = String(token) }
         lock.unlock()
-        let ext = item.ext.isEmpty ? "bin" : item.ext
+        let ext = forced ?? (item.ext.isEmpty ? "bin" : item.ext)
         return URL(string: "http://127.0.0.1:\(port)/s/\(token)/media.\(ext)")!
     }
 
@@ -164,7 +166,7 @@ final class LocalStreamServer {
         let length = end - start + 1
 
         var h = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
-        h += "Content-Type: \(MediaTypes.mime(item.ext))\r\n"
+        h += "Content-Type: \(MediaTypes.mime(e.ext))\r\n"
         h += "Content-Length: \(length)\r\n"
         if partial { h += "Content-Range: bytes \(start)-\(end)/\(total)\r\n" }
         h += "Accept-Ranges: bytes\r\nConnection: close\r\n\r\n"

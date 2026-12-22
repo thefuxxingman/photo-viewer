@@ -128,6 +128,14 @@ do {
     let v = MKVDemuxer(makeSource: { FileSource("\(dir)/vp9.webm") }); try v.open()
     for t in v.info.tracks { let l = t.kind == .video ? MKVCodec.video(t) : MKVCodec.audio(t); print("  \(l.name) · \(l.detail) → \(l.issue ?? "재생 가능")") }
 }
+print("== 이상한 파일")
+for (f, want) in [("odd_mp4", "MP4"), ("odd_ts", "TS")] {
+    do { try MKVDemuxer(makeSource: { FileSource("\(dir)/\(f).mkv") }).open(); check(false, f) }
+    catch MKVError.other(let k) { check(k == want, "\(f) → \(k)") } catch { check(false, "\(f) \(error)") }
+}
+testAV("\(dir)/odd_junk.mkv", seekTo: 11.3, cues: true)
+testAV("\(dir)/odd_latetracks.mkv", seekTo: 11.3)
+testAV("\(dir)/odd_zlib.mkv", seekTo: 11.3, cues: false)
 testMix(dir)
 for f in ["h264_aac.mkv", "hevc10_eac3.mkv", "nocues.mkv", "vp9.webm"] { testPlayer("\(dir)/\(f)") }
 print(fails == 0 ? "전부 통과" : "실패 \(fails)개")

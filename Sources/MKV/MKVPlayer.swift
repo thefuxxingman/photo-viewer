@@ -136,6 +136,8 @@ final class MKVPlayer {
     var onTime: ((Double) -> Void)?
     var onEnd: (() -> Void)?
     var onFail: ((String) -> Void)?
+    /// 확장자만 MKV인 다른 형식 (MP4 등)
+    var onOther: ((String) -> Void)?
     var onIssue: ((String?) -> Void)?
     /// 받아 온 길이가 뒤늦게 밝혀졌을 때
     var onDuration: ((Double) -> Void)?
@@ -241,7 +243,7 @@ final class MKVPlayer {
     /// 다 쓰고 닫기 (다시 쓸 수 없음)
     func stop() {
         cmdLock.lock(); stopped = true; cmdLock.unlock()
-        onReady = nil; onState = nil; onTime = nil; onEnd = nil; onFail = nil; onIssue = nil; onDuration = nil
+        onReady = nil; onState = nil; onTime = nil; onEnd = nil; onFail = nil; onOther = nil; onIssue = nil; onDuration = nil
         if let o = observer { sync.removeTimeObserver(o); observer = nil }
         tokens.forEach { NotificationCenter.default.removeObserver($0) }
         tokens = []
@@ -401,6 +403,7 @@ final class MKVPlayer {
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.isStopped else { return }
                 self.info = inf
+                if case MKVError.other(let kind) = error, let f = self.onOther { f(kind); return }
                 self.onFail?(msg)
             }
         }

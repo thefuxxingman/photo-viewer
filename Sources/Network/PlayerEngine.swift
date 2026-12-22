@@ -149,6 +149,10 @@ final class PlayerEngine: ObservableObject {
     /// 이 자리부터 열기 (다시 열 때)
     private var mkvStart: Double?
 
+    /// 확장자는 MKV인데 실제로는 MP4였던 파일 (기본 재생기로 튼다)
+    private var actuallyMP4 = Set<Data>()
+    private func usesMKV(_ i: RemoteItem) -> Bool { i.usesMKVEngine && !actuallyMP4.contains(i.pathData) }
+
     private func closeMKV() { mkv?.stop(); mkv = nil }
 
     private func beginMKV(_ item: RemoteItem, server: ServerConfig) {
@@ -194,6 +198,18 @@ final class PlayerEngine: ObservableObject {
         m.onIssue = { [weak self, weak m] s in
             guard let self, self.mkv === m else { return }
             self.videoIssue = s
+        }
+        m.onOther = { [weak self, weak m] kind in
+            guard let self, let m, self.mkv === m else { return }
+            guard kind == "MP4" else {
+                let s = "확장자는 \(item.ext.uppercased())지만 실제로는 \(kind) 파일이라 아직 틀 수 없어요"
+                self.isLoading = false; self.isBuffering = false; self.isPlaying = false
+                self.videoIssue = s; self.errorMessage = s
+                return
+            }
+            self.actuallyMP4.insert(item.pathData)
+            self.closeMKV()
+            self.beginItem(item, server: server, url: LocalStreamServer.shared.register(item, server: server, ext: "mp4"), precise: false)
         }
         m.onFail = { [weak self, weak m] s in
             guard let self, let m, self.mkv === m else { return }
@@ -282,7 +298,7 @@ final class PlayerEngine: ObservableObject {
         }
         AudioSettings.apply(muted: false)   // 앱 소리 설정(독점/섞기)을 따른다
 
-        if item.usesMKVEngine { beginMKV(item, server: server); return }
+        if usesMKV(item) { beginMKV(item, server: server); return }
         mkvStart = nil
 
         // MP3·FLAC: 중간으로 옮길 때 위치를 어림잡아 소리와 시간이 어긋나서 정확한 시간 계산이 필요한데,
@@ -320,7 +336,7 @@ final class PlayerEngine: ObservableObject {
             }
             return
         }
-        let url = LocalStreamServer.shared.register(item, server: server)
+        let url = LocalStreamServer.shared.register(item, server: server, ext: item.usesMKVEngine ? "mp4" : nil)
         beginItem(item, server: server, url: url, precise: false)
     }
 
@@ -801,10 +817,10 @@ final class PlayerEngine: ObservableObject {
     private func reopen(at t: Double, play: Bool) {
         guard let item = current else { return }
         let tries = recoverTries
-        if item.usesMKVEngine { mkvStart = max(0.01, t) }
+        if usesMKV(item) { mkvStart = max(0.01, t) }
         load(item)
         recoverTries = tries
-        if item.usesMKVEngine { return }
+        if usesMKV(item) { return }
         if preparingPrecise {
             pendingResume = nil
             preciseSeekTarget = t > 1 ? t : nil

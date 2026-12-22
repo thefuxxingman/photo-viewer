@@ -50,7 +50,7 @@ struct MediaInfoReport {
     static func make(_ asset: AVAsset, item: RemoteItem?) async -> MediaInfoReport {
         var r = MediaInfoReport()
         let dur = (try? await asset.load(.duration).seconds) ?? 0
-        r.file = common((item?.ext ?? "").uppercased(), size: item?.size, duration: dur.isFinite ? dur : 0)
+        r.file = common(item?.usesMKVEngine == true ? "MP4 (확장자만 \(item!.ext.uppercased()))" : (item?.ext ?? "").uppercased(), size: item?.size, duration: dur.isFinite ? dur : 0)
         for t in (try? await asset.load(.tracks)) ?? [] {
             let rate = (try? await t.load(.estimatedDataRate)) ?? 0
             for fd in (try? await t.load(.formatDescriptions)) ?? [] {
@@ -162,11 +162,14 @@ struct MediaInfoSheet: View {
             return
         }
         do {
-            if t.item.usesMKVEngine {
-                report = try await runBlocking { try MediaInfoReport.probeMKV(t.server, t.item) }
-            } else {
+            var native = !t.item.usesMKVEngine
+            if !native {
+                do { report = try await runBlocking { try MediaInfoReport.probeMKV(t.server, t.item) } }
+                catch MKVError.other("MP4") { native = true }
+            }
+            if native {
                 try LocalStreamServer.shared.ensureRunning()
-                let url = LocalStreamServer.shared.register(t.item, server: t.server, lane: .background)
+                let url = LocalStreamServer.shared.register(t.item, server: t.server, lane: .background, ext: t.item.usesMKVEngine ? "mp4" : nil)
                 report = await MediaInfoReport.make(AVURLAsset(url: url), item: t.item)
             }
         } catch { self.error = error.localizedDescription }

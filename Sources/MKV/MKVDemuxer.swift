@@ -4,9 +4,12 @@ import Foundation
 // (화면·소리·네트워크와 상관없는 순수 해석기라 맥에서 따로 시험할 수 있다: Tests/mkvtest)
 
 enum MKVError: LocalizedError {
+    /// 확장자만 MKV이고 실제로는 다른 형식 (mp4면 기본 재생기로 틀 수 있다)
+    case other(String)
     case notMatroska, eof, interrupted, corrupt(String), unsupported(String)
     var errorDescription: String? {
         switch self {
+        case .other(let s): "확장자는 MKV지만 실제로는 \(s) 파일이에요"
         case .notMatroska: "MKV 파일이 아니거나 앞부분이 깨졌어요"
         case .eof: "파일 끝"
         case .interrupted: "중단됨"
@@ -57,6 +60,8 @@ struct MKVTrack {
     var channels = 1, bitDepth = 0
     /// 조각마다 앞에서 떼어 둔 바이트 (header stripping)
     var stripped = Data()
+    /// 조각마다 zlib로 압축돼 있음
+    var zlib = false
     /// 풀 수 없는 압축·암호화가 걸려 있음
     var encodingIssue: String?
 }
@@ -250,9 +255,9 @@ final class MKVDemuxer {
     /// 첫 영상 덩어리 바로 앞까지 읽어 트랙·길이를 알아낸다
     func open() throws {
         info.size = src.size
-        guard (try? r.elementID()) == 0x1A45DFA3 else { throw MKVError.notMatroska }
+        try findHeader()
         let hs = try r.elementSize()
-        guard hs >= 0, hs < 4096 else { throw MKVError.notMatroska }
+        guard hs >= 0, hs < 1 << 20 else { throw MKVError.notMatroska }
         var h = EBML(try r.read(Int(hs)))
         while let e = h.next() { if e.id == 0x4282 { info.docType = h.string(e) } }
         // Segment (앞에 Void가 낄 수 있음)
@@ -268,6 +273,8 @@ final class MKVDemuxer {
             let id = try r.elementID(), sz = try r.elementSize()
             switch id {
             case 0x1F43B675:   // Cluster: 여기부터 영상·소리
+                // 트랙 정보가 영상 뒤에 적힌 파일: 목차에 적힌 자리에서 따로 읽는다
+                if info.tracks.isEmpty { loadLateHeaders() }
                 guard !info.tracks.isEmpty else { throw MKVError.corrupt("트랙 정보 없음") }
                 firstCluster = at
                 r.seek(to: at)
@@ -280,6 +287,45 @@ final class MKVDemuxer {
                 guard sz >= 0 else { throw MKVError.corrupt("크기를 모르는 항목") }
                 try r.skip(sz)
             }
+        }
+    }
+
+    /// 맨 앞 이름표를 찾는다. MKV가 아니면 무엇인지 알려 준다
+    private func findHeader() throws {
+        let h: [UInt8]
+        do { h = [UInt8](try r.read(16)) } catch MKVError.eof { throw MKVError.corrupt("파일이 비어 있음") }
+        if h[0] == 0x1A, h[1] == 0x45, h[2] == 0xDF, h[3] == 0xA3 { r.seek(to: 4); return }
+        let four = String(decoding: h[4..<8], as: UTF8.self)
+        if ["ftyp", "moov", "mdat", "free", "skip", "wide"].contains(four) { throw MKVError.other("MP4") }
+        if h.starts(with: Array("RIFF".utf8)) { throw MKVError.other("AVI") }
+        if h.starts(with: Array("FLV".utf8)) { throw MKVError.other("FLV") }
+        if h.starts(with: [0x30, 0x26, 0xB2, 0x75]) { throw MKVError.other("WMV") }
+        if h.starts(with: [0, 0, 1, 0xBA]) { throw MKVError.other("MPEG") }
+        // 앞에 다른 데이터가 붙은 파일: 조금 뒤까지 찾아본다
+        let more = [UInt8]((try? r.read(1024)) ?? Data())
+        let all = h + more
+        if all.count > 400, all[0] == 0x47, all[188] == 0x47, all[376] == 0x47 { throw MKVError.other("TS") }
+        if all.count > 400, all[4] == 0x47, all[196] == 0x47, all[388] == 0x47 { throw MKVError.other("M2TS") }
+        r.seek(to: 0)
+        var w: UInt32 = 0
+        for _ in 0..<(4 << 20) {
+            guard let b = try? r.u8() else { break }
+            w = w << 8 | UInt32(b)
+            if w == 0x1A45DFA3 { return }
+        }
+        throw MKVError.corrupt("시작 표시 없음: " + h.prefix(12).map { String(format: "%02X", $0) }.joined(separator: " "))
+    }
+
+    private var tracksAt: Int64?, infoAt: Int64?
+    private func loadLateHeaders() {
+        for (at, id) in [(infoAt, UInt32(0x1549A966)), (tracksAt, UInt32(0x1654AE6B))] {
+            guard let at else { continue }
+            let s = makeSource()
+            extraSource = s
+            defer { s.close(); extraSource = nil }
+            let q = MKVReader(s, at: at)
+            guard (try? q.elementID()) == id, let n = try? q.elementSize(), n > 0, n <= 64 << 20, let d = try? q.read(Int(n)) else { continue }
+            if id == 0x1654AE6B { parseTracks(d) } else if rawDuration == 0 { parseInfo(d) }
         }
     }
 
@@ -299,6 +345,8 @@ final class MKVDemuxer {
             guard let pos else { continue }
             if id == 0x1C53BB6B { cuesAt = segStart + pos }
             if id == 0x114D9B74 { moreSeekHead = segStart + pos }
+            if id == 0x1654AE6B { tracksAt = segStart + pos }
+            if id == 0x1549A966 { infoAt = segStart + pos }
         }
     }
 
@@ -380,7 +428,7 @@ final class MKVDemuxer {
                                 while let q = z.next() {
                                     if q.id == 0x4254 { algo = z.uint(q) } else if q.id == 0x4255 { set = z.bytes(q) }
                                 }
-                                if algo == 3 { t.stripped = set } else { t.encodingIssue = "압축된 트랙(방식 \(algo))" }
+                                if algo == 3 { t.stripped = set } else if algo == 0 { t.zlib = true } else { t.encodingIssue = "압축된 트랙(방식 \(algo))" }
                             }
                         }
                     }
@@ -578,6 +626,12 @@ final class MKVDemuxer {
         }
     }
 
+    /// zlib 풀기 (앞 2바이트 머리말을 떼고 푼다)
+    static func inflate(_ d: Data) -> Data? {
+        guard d.count > 6 else { return nil }
+        return try? (d.dropFirst(2) as NSData).decompressed(using: .zlib) as Data
+    }
+
     private struct Group { var key: Bool; var duration: Double? }
 
     private func readGroup(_ sz: Int64) throws -> [(track: UInt64, packet: MKVPacket)]? {
@@ -654,7 +708,7 @@ final class MKVDemuxer {
         let each = tr.frameDuration > 0 ? tr.frameDuration : (group?.duration).map { $0 / Double(sizes.count) } ?? 0
         for s in sizes {
             var body = tr.stripped
-            body.append(contentsOf: d[p..<(p + s)])
+            if tr.zlib { body = Self.inflate(Data(d[p..<(p + s)])) ?? Data() } else { body.append(contentsOf: d[p..<(p + s)]) }
             p += s
             out.append((num, MKVPacket(data: body, pts: t, duration: each, key: key)))
             t += each

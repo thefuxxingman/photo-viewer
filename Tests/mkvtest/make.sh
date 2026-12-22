@@ -1,6 +1,7 @@
 #!/bin/bash
 # 시험용 MKV 만들기. 화면 밝기 = 20 + (프레임번호×7 mod 200), 소리 = 매초 뒤쪽 절반만 1kHz
 set -e
+SELF="$(cd "$(dirname "$0")" && pwd)/make.sh"
 cd "$1"
 V="color=c=black:s=640x360:r=24:d=20,format=yuv420p,geq=lum='20+mod(N*7,200)':cb=128:cr=128"
 A="aevalsrc='0.5*sin(2*PI*1000*t)*gt(mod(t,1),0.5)':s=48000:d=20:c=stereo,aformat=channel_layouts=stereo"
@@ -29,4 +30,9 @@ for c in aac ac3 eac3 flac libopus; do
     i=$((i+1))
   done
 done
+# 이상한 파일들: 확장자만 mkv인 mp4·ts, 앞에 쓰레기가 붙은 것, 트랙 정보가 맨 뒤에 있는 것
+ff $X -c:a aac -f mp4 odd_mp4.mkv
+ff $X -c:a aac -f mpegts odd_ts.mkv
+(head -c 5000 /dev/zero; cat h264_aac.mkv) > odd_junk.mkv
+python3 "$(dirname "$SELF")/odd.py" h264_aac.mkv odd_latetracks.mkv odd_zlib.mkv
 ls | wc -l
