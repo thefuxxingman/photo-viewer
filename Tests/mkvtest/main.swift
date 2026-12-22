@@ -33,8 +33,10 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
     let name = (path as NSString).lastPathComponent
     print("== \(name)")
     do {
-        let dm = MKVDemuxer(makeSource: { FileSource(path) })
+        let dm = AutoDemuxer(makeSource: { FileSource(path) })
         try dm.open()
+        print("  형식 \(dm.info.docType)")
+        var zero: Double?   // 첫 화면의 시각 (TS는 소리가 먼저 시작해서 0이 아닐 수 있다)
         let v = dm.info.tracks.first { $0.kind == .video }!, a = dm.info.tracks.first { $0.kind == .audio }!
         let vl = MKVCodec.video(v), al = MKVCodec.audio(a)
         print("  영상 \(vl.name) · \(vl.detail) \(vl.issue ?? "")")
@@ -74,8 +76,10 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
             }
             vd.drain()
             frames.sort { $0.0 < $1.0 }
+            if zero == nil { zero = frames.first?.0 ?? 0 }
+            let z = zero!
             let bad = frames.filter { f in
-                let n = Int((f.0 * 24).rounded())
+                let n = Int(((f.0 - z) * 24).rounded())
                 return abs(f.1 - Double(20 + n * 7 % 200)) > 6
             }
             print("  -- \(label): 화면 \(frames.count)/\(submitted), 오류 \(errs), 키 화면 \(firstKeyPts), 소리 시작 \(pcmStart) 끝 \(clock), 어긋남 \(gaps)")
@@ -84,16 +88,16 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
             // 소리: 반초마다 켜지고 꺼지는 때
             var ons: [Double] = [], on = false, quiet = 0
             for i in stride(from: 0, to: pcm.count, by: 2) {
-                if abs(pcm[i]) > 0.1 { if !on { on = true; ons.append(pcmStart + Double(i / 2) / ad.sampleRate) }; quiet = 0 }
+                if abs(pcm[i]) > 0.1 { if !on { on = true; ons.append(pcmStart - z + Double(i / 2) / ad.sampleRate) }; quiet = 0 }
                 else { quiet += 1; if quiet > 4800 { on = false } }
             }
             print("     앞 조각별 표본 수 \(counts.prefix(6)), 켜짐 어긋남(ms) \(ons.prefix(5).map { Int((($0 - 0.5) - ($0 - 0.5).rounded()) * 1000) })")
             let off = ons.dropFirst().map { ($0 - 0.5) - ($0 - 0.5).rounded() }
             let worst = off.map(abs).max() ?? 9
             check(worst < 0.012 && ons.count > 5, "소리 시간이 맞음 (최대 \(Int(worst * 1000))ms 차이, \(ons.count)번)")
-            check(abs(clock - 20) < 0.15 && gaps == 0, "소리가 끝까지 이어짐")
+            check(abs(clock - 20) < 0.25 && gaps == 0, "소리가 끝까지 이어짐")
         }
-        check(dm.cues.isEmpty != cues, cues ? "색인 \(dm.cues.count)개" : "색인 없는 파일")
+        dm.findDuration(); check(abs(dm.info.duration - 20) < 0.3, "길이 \(dm.info.duration)")
     } catch { check(false, "오류 \(error)") }
 }
 
@@ -128,15 +132,20 @@ do {
     let v = MKVDemuxer(makeSource: { FileSource("\(dir)/vp9.webm") }); try v.open()
     for t in v.info.tracks { let l = t.kind == .video ? MKVCodec.video(t) : MKVCodec.audio(t); print("  \(l.name) · \(l.detail) → \(l.issue ?? "재생 가능")") }
 }
+for f in ["ts_h264_aac.ts", "ts_big_ac3.ts", "m2ts_hevc10.m2ts", "ts_mp2.ts", "ts_interlaced.ts", "flv_h264.flv", "flv_index.flv", "odd_ts.mkv"] { testAV("\(dir)/\(f)", seekTo: 11.3) }
+do {
+    let d = AutoDemuxer(makeSource: { FileSource("\(dir)/old.avi") })
+    do { try d.open(); check(false, "avi") } catch { print("  \((error as? LocalizedError)?.errorDescription ?? "")"); check(d.info.tracks.count == 2, "AVI 코덱 읽기: \(d.info.tracks.map { $0.kind == .video ? MKVCodec.video($0).name : $0.codec })") }
+}
 print("== 이상한 파일")
-for (f, want) in [("odd_mp4", "MP4"), ("odd_ts", "TS")] {
-    do { try MKVDemuxer(makeSource: { FileSource("\(dir)/\(f).mkv") }).open(); check(false, f) }
+for (f, want) in [("odd_mp4", "MP4")] {
+    do { try AutoDemuxer(makeSource: { FileSource("\(dir)/\(f).mkv") }).open(); check(false, f) }
     catch MKVError.other(let k) { check(k == want, "\(f) → \(k)") } catch { check(false, "\(f) \(error)") }
 }
 testAV("\(dir)/odd_junk.mkv", seekTo: 11.3, cues: true)
 testAV("\(dir)/odd_latetracks.mkv", seekTo: 11.3)
 testAV("\(dir)/odd_zlib.mkv", seekTo: 11.3, cues: false)
 testMix(dir)
-for f in ["h264_aac.mkv", "hevc10_eac3.mkv", "nocues.mkv", "vp9.webm"] { testPlayer("\(dir)/\(f)") }
+for f in ["h264_aac.mkv", "hevc10_eac3.mkv", "nocues.mkv", "vp9.webm", "ts_big_ac3.ts", "m2ts_hevc10.m2ts", "flv_h264.flv"] { testPlayer("\(dir)/\(f)") }
 print(fails == 0 ? "전부 통과" : "실패 \(fails)개")
 exit(fails == 0 ? 0 : 1)

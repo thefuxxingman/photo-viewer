@@ -18,7 +18,7 @@ struct MKVCodecLabel {
 enum MKVCodec {
     /// 영상 트랙의 이름·세부·재생 가능 여부
     static func video(_ t: MKVTrack) -> MKVCodecLabel {
-        let size = "\(t.width)×\(t.height)"
+        let size = "\(t.width)×\(t.height)" + (t.interlaced ? " 비월(i)" : "")
         let fps = t.frameDuration > 0 ? String(format: "%.3g fps", (1 / t.frameDuration * 1000).rounded() / 1000) : ""
         func join(_ a: [String]) -> String { a.filter { !$0.isEmpty }.joined(separator: " · ") }
         let p = [UInt8](t.priv)
@@ -33,7 +33,8 @@ enum MKVCodec {
         case "V_MPEGH/ISO/HEVC":
             guard p.count > 22 else { return .init(name: "HEVC (H.265)", detail: join([size, fps]), issue: "HEVC 설정 정보가 없어요") }
             let bits = 8 + Int(p[17] & 7), chroma = Int(p[16] & 3)
-            let hdr = t.transfer == 16 ? "HDR10" : t.transfer == 18 ? "HLG" : ""
+            let tf = MKVVideoFormat.make(t).flatMap { CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String } ?? ""
+            let hdr = tf.contains("2084") ? "HDR10" : tf.contains("HLG") ? "HLG" : ""
             return .init(name: "HEVC (H.265)", detail: join([size, fps, "\(bits)비트", chroma > 1 ? (chroma == 2 ? "4:2:2" : "4:4:4") : "", hdr]), issue: nil)
         case "V_AV1":
             return .init(name: "AV1", detail: join([size, fps]),
@@ -219,6 +220,7 @@ func mkvBlockBuffer(_ d: UnsafeRawBufferPointer) -> CMBlockBuffer? {
 /// 압축된 영상 조각 → 그림. 칩이 다른 스레드에서 풀고, 다 되면 done을 부른다
 final class MKVVideoDecoder {
     let format: CMVideoFormatDescription
+    private let interlaced: Bool
     private var session: VTDecompressionSession?
     /// 마지막 오류 (상태 표시용)
     private(set) var lastError: OSStatus = 0
@@ -226,6 +228,7 @@ final class MKVVideoDecoder {
     init?(_ t: MKVTrack) {
         guard let f = MKVVideoFormat.make(t) else { return nil }
         format = f
+        interlaced = t.interlaced
         guard open() else { return nil }
     }
     deinit { close() }
@@ -237,6 +240,11 @@ final class MKVVideoDecoder {
                                                  imageBufferAttributes: attrs, outputCallback: nil, decompressionSessionOut: &s)
         guard lastError == noErr, let s else { return false }
         VTSessionSetProperty(s, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        if interlaced {
+            // 비월(1080i) 영상의 빗살무늬를 없앤다 (못 하는 기기에서는 무시됨)
+            VTSessionSetProperty(s, key: kVTDecompressionPropertyKey_FieldMode, value: kVTDecompressionProperty_FieldMode_DeinterlaceFields)
+            VTSessionSetProperty(s, key: kVTDecompressionPropertyKey_DeinterlaceMode, value: kVTDecompressionProperty_DeinterlaceMode_Temporal)
+        }
         session = s
         return true
     }
@@ -362,7 +370,7 @@ final class MKVAudioDecoder {
             cookies = t.priv.isEmpty ? [Data()] : [t.priv, Data()]
         case let c where c.hasPrefix("A_PCM/INT"):
             guard [8, 16, 24, 32].contains(t.bitDepth) else { return nil }
-            pcm = .int(t.bitDepth, c.hasSuffix("BIG"))
+            pcm = .int(t.bitDepth, c.contains("BIG"))
         case let c where c.hasPrefix("A_PCM/FLOAT"):
             guard t.bitDepth == 32 || t.bitDepth == 64 else { return nil }
             pcm = .float(t.bitDepth)
@@ -371,7 +379,7 @@ final class MKVAudioDecoder {
         if pcm != nil {
             sampleRate = t.sampleRate
             chans = t.channels
-            setMix(Self.waveLabels(chans))
+            setMix(t.codec.hasSuffix("/BD") ? Self.discLabels(chans) : Self.waveLabels(chans))
             return
         }
         framesPerPacket = asbd.mFramesPerPacket
@@ -563,6 +571,10 @@ final class MKVAudioDecoder {
         case 8: [L, R, C, E, BL, BR, SL, SR]
         default: [L, R]
         }
+    }
+    /// 블루레이 무압축 소리 순서
+    private static func discLabels(_ n: Int) -> [AudioChannelLabel] {
+        n == 6 ? [L, R, C, SL, SR, E] : n == 8 ? [L, R, C, SL, BL, BR, SR, E] : waveLabels(n)
     }
     /// 변환기가 순서를 안 알려 줄 때
     private static func defaultLabels(_ codec: String, _ n: Int) -> [AudioChannelLabel] {

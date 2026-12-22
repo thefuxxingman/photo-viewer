@@ -37,6 +37,8 @@ struct MKVPacket {
     var pts: Double
     var duration: Double
     var key: Bool
+    /// 여기서부터 영상 설정(해상도 등)이 바뀜 (방송 녹화에서 광고가 끼는 등)
+    var newPriv: Data? = nil
 }
 
 struct MKVTrack {
@@ -53,6 +55,7 @@ struct MKVTrack {
     var frameDuration: Double = 0
     var codecDelay: Double = 0
     // 영상
+    var interlaced = false
     var width = 0, height = 0, displayWidth = 0, displayHeight = 0, displayUnit = 0
     var primaries = 0, transfer = 0, matrix = 0, range = 0
     // 소리
@@ -85,9 +88,32 @@ final class MKVReader {
 
     init(_ src: MKVByteSource, at p: Int64 = 0) { self.src = src; pos = p; src.open(at: p) }
 
+    // 앞부분을 살펴본 뒤 다시 접속하지 않고 처음으로 돌아가려고, 읽은 조각을 잠깐 모아 둔다
+    private var record: [[UInt8]]?
+    private var recordPos: Int64 = 0
+    private var replay: [[UInt8]] = []
+    func startRecording() { record = cur.isEmpty ? [] : [cur]; recordPos = pos - Int64(ci) }
+    func rewindRecording() {
+        guard let rec = record else { return }
+        replay = rec; record = nil; cur = []; ci = 0; pos = recordPos
+    }
+
     private func fill() throws {
+        if !replay.isEmpty { cur = replay.removeFirst(); ci = 0; return }
         guard let d = try src.nextChunk() else { throw MKVError.eof }
         cur = d; ci = 0
+        record?.append(d)
+    }
+
+    /// 정해진 크기만큼 buf에 바로 읽기 (작은 꾸러미를 많이 읽을 때)
+    func read(into buf: inout [UInt8], _ n: Int) throws {
+        var k = 0
+        while k < n {
+            while ci >= cur.count { try fill() }
+            let m = min(n - k, cur.count - ci)
+            for i in 0..<m { buf[k + i] = cur[ci + i] }
+            k += m; ci += m; pos += Int64(m)
+        }
     }
 
     func u8() throws -> UInt8 {
@@ -111,7 +137,7 @@ final class MKVReader {
 
     func skip(_ n: Int64) throws {
         guard n > 0 else { return }
-        if n > nearSkip, n > Int64(cur.count - ci) { seek(to: pos + n); return }
+        if n > nearSkip, n > Int64(cur.count - ci), record == nil, replay.isEmpty { seek(to: pos + n); return }
         var left = n
         while left > 0 {
             while ci >= cur.count { try fill() }
@@ -121,14 +147,13 @@ final class MKVReader {
     }
 
     /// 접속부터 새로
-    func reopen(at p: Int64) { src.open(at: p); cur = []; ci = 0; pos = p }
+    func reopen(at p: Int64) { src.open(at: p); replay = []; record = nil; cur = []; ci = 0; pos = p }
 
     func seek(to p: Int64) {
         // 지금 조각 안이면 그냥 자리만 옮긴다
         let lo = pos - Int64(ci), hi = lo + Int64(cur.count)
         if p >= lo && p < hi { ci = Int(p - lo); pos = p; return }
-        src.open(at: p)
-        cur = []; ci = 0; pos = p
+        reopen(at: p)
     }
 
     // MARK: EBML
@@ -219,9 +244,8 @@ struct EBML {
     }
 }
 
-final class MKVDemuxer {
+final class MKVDemuxer: MediaDemuxer {
     private let makeSource: () -> MKVByteSource
-    private let src: MKVByteSource
     private let r: MKVReader
     private(set) var info = MKVInfo()
 
@@ -240,21 +264,14 @@ final class MKVDemuxer {
     var wanted: Set<UInt64> = []
     private var trackMap: [UInt64: MKVTrack] = [:]
 
-    init(makeSource: @escaping () -> MKVByteSource) {
-        self.makeSource = makeSource
-        src = makeSource()
-        r = MKVReader(src)
-    }
-
-    func interrupt() { src.interrupt() }
-    func clearInterrupt() { src.clearInterrupt() }
-    func close() { src.close() }
+    init(reader: MKVReader, makeSource: @escaping () -> MKVByteSource) { self.makeSource = makeSource; r = reader }
+    convenience init(makeSource: @escaping () -> MKVByteSource) { self.init(reader: MKVReader(makeSource()), makeSource: makeSource) }
 
     // MARK: 앞부분 읽기
 
     /// 첫 영상 덩어리 바로 앞까지 읽어 트랙·길이를 알아낸다
     func open() throws {
-        info.size = src.size
+        info.size = r.src.size
         try findHeader()
         let hs = try r.elementSize()
         guard hs >= 0, hs < 1 << 20 else { throw MKVError.notMatroska }

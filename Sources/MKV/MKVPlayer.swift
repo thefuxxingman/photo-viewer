@@ -151,7 +151,7 @@ final class MKVPlayer {
 
     private let q = DispatchQueue(label: "mkv.player", qos: .userInteractive)
     private let store = MKVStore()
-    private let demuxer: MKVDemuxer
+    private let demuxer: AutoDemuxer
     private var timer: DispatchSourceTimer?
     private var observer: Any?
     private var tokens: [NSObjectProtocol] = []
@@ -164,6 +164,7 @@ final class MKVPlayer {
     // 아래는 q 큐에서만
     private var vdec: MKVVideoDecoder?
     private var adec: MKVAudioDecoder?
+    private var videoTrack: MKVTrack?
     private var opened = false
     private var wantPlay = false
     private var rate: Float = 1
@@ -205,7 +206,7 @@ final class MKVPlayer {
         layer.videoGravity = .resizeAspect
         displayLayer = layer
         vout = layer.sampleBufferRenderer
-        demuxer = MKVDemuxer(makeSource: makeSource)
+        demuxer = AutoDemuxer(makeSource: makeSource)
         wantPlay = play
         self.rate = rate
         target = max(0, start)
@@ -338,7 +339,7 @@ final class MKVPlayer {
             demuxer.wanted = Set([vd != nil ? v?.number : nil, at?.number].compactMap { $0 })
             store.hasVideo = vd != nil; store.hasAudio = ad != nil
             q.sync {
-                vdec = vd; adec = ad
+                vdec = vd; adec = ad; videoTrack = v
                 if let v, v.frameDuration > 0.004, v.frameDuration < 0.5 { frameLen = v.frameDuration }
                 dropBefore = target - frameLen * 0.99
             }
@@ -455,7 +456,7 @@ final class MKVPlayer {
     }
 
     private func pumpVideo(_ n: Double) {
-        guard let dec = vdec, !videoDead else { return }
+        guard var dec = vdec, !videoDead else { return }
         let big = videoIsBig
         for _ in 0..<32 {
             queuedPTS.removeAll { $0 <= n }
@@ -465,6 +466,12 @@ final class MKVPlayer {
             if ready >= (big ? 7 : 12), !(queuedPTS.isEmpty && inflight == 0 && waitingFrames.count < 20) { break }
             guard let p = store.popVideo() else { break }
             if needKey { if !p.key { continue }; needKey = false }
+            if let pr = p.newPriv, var t = videoTrack, pr != t.priv {
+                // 중간에 해상도·설정이 바뀜: 풀던 것을 마저 내보내고 해독기를 새로 만든다
+                t.priv = pr
+                dec.drain()
+                if let nd = MKVVideoDecoder(t) { vdec = nd; videoTrack = t; dec = nd }
+            }
             let show = p.pts > dropBefore
             let g = playGen
             inflight += 1; inflightPTS.append(p.pts)

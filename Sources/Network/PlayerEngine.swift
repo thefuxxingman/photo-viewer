@@ -151,7 +151,11 @@ final class PlayerEngine: ObservableObject {
 
     /// 확장자는 MKV인데 실제로는 MP4였던 파일 (기본 재생기로 튼다)
     private var actuallyMP4 = Set<Data>()
-    private func usesMKV(_ i: RemoteItem) -> Bool { i.usesMKVEngine && !actuallyMP4.contains(i.pathData) }
+    /// 확장자는 MP4 등인데 기본 재생기가 못 열어서, 직접 만든 재생기로 다시 열어 보는 파일
+    private var tryOwn = Set<Data>()
+    private func usesMKV(_ i: RemoteItem) -> Bool {
+        i.kind == .video && (tryOwn.contains(i.pathData) || (i.usesMKVEngine && !actuallyMP4.contains(i.pathData)))
+    }
 
     private func closeMKV() { mkv?.stop(); mkv = nil }
 
@@ -201,8 +205,8 @@ final class PlayerEngine: ObservableObject {
         }
         m.onOther = { [weak self, weak m] kind in
             guard let self, let m, self.mkv === m else { return }
-            guard kind == "MP4" else {
-                let s = "확장자는 \(item.ext.uppercased())지만 실제로는 \(kind) 파일이라 아직 틀 수 없어요"
+            guard kind == "MP4", !self.tryOwn.contains(item.pathData) else {
+                let s = self.tryOwn.contains(item.pathData) ? "이 파일은 아이폰 기본 재생기로도 열리지 않았어요 (파일이 깨졌거나 풀 수 없는 형식)" : "실제로는 \(kind) 파일이라 아직 틀 수 없어요"
                 self.isLoading = false; self.isBuffering = false; self.isPlaying = false
                 self.videoIssue = s; self.errorMessage = s
                 return
@@ -230,7 +234,7 @@ final class PlayerEngine: ObservableObject {
     func play(_ item: RemoteItem, folder: [RemoteItem], server: ServerConfig) {
         self.server = server
         siblings = folder
-        playlist = folder.filter { $0.kind == item.kind && $0.isPlayable }
+        playlist = folder.filter { $0.kind == item.kind && ($0.isPlayable || $0 == item) }
         index = playlist.firstIndex(of: item) ?? 0
         if playlist.isEmpty { playlist = [item]; index = 0 }
         load(playlist[index])
@@ -419,6 +423,10 @@ final class PlayerEngine: ObservableObject {
                             guard self.current == cur else { return }
                             self.reopen(at: at, play: wasPlaying)
                         }
+                    } else if let cur = self.current, cur.kind == .video, !self.tryOwn.contains(cur.pathData), !self.actuallyMP4.contains(cur.pathData) {
+                        // 확장자가 틀린 파일일 수 있으니, 내용을 보고 판단하는 재생기로 한 번 더
+                        self.tryOwn.insert(cur.pathData)
+                        self.reopen(at: self.currentTime, play: true)
                     } else {
                         self.reportFailure(pi.error, asset: asset)
                     }

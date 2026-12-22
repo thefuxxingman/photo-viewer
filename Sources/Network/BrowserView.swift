@@ -112,7 +112,7 @@ struct BrowserView: View {
                                 }
                             } label: { Label(item.isDirectory ? "폴더 썸네일" : "썸네일 바꾸기", systemImage: "photo.badge.plus") }
                         }
-                        if item.kind == .video && item.isPlayable {
+                        if item.kind == .video {
                             Button { infoTarget = .init(server: target.server, item: item) } label: { Label("코덱 정보", systemImage: "info.circle") }
                         }
                         Button { startRename(item) } label: { Label("이름 바꾸기", systemImage: "pencil") }
@@ -526,7 +526,6 @@ struct BrowserView: View {
     private func tap(_ item: RemoteItem) {
         switch item.kind {
         case .video, .audio:
-            guard item.isPlayable else { unsupported = item; return }
             if engine.current == item { showPlayer = true; return }
             engine.play(item, folder: items, server: target.server)
             let depth = stack.firstIndex(of: target).map { $0 + 1 } ?? stack.count
@@ -592,7 +591,7 @@ struct FileRow: View {
                     HStack(spacing: 6) {
                         Text(formatSize(item.size))
                         if let note { Text("· \(note)") }
-                        if item.kind == .video && !item.isPlayable { Text("· 미지원") }
+                        if item.kind == .video && !item.isPlayable { Text("· 안 될 수 있음") }
                     }
                     .font(.caption).foregroundStyle(.secondary)
                 }

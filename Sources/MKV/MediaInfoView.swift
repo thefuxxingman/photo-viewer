@@ -22,7 +22,9 @@ struct MediaInfoReport {
 
     static func make(_ i: MKVInfo, item: RemoteItem?, playingAudio: UInt64 = 0) -> MediaInfoReport {
         var r = MediaInfoReport()
-        r.file = common(i.docType == "webm" ? "WebM" : "MKV", size: i.size > 0 ? i.size : item?.size, duration: i.duration)
+        var box = ["webm": "WebM", "matroska": "MKV"][i.docType] ?? i.docType
+        if let e = item?.ext.uppercased(), e != box.uppercased(), !(e == "MTS" && box == "M2TS"), !(e == "MK3D" && box == "MKV"), !(e == "TS" && box == "M2TS") { box += " (확장자만 \(e))" }
+        r.file = common(box, size: i.size > 0 ? i.size : item?.size, duration: i.duration)
         if !i.title.isEmpty { r.file.append(("제목", i.title)) }
         for t in i.tracks {
             let extra = [t.language == "und" ? "" : t.language, t.name].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -85,9 +87,9 @@ struct MediaInfoReport {
 
     /// 재생하지 않고 파일 앞부분만 읽어서 (블로킹)
     static func probeMKV(_ s: ServerConfig, _ item: RemoteItem) throws -> MediaInfoReport {
-        let d = MKVDemuxer(makeSource: { FTPByteStream(s, item, lane: .interactive) })
+        let d = AutoDemuxer(makeSource: { FTPByteStream(s, item, lane: .interactive) })
         defer { d.close() }
-        try d.open()
+        do { try d.open() } catch { if case MKVError.unsupported = error, !d.info.tracks.isEmpty { return make(d.info, item: item) }; throw error }
         return make(d.info, item: item)
     }
 }

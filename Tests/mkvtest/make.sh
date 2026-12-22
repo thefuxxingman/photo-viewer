@@ -34,5 +34,14 @@ done
 ff $X -c:a aac -f mp4 odd_mp4.mkv
 ff $X -c:a aac -f mpegts odd_ts.mkv
 (head -c 5000 /dev/zero; cat h264_aac.mkv) > odd_junk.mkv
+ff $X -c:a aac -f mpegts ts_h264_aac.ts
+ff $X -c:a ac3 -f mpegts -muxrate 24M ts_big_ac3.ts
+ff -c:v libx265 -x265-params "log-level=error:bframes=4:keyint=72" -crf 14 -pix_fmt yuv420p10le -c:a eac3 -f mpegts -mpegts_m2ts_mode 1 m2ts_hevc10.m2ts
+ff $X -c:a mp2 -f mpegts ts_mp2.ts
+ff $X -flags +ilme+ildct -x264-params tff=1 -c:a aac -f mpegts ts_interlaced.ts
+ff $X -c:a aac -ar 44100 -f flv flv_h264.flv
+ff $X -c:a aac -ar 44100 -f flv -flvflags add_keyframe_index flv_index.flv
+ff -c:v mpeg4 -vtag XVID -c:a libmp3lame old.avi
+(head -c 777 /dev/urandom; tail -c +100000 ts_h264_aac.ts) > /dev/null
 python3 "$(dirname "$SELF")/odd.py" h264_aac.mkv odd_latetracks.mkv odd_zlib.mkv
 ls | wc -l
