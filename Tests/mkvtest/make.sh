@@ -1,0 +1,32 @@
+#!/bin/bash
+# 시험용 MKV 만들기. 화면 밝기 = 20 + (프레임번호×7 mod 200), 소리 = 매초 뒤쪽 절반만 1kHz
+set -e
+cd "$1"
+V="color=c=black:s=640x360:r=24:d=20,format=yuv420p,geq=lum='20+mod(N*7,200)':cb=128:cr=128"
+A="aevalsrc='0.5*sin(2*PI*1000*t)*gt(mod(t,1),0.5)':s=48000:d=20:c=stereo,aformat=channel_layouts=stereo"
+F="ffmpeg -hide_banner -loglevel error -y -f lavfi -i $V -f lavfi -i"
+ff() { ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$V" -f lavfi -i "$A" "$@"; }
+X="-c:v libx264 -preset medium -crf 16 -bf 3 -g 72 -pix_fmt yuv420p"
+# 화면 한 장마다 밝기가 달라 압축이 어려우니 crf를 낮게
+ff $X -c:a aac h264_aac.mkv
+ff $X -c:a libmp3lame h264_mp3.mkv
+ff $X -c:a flac h264_flac.mkv
+ff $X -c:a pcm_s24le h264_pcm24.mkv
+ff $X -c:a libopus h264_opus.mkv
+ff $X -c:a alac h264_alac.mkv
+ff -c:v libx265 -x265-params "log-level=error:bframes=4:keyint=72:open-gop=1" -crf 14 -pix_fmt yuv420p -c:a ac3 hevc_ac3.mkv
+ff -c:v libx265 -x265-params "log-level=error:keyint=72" -crf 14 -pix_fmt yuv420p10le -c:a eac3 hevc10_eac3.mkv
+ff $X -c:a aac -f matroska -live 1 pipe:1 | cat > nocues.mkv
+ff $X -c:a aac -f matroska -cluster_time_limit 500 smallcluster.mkv
+ff -c:v libx264 -crf 16 -pix_fmt yuv420p10le -c:a dca -strict -2 bad_hi10_dts.mkv
+ff -c:v libvpx-vp9 -b:v 2M -g 72 -c:a libopus vp9.webm
+# 5.1: 채널 하나에만 소리 → 섞은 결과가 맞는지
+for c in aac ac3 eac3 flac libopus; do
+  i=0
+  for ch in FL FR FC LFE BL BR; do
+    for k in 0 1 2 3 4 5; do if [ $k = $i ]; then e[$k]="0.4*sin(2*PI*60*t)"; else e[$k]="0"; fi; done
+    ffmpeg -hide_banner -loglevel error -y -f lavfi -i "aevalsrc='${e[0]}|${e[1]}|${e[2]}|${e[3]}|${e[4]}|${e[5]}':s=48000:d=3:c=5.1" -c:a $c -b:a 448k ch_${c}_$ch.mkv
+    i=$((i+1))
+  done
+done
+ls | wc -l
