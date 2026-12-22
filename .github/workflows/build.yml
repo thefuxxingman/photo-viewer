@@ -82,7 +82,7 @@ jobs:
         run: |
           gh release create "build-$BUILD_NO" PhotoViewer.ipa source.json \
             --repo "$REPO" --title "$VERSION" --notes "$(git log -1 --pretty=%s)" --latest
-          # 오래된 릴리스는 최근 5개만 남기고 정리
-          gh release list --repo "$REPO" --limit 100 --json tagName -q '.[].tagName' | tail -n +6 | while read t; do
+          # 오래된 빌드(build-*)는 최근 5개만 남기고 정리. checkpoint-* 는 지우지 않는다
+          gh release list --repo "$REPO" --limit 100 --json tagName -q '.[].tagName' | grep '^build-' | tail -n +6 | while read t; do
             gh release delete "$t" --repo "$REPO" --yes --cleanup-tag || true
           done
