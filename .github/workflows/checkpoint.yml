@@ -20,6 +20,8 @@ jobs:
       BUILD: ${{ inputs.build }}
       VERSION: ${{ inputs.version }}
     steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - run: |
           set -euo pipefail
           [[ "$BUILD" =~ ^[0-9]+$ && "$VERSION" =~ ^[0-9.]+$ ]]
@@ -27,8 +29,8 @@ jobs:
           unzip -p PhotoViewer.ipa Payload/PhotoViewer.app/Info.plist > i.plist
           GOT=$(python3 -c "import plistlib;print(plistlib.load(open('i.plist','rb'))['CFBundleShortVersionString'])")
           echo "ipa version $GOT"; [ "$GOT" = "$VERSION" ]
-          # 태그는 미리 올려 둔다: git tag checkpoint-<버전> build-<번호> && git push origin checkpoint-<버전>
-          SHA=$(gh api "repos/$REPO/commits/build-$BUILD" --jq .sha)
-          [ "$(gh api "repos/$REPO/commits/checkpoint-$VERSION" --jq .sha)" = "$SHA" ]
-          gh release create "checkpoint-$VERSION" PhotoViewer.ipa source.json --repo "$REPO" --verify-tag \
+          # 옛 커밋에는 태그를 못 만들어서(워크플로 권한) 지금 커밋에 붙인다. 앱 소스가 그 빌드와 같을 때만.
+          git fetch -q origin "refs/tags/build-$BUILD:refs/tags/build-$BUILD"
+          git diff --quiet "build-$BUILD" HEAD -- Sources project.yml
+          gh release create "checkpoint-$VERSION" PhotoViewer.ipa source.json --repo "$REPO" --target "$GITHUB_SHA" \
             --title "체크포인트 $VERSION" --notes "되돌아올 수 있게 남겨 둔 안정판" --latest=false
