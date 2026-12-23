@@ -1,0 +1,95 @@
+// PIP 창 위에 글자를 얹을 수 있는지 확인하는 시험 앱 (iOS 시뮬레이터용)
+import SwiftUI
+import AVKit
+
+func log(_ s: String) {
+    let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("log.txt")
+    let line = Data((s + "\n").utf8)
+    if let h = try? FileHandle(forWritingTo: u) { h.seekToEndOfFile(); h.write(line); try? h.close() } else { try? line.write(to: u) }
+}
+
+final class Probe: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
+    static let shared = Probe()
+    let sample = ProcessInfo.processInfo.arguments.contains("sample")
+    let player = AVPlayer(url: Bundle.main.url(forResource: "clip", withExtension: "mp4")!)
+    lazy var layer: CALayer = sample ? AVSampleBufferDisplayLayer() : AVPlayerLayer(player: player)
+    var pip: AVPictureInPictureController?
+    var label = UILabel(), n = 0, timers: [Timer] = []
+
+    func go() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        player.play()
+        if sample { feed() }
+        pip = sample ? AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: layer as! AVSampleBufferDisplayLayer, playbackDelegate: self))
+            : AVPictureInPictureController(playerLayer: layer as! AVPlayerLayer)
+        pip?.delegate = self
+        log("mode \(sample ? "sample" : "player") supported \(AVPictureInPictureController.isPictureInPictureSupported())")
+        try_(0)
+    }
+    func try_(_ k: Int) {
+        if pip?.isPictureInPicturePossible == true { log("possible after \(k)"); pip?.startPictureInPicture(); return }
+        if k > 20 { log("never possible"); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.try_(k + 1) }
+    }
+    func feed() {
+        let l = layer as! AVSampleBufferDisplayLayer
+        var tb: CMTimebase?
+        CMTimebaseCreateWithSourceClock(allocator: nil, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &tb)
+        CMTimebaseSetTime(tb!, time: CMClockGetTime(CMClockGetHostTimeClock())); CMTimebaseSetRate(tb!, rate: 1); l.controlTimebase = tb
+        var hue: CGFloat = 0
+        timers.append(.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            hue += 0.01
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 640, 360, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
+            CVPixelBufferLockBaseAddress(pb!, []); 
+            let c = CGContext(data: CVPixelBufferGetBaseAddress(pb!), width: 640, height: 360, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb!), space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+            c.setFillColor(UIColor(hue: hue.truncatingRemainder(dividingBy: 1), saturation: 1, brightness: 0.6, alpha: 1).cgColor); c.fill(CGRect(x: 0, y: 0, width: 640, height: 360))
+            CVPixelBufferUnlockBaseAddress(pb!, [])
+            var f: CMVideoFormatDescription?; CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pb!, formatDescriptionOut: &f)
+            var t = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 10), presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid), sb: CMSampleBuffer?
+            CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pb!, formatDescription: f!, sampleTiming: &t, sampleBufferOut: &sb)
+            l.enqueue(sb!)
+        })
+    }
+
+    func dump(_ when: String) {
+        log("== \(when) state \(UIApplication.shared.applicationState.rawValue)")
+        for w in UIApplication.shared.windows { log("  app.windows: \(type(of: w)) \(w.frame) level \(w.windowLevel.rawValue) scene \(w.windowScene.map { "\($0.activationState.rawValue)" } ?? "nil") hidden \(w.isHidden)") }
+        for s in UIApplication.shared.connectedScenes { log("  scene \(type(of: s)) \(s.session.role.rawValue)"); for w in (s as? UIWindowScene)?.windows ?? [] { log("    \(type(of: w)) \(w.frame)") } }
+        let l = layer; var v: CALayer? = l, chain: [String] = []
+        while let x = v { chain.append("\(type(of: x))[\((x.delegate).map { "\(type(of: $0))" } ?? "-")] \(x.bounds.size)"); v = x.superlayer }
+        log("  chain " + chain.joined(separator: " < "))
+    }
+    func attach(_ when: String) {
+        let w = UIApplication.shared.windows.first { let n = "\(type(of: $0))"; return n.contains("PG") || n.lowercased().contains("pictureinpicture") }
+        guard let w else { log("\(when): no pip window"); return }
+        guard label.superview !== w else { return }
+        label.textColor = .yellow; label.backgroundColor = UIColor.black.withAlphaComponent(0.7); label.textAlignment = .center
+        label.font = .boldSystemFont(ofSize: 22); label.translatesAutoresizingMaskIntoConstraints = false
+        w.addSubview(label)
+        NSLayoutConstraint.activate([label.centerXAnchor.constraint(equalTo: w.centerXAnchor), label.bottomAnchor.constraint(equalTo: w.bottomAnchor, constant: -8)])
+        log("\(when): attached to \(type(of: w)) \(w.frame)")
+        if timers.count < 2 { timers.append(.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in self.n += 1; self.label.text = "자막 \(self.n)" }) }
+    }
+    func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) { dump("willStart"); attach("willStart") }
+    func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {
+        dump("didStart"); attach("didStart")
+        for d in [3.0, 10, 16] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { self.dump("+\(d)"); self.attach("+\(d)"); log("  n \(self.n) label window \(self.label.window.map { "\($0.frame)" } ?? "nil") time \(self.player.currentTime().seconds)") } }
+    }
+    func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError e: Error) { log("fail \(e)") }
+    func pictureInPictureController(_ c: AVPictureInPictureController, setPlaying playing: Bool) {}
+    func pictureInPictureControllerTimeRangeForPlayback(_ c: AVPictureInPictureController) -> CMTimeRange { CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity) }
+    func pictureInPictureControllerIsPlaybackPaused(_ c: AVPictureInPictureController) -> Bool { false }
+    func pictureInPictureController(_ c: AVPictureInPictureController, didTransitionToRenderSize s: CMVideoDimensions) { log("render \(s)") }
+    func pictureInPictureController(_ c: AVPictureInPictureController, skipByInterval i: CMTime, completion h: @escaping () -> Void) { h() }
+}
+
+final class HostView: UIView {
+    override func layoutSubviews() { super.layoutSubviews(); let l = Probe.shared.layer; if l.superlayer == nil { layer.addSublayer(l) }; l.frame = bounds }
+}
+struct Host: UIViewRepresentable { func makeUIView(context: Context) -> HostView { HostView() }; func updateUIView(_ v: HostView, context: Context) {} }
+
+@main struct PiPProbeApp: App {
+    var body: some Scene { WindowGroup { Host().frame(height: 300).onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { Probe.shared.go() } } } }
+}

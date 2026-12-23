@@ -1,0 +1,35 @@
+name: PiP probe
+on:
+  workflow_dispatch:
+    inputs:
+      runner: { type: choice, options: [xcode-27, macos-26-intel], default: xcode-27 }
+jobs:
+  probe:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: |
+          cd Tests/pipprobe && xcodegen generate
+          xcodebuild -project PiPProbe.xcodeproj -scheme PiPProbe -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath b CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|BUILD" || true
+          xcrun simctl list runtimes
+          xcrun simctl list devices available | grep -E "iPad|iPhone|--"
+          D=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          c=[(k,x['udid'],x['name']) for k in d for x in d[k] if 'iOS' in k and 'iPad' in x['name']]
+          c.sort(); print(c[-1][1])")
+          echo "device $D"
+          xcrun simctl boot "$D"; xcrun simctl bootstatus "$D" -b | tail -1
+          xcrun simctl install "$D" b/Build/Products/Debug-iphonesimulator/PiPProbe.app
+          shot() { xcrun simctl io "$D" screenshot /tmp/$1.png >/dev/null 2>&1; sips -Z 700 -s format jpeg -s formatOptions 45 /tmp/$1.png --out /tmp/$1.jpg >/dev/null; echo "IMG $1 $(base64 -i /tmp/$1.jpg | tr -d '\n')"; }
+          for m in player sample; do
+            xcrun simctl launch "$D" com.besturz.pipprobe $m
+            sleep 9; shot ${m}_1front
+            xcrun simctl launch "$D" com.apple.Preferences; sleep 5; shot ${m}_2back
+            sleep 6; shot ${m}_3later
+            cat "$(xcrun simctl get_app_container "$D" com.besturz.pipprobe data)/Documents/log.txt"
+            rm "$(xcrun simctl get_app_container "$D" com.besturz.pipprobe data)/Documents/log.txt"
+            xcrun simctl terminate "$D" com.besturz.pipprobe; sleep 2
+          done

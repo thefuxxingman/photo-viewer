@@ -1,0 +1,14 @@
+name: PiPProbe
+options: { bundleIdPrefix: com.besturz, deploymentTarget: { iOS: "26.0" } }
+targets:
+  PiPProbe:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: com.besturz.pipprobe, SWIFT_VERSION: "5.0", TARGETED_DEVICE_FAMILY: "1,2" } }
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
