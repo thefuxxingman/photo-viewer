@@ -95,12 +95,14 @@ enum ServerLock {
 
     static func passed(_ s: ServerConfig) {
         thisLaunch.insert(s.id)
+        DispatchQueue.main.async { FolderShortcuts.shared.lockTick += 1 }
         if s.lock == 1 { Keychain.set("1", for: "trust-" + s.id.uuidString) }
     }
 
     /// '다시 잠그기': 이 기기 통과 기록 지우기
     static func reset(_ s: ServerConfig) {
         thisLaunch.remove(s.id)
+        DispatchQueue.main.async { FolderShortcuts.shared.lockTick += 1 }
         Keychain.set("", for: "trust-" + s.id.uuidString)
     }
 }

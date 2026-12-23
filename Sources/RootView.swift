@@ -46,6 +46,15 @@ struct RootView: View {
                 }
                 }
                 .onAppear { library.start(); MiniWindow.shared.update() }
+                #if targetEnvironment(simulator)
+                .onAppear {
+                    guard ProcessInfo.processInfo.arguments.contains("demoSidebar") else { return }
+                    var s = ServerConfig(); s.title = "집 PC"; s.host = "192.0.2.1"
+                    if servers.servers.isEmpty { servers.upsert(s, password: "") }
+                    FolderShortcuts.shared.demo(servers.servers[0])
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { SidebarModel.shared.open() }
+                }
+                #endif
                 // 사진 뷰어는 FTP 전체 화면 아래에 (사진 동영상을 보다가 FTP 미니플레이어를 키우면 그 위로 떠야 함)
                 .overlay {
                     if let session = viewer.session {

@@ -10,8 +10,6 @@ struct FolderLink: Codable, Hashable, Identifiable {
 
     var path: Data { steps.last?.p ?? Data() }
     var title: String { steps.last?.t ?? "" }
-    /// 이름이 같은 폴더를 구분하려고 옆에 붙이는 위 폴더 이름
-    var parentTitle: String { steps.count > 1 ? steps[steps.count - 2].t : "" }
     var id: String { server.uuidString + "|" + path.base64EncodedString() }
 
     init?(_ stack: [BrowseTarget]) {
@@ -31,6 +29,8 @@ final class FolderShortcuts {
     private(set) var recents: [FolderLink] = []
     /// 폴더 썸네일 (있는 것만)
     private(set) var covers: [String: UIImage] = [:]
+    /// 서버 잠금 상태가 바뀔 때마다 올라간다
+    var lockTick = 0
     @ObservationIgnored private var seenCovers: [String: UIImage] = [:]
 
     private static let favKey = "ftpFavFolders", recKey = "ftpRecentFolders"
@@ -53,6 +53,20 @@ final class FolderShortcuts {
         UserDefaults.standard.set(try? e.encode(favorites), forKey: Self.favKey)
         UserDefaults.standard.set(try? e.encode(recents), forKey: Self.recKey)
     }
+
+    #if targetEnvironment(simulator)
+    /// 화면 확인용 가짜 목록 (시뮬레이터에서만)
+    func demo(_ s: ServerConfig) {
+        func t(_ a: [String]) -> [BrowseTarget] {
+            var p = "", out = [BrowseTarget(server: s, pathData: Data("/".utf8), title: s.displayTitle)]
+            for x in a { p += "/" + x; out.append(BrowseTarget(server: s, pathData: Data(p.utf8), title: x)) }
+            return out
+        }
+        favorites = []; recents = []
+        toggleFavorite(t(["S x F"])); toggleFavorite(t(["음악", "아주 긴 이름의 앨범 폴더 (2026 리마스터 한정판)"]))
+        opened(t(["영화", "2026", "시즌 2"])); opened(t(["S x F"])); opened(t(["ASMR", "작품 A", "트랙"]))
+    }
+    #endif
 
     // MARK: 즐겨찾기·최근
 
@@ -173,74 +187,117 @@ final class FolderShortcuts {
 
 // MARK: - 사이드 탭에 들어가는 목록
 
+/// 사이드 탭 글자색. 반투명 배경 위에서는 .secondary·.tertiary가 사라져 보이는 일이 있어서 색을 직접 정한다
+enum SideColor {
+    static let dim = Color.primary.opacity(0.6)
+    static let faint = Color.primary.opacity(0.42)
+}
+
+/// 제목을 눌러 펼치고 접는 묶음
+struct SideGroup<Content: View>: View {
+    let title: String
+    let icon: String
+    let tint: Color
+    let count: Int
+    @AppStorage private var open: Bool
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: String, icon: String, tint: Color, count: Int, key: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title; self.icon = icon; self.tint = tint; self.count = count; self.content = content
+        _open = AppStorage(wrappedValue: true, key)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { withAnimation(.snappy(duration: 0.22)) { open.toggle() } } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: icon).foregroundStyle(tint).frame(width: 24)
+                    Text(title).font(.subheadline.weight(.bold)).foregroundStyle(Color.primary)
+                    if count > 0 { Text("\(count)").font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(SideColor.dim) }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(SideColor.dim)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .padding(.horizontal, 12).padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                VStack(alignment: .leading, spacing: 0) { content() }
+                    .padding(.horizontal, 4).padding(.bottom, 6)
+                    .transition(.opacity)
+            }
+        }
+        .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 14))
+        .clipShape(.rect(cornerRadius: 14))
+    }
+}
+
 struct FolderShortcutList: View {
     @EnvironmentObject private var servers: ServerStore
     private var model = FolderShortcuts.shared
-    @AppStorage("sideRecentsHidden") private var recentsHidden = false
     @State private var over: String?
 
     private func server(_ l: FolderLink) -> ServerConfig? { servers.servers.first { $0.id == l.server } }
 
-    /// 최근: 즐겨찾기에 있는 것과, 지금 암호를 풀어야 하는 서버의 폴더는 뺀다
-    private var recents: [FolderLink] {
-        let fav = Set(model.favorites.map(\.id))
-        return Array(model.recents.filter { l in !fav.contains(l.id) && server(l).map { !ServerLock.needsUnlock($0) } == true }.prefix(5))
-    }
-
     var body: some View {
+        _ = model.lockTick      // 서버 잠금이 풀리거나 잠기면 다시 그린다
         let favs = model.favorites.filter { server($0) != nil }
-        VStack(alignment: .leading, spacing: 2) {
-            title("즐겨찾기 폴더")
-            if favs.isEmpty {
-                Text("FTP에서 폴더를 꾹 눌러 추가하세요").font(.caption).foregroundStyle(.tertiary).padding(.horizontal, 10).padding(.vertical, 6)
-            }
-            ForEach(favs) { l in
-                row(l, favorite: true)
-                    .overlay(alignment: .top) { if over == l.id { Capsule().fill(Color.accentColor).frame(height: 3) } }
-                    .draggable(l.id)
-                    .dropDestination(for: String.self) { ids, _ in
-                        guard let f = ids.first else { return false }
-                        withAnimation(.snappy) { model.move(f, to: l.id) }
-                        return true
-                    } isTargeted: { on in if on { over = l.id } else if over == l.id { over = nil } }
-            }
-            if !recents.isEmpty {
-                Button { withAnimation(.snappy) { recentsHidden.toggle() } } label: {
-                    HStack { title("최근 폴더"); Spacer(); Image(systemName: recentsHidden ? "chevron.right" : "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.tertiary).padding(.trailing, 12) }
-                        .contentShape(Rectangle())
+        let known = model.recents.filter { server($0) != nil }
+        // 지금 암호를 풀어야 하는 서버의 폴더는 최근에서 숨긴다
+        let recents = Array(known.filter { l in server(l).map { !ServerLock.needsUnlock($0) } ?? false }.prefix(5))
+        return VStack(spacing: 10) {
+            SideGroup("즐겨찾기 폴더", icon: "star.fill", tint: .yellow, count: favs.count, key: "sideFavOpen") {
+                if favs.isEmpty { empty("FTP에서 폴더를 꾹 눌러 추가하세요") }
+                ForEach(favs) { l in
+                    row(l, favorite: true)
+                        .overlay(alignment: .top) { if over == l.id { Capsule().fill(Color.accentColor).frame(height: 3) } }
+                        .draggable(l.id)
+                        .dropDestination(for: String.self) { ids, _ in
+                            guard let f = ids.first else { return false }
+                            withAnimation(.snappy) { model.move(f, to: l.id) }
+                            return true
+                        } isTargeted: { on in if on { over = l.id } else if over == l.id { over = nil } }
                 }
-                .buttonStyle(.plain).padding(.top, 12)
-                if !recentsHidden { ForEach(recents) { row($0, favorite: false) } }
+            }
+            SideGroup("최근 폴더", icon: "clock.arrow.circlepath", tint: .accentColor, count: recents.count, key: "sideRecOpen") {
+                if recents.isEmpty { empty(known.isEmpty ? "파일을 재생하거나 열면 그 폴더가 여기에 모여요" : "잠긴 서버의 폴더는 잠금을 풀면 보여요") }
+                ForEach(recents) { row($0, favorite: false) }
             }
         }
     }
 
-    private func title(_ t: String) -> some View {
-        Text(t).font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 3)
+    private func empty(_ t: String) -> some View {
+        Text(t).font(.caption).foregroundStyle(SideColor.dim).padding(.horizontal, 10).padding(.vertical, 8)
     }
 
     @ViewBuilder private func row(_ l: FolderLink, favorite: Bool) -> some View {
         if let s = server(l) {
+            let starred = favorite || model.favorites.contains { $0.id == l.id }
             Button { FolderShortcuts.open(l, s) } label: {
                 HStack(spacing: 10) {
                     if let m = model.covers[l.id] {
-                        Image(uiImage: m).resizable().scaledToFill().frame(width: 34, height: 26).clipShape(.rect(cornerRadius: 5))
+                        Image(uiImage: m).resizable().scaledToFill().frame(width: 36, height: 28).clipShape(.rect(cornerRadius: 5))
                     } else {
-                        Image(systemName: "folder.fill").foregroundStyle(.yellow).frame(width: 34)
+                        Image(systemName: "folder.fill").foregroundStyle(.yellow).frame(width: 36)
                     }
-                    Text(l.title).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(l.title).font(.subheadline.weight(.medium)).foregroundStyle(Color.primary).lineLimit(1).truncationMode(.middle)
+                        // 어디에 있는 폴더인지 (이름이 같은 폴더 구분)
+                        if l.steps.count > 1 {
+                            Text(l.steps.dropLast().map(\.t).joined(separator: " › ")).font(.caption2).foregroundStyle(SideColor.dim).lineLimit(1).truncationMode(.head)
+                        }
+                    }
                     Spacer(minLength: 4)
-                    if ServerLock.needsUnlock(s) { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary) }
-                    if !l.parentTitle.isEmpty {
-                        Text(l.parentTitle).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).frame(maxWidth: 70, alignment: .trailing)
-                    }
+                    if ServerLock.needsUnlock(s) { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(SideColor.dim) }
+                    else if !favorite && starred { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow) }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8)
+                .padding(.horizontal, 8).padding(.vertical, 7)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .contextMenu {
-                Button { model.toggleFavorite(l.stack(s)) } label: { Label(favorite ? "즐겨찾기에서 빼기" : "즐겨찾기에 추가", systemImage: favorite ? "star.slash" : "star") }
+                Button { model.toggleFavorite(l.stack(s)) } label: { Label(starred ? "즐겨찾기에서 빼기" : "즐겨찾기에 추가", systemImage: starred ? "star.slash" : "star") }
                 if !favorite {
                     Button { model.removeRecent(l) } label: { Label("최근에서 지우기", systemImage: "xmark") }
                     Button(role: .destructive) { model.clearRecents() } label: { Label("최근 폴더 모두 지우기", systemImage: "trash") }

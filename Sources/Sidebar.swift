@@ -50,7 +50,6 @@ struct SidebarOverlay: View {
     @Bindable var model = SidebarModel.shared
     @EnvironmentObject private var servers: ServerStore
     @EnvironmentObject private var engine: PlayerEngine
-    @AppStorage("sideServersHidden") private var serversHidden = false
 
     private var openWidth: CGFloat {
         if let d = model.dragX { return min(SidebarModel.width, max(0, d)) }
@@ -93,7 +92,7 @@ struct SidebarOverlay: View {
                                 Image(systemName: engine.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
                                     .foregroundStyle(Color.accentColor)
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text("재생 중").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                                    Text("재생 중").font(.caption2.weight(.bold)).foregroundStyle(SideColor.dim)
                                     Text(engine.metaTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
                                 }
                                 Spacer()
@@ -115,32 +114,27 @@ struct SidebarOverlay: View {
                     .padding(.vertical, 4)
                     .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 14))
                     .padding(.bottom, 12)
-                    HStack(spacing: 0) {
-                        row("FTP 서버", "externaldrive.connected.to.line.below", on: model.section == .ftp) { model.go(.ftp) }
+                    row("FTP", "externaldrive.connected.to.line.below", on: model.section == .ftp) { model.go(.ftp) }
+                        .padding(.bottom, 10)
+                    VStack(spacing: 10) {
+                        FolderShortcutList()
                         if !servers.servers.isEmpty {
-                            Button { withAnimation(.snappy) { serversHidden.toggle() } } label: {
-                                Image(systemName: serversHidden ? "chevron.right" : "chevron.down").font(.caption.weight(.bold))
-                                    .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    if !serversHidden {
-                        ForEach(servers.servers) { s in
-                            Button { FTPRouter.shared.pendingOpen = s; model.go(.ftp) } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: s.useFTPS ? "lock.shield" : "server.rack").font(.caption)
-                                    Text(s.displayTitle).font(.subheadline).lineLimit(1)
-                                    Spacer()
+                            SideGroup("서버", icon: "server.rack", tint: SideColor.dim, count: servers.servers.count, key: "sideSrvOpen") {
+                                ForEach(servers.servers) { s in
+                                    Button { FTPRouter.shared.pendingOpen = s; model.go(.ftp) } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: s.useFTPS ? "lock.shield" : "externaldrive").foregroundStyle(SideColor.dim).frame(width: 36)
+                                            Text(s.displayTitle).font(.subheadline.weight(.medium)).foregroundStyle(Color.primary).lineLimit(1)
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 8).padding(.vertical, 9)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 40).padding(.vertical, 7)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
                         }
                     }
-                    FolderShortcutList().padding(.top, 12)
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 60)
@@ -155,9 +149,13 @@ struct SidebarOverlay: View {
             .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 30)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        // 그림자는 배경 오른쪽 가장자리에만 (판 전체에 주면 안의 글자·아이콘마다 그림자가 번지고 흐린 글자가 사라졌다)
         .background(.regularMaterial)
+        .overlay(alignment: .trailing) {
+            LinearGradient(colors: [.black.opacity(0.18), .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 10).offset(x: 10).allowsHitTesting(false)
+        }
         .ignoresSafeArea()
-        .shadow(color: .black.opacity(0.25), radius: 12)
     }
 
     private func photo(_ title: String, _ icon: String, _ tab: Int) -> some View {

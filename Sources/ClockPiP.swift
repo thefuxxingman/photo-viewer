@@ -261,7 +261,7 @@ struct ClockPiPButton: View {
                 Image(systemName: clock.isOn ? "clock.fill" : "clock")
                     .font(.title3)
                     .frame(width: 44, height: 44)
-                    .foregroundStyle(clock.isOn ? Color.white : Color.secondary)
+                    .foregroundStyle(clock.isOn ? Color.white : SideColor.dim)
                     .background(clock.isOn ? Color.accentColor : Color.primary.opacity(0.06), in: .circle)
                     .contentShape(Circle())
             }
