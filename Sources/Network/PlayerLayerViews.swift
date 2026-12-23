@@ -15,6 +15,7 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
 
     override init() {
         super.init()
+        _ = PiPSubtitles.shared      // PIP용 창이 만들어지기 전부터 알림을 받고 있어야 한다
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             if self.controller?.isPictureInPictureActive == true { self.closeOnReturn = true }

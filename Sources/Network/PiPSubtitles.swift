@@ -10,14 +10,23 @@ final class PiPSubtitles {
     private let view = PiPSubtitleView()
     private var sub: AnyCancellable?
 
-    /// PIP용 창: 우리 앱 화면들(connectedScenes)에 속하지 않는 창
+    /// 지금까지 만들어진 PIP용 창들. iOS 27부터는 창 목록(windows)에 안 나와서, 창이 생길 때 오는 알림으로 붙잡아 둔다
+    private let windows = NSHashTable<UIWindow>.weakObjects()
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: nil) { [weak self] n in
+            guard let w = n.object as? UIWindow, let role = w.windowScene?.session.role.rawValue, role.contains("PictureInPicture") else { return }
+            self?.windows.add(w)
+        }
+    }
+
+    /// 지금 떠 있는 PIP의 창 (가사·시계 PIP도 각자 창이 있어서, 실제로 화면에 떠 있는 것만 고른다)
     private var pipWindow: UIWindow? {
-        let mine = Set(UIApplication.shared.connectedScenes.map { ObjectIdentifier($0) })
-        return UIApplication.shared.windows.last { w in w.windowScene.map { !mine.contains(ObjectIdentifier($0)) } ?? false }
+        windows.allObjects.first { $0.windowScene?.activationState == .foregroundActive && $0.bounds.width > 20 }
     }
 
     func start() {
-        attach(retry: 6)
+        attach(retry: 12)
         if sub == nil {
             sub = PlayerEngine.shared.$subtitleText.removeDuplicates().receive(on: DispatchQueue.main)
                 .sink { [weak self] in self?.view.show($0) }
