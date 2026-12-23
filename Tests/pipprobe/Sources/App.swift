@@ -28,7 +28,8 @@ final class Probe: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPi
         try_(0)
     }
     func try_(_ k: Int) {
-        if pip?.isPictureInPicturePossible == true { log("possible after \(k)"); pip?.startPictureInPicture(); return }
+        if pip?.isPictureInPictureActive == true { return }
+        if pip?.isPictureInPicturePossible == true { log("possible after \(k)"); pip?.startPictureInPicture() }
         if k > 20 { log("never possible"); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.try_(k + 1) }
     }
@@ -55,14 +56,17 @@ final class Probe: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPi
 
     func dump(_ when: String) {
         log("== \(when) state \(UIApplication.shared.applicationState.rawValue)")
-        for w in UIApplication.shared.windows { log("  app.windows: \(type(of: w)) \(w.frame) level \(w.windowLevel.rawValue) scene \(w.windowScene.map { "\($0.activationState.rawValue)" } ?? "nil") hidden \(w.isHidden)") }
+        for w in UIApplication.shared.windows { log("  app.windows: \(type(of: w)) \(w.frame) level \(w.windowLevel.rawValue) scene \(w.windowScene.map { "\(type(of: $0)) \($0.session.role.rawValue) \($0.activationState.rawValue)" } ?? "nil") subs \(w.subviews.map { "\(type(of: $0))" }) hidden \(w.isHidden)") }
         for s in UIApplication.shared.connectedScenes { log("  scene \(type(of: s)) \(s.session.role.rawValue)"); for w in (s as? UIWindowScene)?.windows ?? [] { log("    \(type(of: w)) \(w.frame)") } }
+        if n > 0 { return }
         let l = layer; var v: CALayer? = l, chain: [String] = []
         while let x = v { chain.append("\(type(of: x))[\((x.delegate).map { "\(type(of: $0))" } ?? "-")] \(x.bounds.size)"); v = x.superlayer }
         log("  chain " + chain.joined(separator: " < "))
     }
     func attach(_ when: String) {
-        let w = UIApplication.shared.windows.first { let n = "\(type(of: $0))"; return n.contains("PG") || n.lowercased().contains("pictureinpicture") }
+        // PIP 창은 우리 앱의 화면(connectedScenes)에 속하지 않는 창이다
+        let mine = Set(UIApplication.shared.connectedScenes.map { ObjectIdentifier($0) })
+        let w = UIApplication.shared.windows.first { w in w.windowScene.map { !mine.contains(ObjectIdentifier($0)) } ?? false }
         guard let w else { log("\(when): no pip window"); return }
         guard label.superview !== w else { return }
         label.textColor = .yellow; label.backgroundColor = UIColor.black.withAlphaComponent(0.7); label.textAlignment = .center

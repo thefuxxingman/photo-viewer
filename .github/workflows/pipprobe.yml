@@ -9,7 +9,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen
+      - run: |
+          curl -sL -o /tmp/x.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q /tmp/x.zip -d /tmp/x && echo /tmp/x/xcodegen/bin >> $GITHUB_PATH
       - run: |
           cd Tests/pipprobe && xcodegen generate
           xcodebuild -project PiPProbe.xcodeproj -scheme PiPProbe -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath b CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|BUILD" || true
