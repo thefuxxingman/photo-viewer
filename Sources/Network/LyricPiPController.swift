@@ -86,7 +86,7 @@ final class LyricPiPController: NSObject, ObservableObject {
         let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
         let c = AVPictureInPictureController(contentSource: source)
         c.delegate = self
-        c.canStartPictureInPictureAutomaticallyFromInline = isEnabled
+        c.canStartPictureInPictureAutomaticallyFromInline = isEnabled && !autoBlocked
         possibleObs = c.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
             DispatchQueue.main.async { self?.isPossible = c.isPictureInPicturePossible }
         }
@@ -96,9 +96,16 @@ final class LyricPiPController: NSObject, ObservableObject {
 
     func setEnabled(_ on: Bool) {
         isEnabled = on
-        pip?.canStartPictureInPictureAutomaticallyFromInline = on
+        pip?.canStartPictureInPictureAutomaticallyFromInline = on && !autoBlocked
         if !on, let pip, pip.isPictureInPictureActive { pip.stopPictureInPicture() }
         if on { render(current: lastCurrent, next: lastNext, previous: lastPrev, force: true) }
+    }
+
+    /// 시계 PIP가 떠 있는 동안 저절로 켜지지 않게
+    private var autoBlocked = false
+    func blockAuto(_ on: Bool) {
+        autoBlocked = on
+        pip?.canStartPictureInPictureAutomaticallyFromInline = isEnabled && !on
     }
 
     func toggle() {

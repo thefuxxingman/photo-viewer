@@ -121,6 +121,8 @@ struct SidebarOverlay: View {
                         .contentShape(Rectangle())
                         .onTapGesture { FTPRouter.shared.pendingOpen = s; model.go(.ftp) }
                     }
+                    header("도구").padding(.top, 14)
+                    ClockPiPRow()
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 60)

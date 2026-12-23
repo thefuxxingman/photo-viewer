@@ -66,6 +66,10 @@ struct RootView: View {
                     // 음악 자막 PIP의 원본 레이어: 앱 전체에 하나만 붙여 둔다 (어느 화면에서 홈으로 나가도 PIP가 뜨게)
                     LyricPiPAnchor()
                 }
+                .background(alignment: .topLeading) {
+                    // 시계 PIP의 원본 레이어
+                    ClockLayerView().frame(width: 4, height: 4).allowsHitTesting(false)
+                }
                 .gesture(SidebarEdgePan(enabled: viewer.session == nil && !viewer.selectionActive))
                 .environmentObject(servers)
                 .environmentObject(ftpEngine)

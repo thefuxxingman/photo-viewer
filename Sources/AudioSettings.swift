@@ -36,6 +36,9 @@ enum AudioSettings {
             var opts: AVAudioSession.CategoryOptions = [.mixWithOthers]
             if balance == 1 { opts.insert(.duckOthers) }
             try? s.setCategory(.playback, mode: .moviePlayback, options: opts)
+        } else if muted && !PlayerEngine.shared.hasItem && ClockPiP.shared.isOn {
+            // 시계 PIP가 떠 있으면 재생용으로 두어야 앱을 내려도 시계가 계속 간다 (다른 앱 소리는 그대로)
+            try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         } else if muted && !PlayerEngine.shared.hasItem {
             // 소리가 안 나는 재생은 다른 앱 소리를 끊지 않는다
             try? s.setCategory(.ambient, mode: .default, options: [])

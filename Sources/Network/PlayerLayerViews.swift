@@ -25,12 +25,19 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
         }
     }
 
+    /// 시계 PIP가 떠 있는 동안 저절로 켜지지 않게
+    private var autoBlocked = false
+    func blockAuto(_ on: Bool) {
+        autoBlocked = on
+        controller?.canStartPictureInPictureAutomaticallyFromInline = !on
+    }
+
     func attach(_ layer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         if controller?.playerLayer === layer { return }
         let c = AVPictureInPictureController(playerLayer: layer)
         c?.delegate = self
-        c?.canStartPictureInPictureAutomaticallyFromInline = true
+        c?.canStartPictureInPictureAutomaticallyFromInline = !autoBlocked
         obs = c?.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
             DispatchQueue.main.async { self?.isPossible = c.isPictureInPicturePossible }
         }
