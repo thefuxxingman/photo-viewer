@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import Combine
 
 // MARK: - 비디오 (AVPlayerLayer + 기본 PiP)
 
@@ -34,6 +35,7 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
 
     func attach(_ layer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        sample = nil; bag = []
         if controller?.playerLayer === layer { return }
         let c = AVPictureInPictureController(playerLayer: layer)
         c?.delegate = self
@@ -42,6 +44,37 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
             DispatchQueue.main.async { self?.isPossible = c.isPictureInPicturePossible }
         }
         controller = c
+    }
+
+    /// MKV 등 직접 만든 재생기의 화면을 PIP 원본으로
+    private var sample: AVSampleBufferDisplayLayer?
+    private var bag = Set<AnyCancellable>()
+    private var lastSkip = Date.distantPast
+    func attachSample(_ layer: AVSampleBufferDisplayLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported(), sample !== layer else { return }
+        let c = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: layer, playbackDelegate: self))
+        c.delegate = self
+        c.canStartPictureInPictureAutomaticallyFromInline = !autoBlocked
+        obs = c.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
+            DispatchQueue.main.async { if self?.controller === c { self?.isPossible = c.isPictureInPicturePossible } }
+        }
+        controller = c
+        sample = layer
+        // 재생·멈춤, 길이가 바뀌면 PIP 조작 버튼에 알린다
+        let e = PlayerEngine.shared
+        bag = []
+        e.$isPlaying.removeDuplicates().map { _ in () }.merge(with: e.$duration.removeDuplicates().map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.controller?.invalidatePlaybackState() }
+            .store(in: &bag)
+    }
+    func detachSample(_ layer: AVSampleBufferDisplayLayer) {
+        guard sample === layer else { return }
+        sample = nil; bag = []
+        guard let c = controller, c.playerLayer == nil else { return }
+        c.canStartPictureInPictureAutomaticallyFromInline = false
+        if c.isPictureInPictureActive { c.stopPictureInPicture() }
+        controller = nil; obs = nil; isPossible = false
     }
 
     /// layer: 사라지는 화면의 레이어. 그 레이어에 붙은 PIP일 때만 뗀다
@@ -61,18 +94,26 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
     }
 
     func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
+        // 앱이 뒤로 가도 MKV 화면을 계속 풀게 (바로)
+        PlayerEngine.shared.mkv?.setPiP(true)
         DispatchQueue.main.async {
             self.isActive = true
+            PiPSubtitles.shared.start()
             if UIApplication.shared.applicationState != .active { self.closeOnReturn = true }
         }
+    }
+    func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {
+        DispatchQueue.main.async { PiPSubtitles.shared.start() }
     }
     private var wasPlaying = false
     func pictureInPictureControllerWillStopPictureInPicture(_ c: AVPictureInPictureController) {
         wasPlaying = PlayerEngine.shared.isPlaying
     }
     func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+        PlayerEngine.shared.mkv?.setPiP(false)
         DispatchQueue.main.async {
             self.isActive = false
+            PiPSubtitles.shared.stop()
             self.closeOnReturn = false
             // PIP에서 앱으로 돌아올 때 재생이 멈추지 않게
             if self.wasPlaying {
@@ -85,6 +126,36 @@ final class VideoPiPHolder: NSObject, ObservableObject, AVPictureInPictureContro
     func pictureInPictureController(_ c: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         completionHandler(true)
+    }
+}
+
+// MKV 등의 PIP 조작 (재생·멈춤, 10초 이동)
+extension VideoPiPHolder: AVPictureInPictureSampleBufferPlaybackDelegate {
+    func pictureInPictureController(_ c: AVPictureInPictureController, setPlaying playing: Bool) {
+        DispatchQueue.main.async {
+            let e = PlayerEngine.shared
+            // 건너뛰기 직후 보내는 '멈춤'은 무시
+            if !playing && Date().timeIntervalSince(self.lastSkip) < 1 { return }
+            if playing != e.isPlaying { playing ? e.resume() : e.pause() }
+        }
+    }
+    func pictureInPictureControllerTimeRangeForPlayback(_ c: AVPictureInPictureController) -> CMTimeRange {
+        let d = PlayerEngine.shared.duration
+        return d > 0 ? CMTimeRange(start: .zero, duration: CMTime(seconds: d, preferredTimescale: 600)) : CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
+    }
+    func pictureInPictureControllerIsPlaybackPaused(_ c: AVPictureInPictureController) -> Bool { !PlayerEngine.shared.isPlaying }
+    func pictureInPictureController(_ c: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+    func pictureInPictureController(_ c: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            let e = PlayerEngine.shared, was = e.isPlaying
+            self.lastSkip = Date()
+            e.seek(to: e.currentTime + skipInterval.seconds) {
+                if was && !e.isPlaying { e.resume() }
+                self.lastSkip = Date()
+                self.controller?.invalidatePlaybackState()
+                completionHandler()
+            }
+        }
     }
 }
 

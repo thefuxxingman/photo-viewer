@@ -273,7 +273,8 @@ struct MKVLayerView: UIViewRepresentable {
         v.backgroundColor = .black
         v.clipsToBounds = true
         v.claim(layer)
+        VideoPiPHolder.shared.attachSample(layer)
         return v
     }
-    func updateUIView(_ v: LyricHostView, context: Context) { if v.hosted !== layer { v.claim(layer) } }
+    func updateUIView(_ v: LyricHostView, context: Context) { if v.hosted !== layer { v.claim(layer); VideoPiPHolder.shared.attachSample(layer) } }
 }

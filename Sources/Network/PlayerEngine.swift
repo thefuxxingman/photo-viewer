@@ -157,7 +157,10 @@ final class PlayerEngine: ObservableObject {
         i.kind == .video && (tryOwn.contains(i.pathData) || (i.usesMKVEngine && !actuallyMP4.contains(i.pathData)))
     }
 
-    private func closeMKV() { mkv?.stop(); mkv = nil }
+    private func closeMKV() {
+        if let m = mkv { VideoPiPHolder.shared.detachSample(m.displayLayer) }
+        mkv?.stop(); mkv = nil
+    }
 
     private func beginMKV(_ item: RemoteItem, server: ServerConfig) {
         player.pause()

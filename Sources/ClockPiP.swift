@@ -18,7 +18,7 @@ final class ClockPiP: NSObject {
     @ObservationIgnored let displayLayer = AVSampleBufferDisplayLayer()
     @ObservationIgnored private let out: AVSampleBufferVideoRenderer
     @ObservationIgnored private var pip: AVPictureInPictureController?
-    @ObservationIgnored private var waiting: NSKeyValueObservation?
+    @ObservationIgnored private var started = false
     @ObservationIgnored private var silence: AVAudioPlayer?
 
     // 아래는 q 큐에서만
@@ -56,7 +56,7 @@ final class ClockPiP: NSObject {
     // MARK: 켜고 끄기 (메인에서)
 
     private func start() {
-        message = nil
+        message = nil; started = false
         guard AVPictureInPictureController.isPictureInPictureSupported() else { message = "이 기기는 PIP를 지원하지 않아요"; return }
         isOn = true
         keepAwake()
@@ -69,20 +69,19 @@ final class ClockPiP: NSObject {
             c.requiresLinearPlayback = true      // 10초 건너뛰기 버튼 숨김
             pip = c
         }
-        guard let c = pip else { return }
-        if c.isPictureInPicturePossible { c.startPictureInPicture(); return }
-        waiting = c.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
-            DispatchQueue.main.async {
-                guard let self, self.isOn, self.waiting != nil, c.isPictureInPicturePossible else { return }
-                self.waiting = nil
-                c.startPictureInPicture()
-            }
+        tryStart(0)
+    }
+
+    /// 만들자마자 켜면 아무 반응 없이 무시되는 일이 있어서, 뜰 때까지 몇 번 다시 시도한다
+    private func tryStart(_ k: Int) {
+        guard isOn, let c = pip, !c.isPictureInPictureActive, !started else { return }
+        guard k < 10 else {
+            message = "PIP를 켜지 못했어요. 다시 눌러 주세요"
+            finish()
+            return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
-            guard let self, self.waiting != nil else { return }
-            self.message = "PIP를 켜지 못했어요. 다시 눌러 주세요"
-            self.finish()
-        }
+        if c.isPictureInPicturePossible { c.startPictureInPicture() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.tryStart(k + 1) }
     }
 
     private func stop() {
@@ -91,7 +90,6 @@ final class ClockPiP: NSObject {
     }
 
     private func finish() {
-        waiting = nil
         guard isOn else { return }
         isOn = false
         blockOthers(false)
@@ -234,9 +232,11 @@ extension ClockPiP: AVPictureInPictureSampleBufferPlaybackDelegate, AVPictureInP
     func pictureInPictureController(_ c: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
     func pictureInPictureController(_ c: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) { completionHandler() }
 
+    func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) { DispatchQueue.main.async { self.started = true } }
     func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) { DispatchQueue.main.async { self.finish() } }
     func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-        DispatchQueue.main.async { self.message = "PIP를 켜지 못했어요: \(error.localizedDescription)"; self.finish() }
+        // 다시 시도하는 중일 수 있어서 여기서 끝내지 않는다 (tryStart가 마무리)
+        DispatchQueue.main.async { self.started = false }
     }
     func pictureInPictureController(_ c: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) { completionHandler(true) }
 }
@@ -251,31 +251,27 @@ struct ClockLayerView: UIViewRepresentable {
     func updateUIView(_ v: LyricHostView, context: Context) {}
 }
 
-/// 사이드 탭의 시계 PIP 줄
-struct ClockPiPRow: View {
+/// 사이드 탭 아래 도구 자리의 시계 아이콘 (누르면 켜고 끄기, 꾹 누르면 설정)
+struct ClockPiPButton: View {
     private var clock = ClockPiP.shared
     @AppStorage(ClockPiP.tenthsKey) private var tenths = true
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 8) {
             Button { clock.toggle() } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "clock").frame(width: 24)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("시계 PIP").font(.body.weight(clock.isOn ? .semibold : .regular))
-                        if clock.isOn { Text("켜짐 · 누르면 끄기").font(.caption2).foregroundStyle(.secondary) }
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 10).padding(.vertical, 11)
-                .background(clock.isOn ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 12))
-                .foregroundStyle(clock.isOn ? Color.accentColor : Color.primary)
-                .contentShape(Rectangle())
+                Image(systemName: clock.isOn ? "clock.fill" : "clock")
+                    .font(.title3)
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(clock.isOn ? Color.white : Color.secondary)
+                    .background(clock.isOn ? Color.accentColor : Color.primary.opacity(0.06), in: .circle)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            Toggle("1/10초 표시", isOn: $tenths)
-                .font(.subheadline).foregroundStyle(.secondary)
-                .padding(.leading, 46).padding(.trailing, 12)
-            if let m = clock.message { Text(m).font(.caption).foregroundStyle(.red).padding(.leading, 46) }
+            .accessibilityLabel("시계 PIP")
+            .contextMenu {
+                Button { clock.toggle() } label: { Label(clock.isOn ? "시계 PIP 끄기" : "시계 PIP 켜기", systemImage: "clock") }
+                Toggle("1/10초 표시", isOn: $tenths)
+            }
+            if let m = clock.message { Text(m).font(.caption).foregroundStyle(.red) }
         }
     }
 }

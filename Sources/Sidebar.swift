@@ -50,6 +50,7 @@ struct SidebarOverlay: View {
     @Bindable var model = SidebarModel.shared
     @EnvironmentObject private var servers: ServerStore
     @EnvironmentObject private var engine: PlayerEngine
+    @AppStorage("sideServersHidden") private var serversHidden = false
 
     private var openWidth: CGFloat {
         if let d = model.dragX { return min(SidebarModel.width, max(0, d)) }
@@ -103,30 +104,55 @@ struct SidebarOverlay: View {
                         .buttonStyle(.plain)
                         .padding(.bottom, 10)
                     }
-                    header("사진")
-                    row("보관함", "photo.on.rectangle", on: model.section == .photos && model.tab == 0) { model.go(.photos, tab: 0) }
-                    row("즐겨찾기", "heart.fill", on: model.section == .photos && model.tab == 1) { model.go(.photos, tab: 1) }
-                    row("동영상", "video", on: model.section == .photos && model.tab == 2) { model.go(.photos, tab: 2) }
-                    row("움직이는 항목", "square.stack.3d.forward.dottedline", on: model.section == .photos && model.tab == 3) { model.go(.photos, tab: 3) }
-                    row("앨범", "rectangle.stack", on: model.section == .photos && model.tab == 4) { model.go(.photos, tab: 4) }
-                    header("네트워크").padding(.top, 14)
-                    row("FTP 서버", "externaldrive.connected.to.line.below", on: model.section == .ftp) { model.go(.ftp) }
-                    ForEach(servers.servers) { s in
-                        HStack(spacing: 8) {
-                            Image(systemName: s.useFTPS ? "lock.shield" : "server.rack").font(.caption)
-                            Text(s.displayTitle).font(.subheadline).lineLimit(1)
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 40).padding(.vertical, 3)
-                        .contentShape(Rectangle())
-                        .onTapGesture { FTPRouter.shared.pendingOpen = s; model.go(.ftp) }
+                    // 사진: 아이콘 한 줄 (누르면 바로 이동)
+                    HStack(spacing: 0) {
+                        photo("보관함", "photo.on.rectangle", 0)
+                        photo("즐겨찾기", "heart.fill", 1)
+                        photo("동영상", "video", 2)
+                        photo("움짤", "square.stack.3d.forward.dottedline", 3)
+                        photo("앨범", "rectangle.stack", 4)
                     }
-                    header("도구").padding(.top, 14)
-                    ClockPiPRow()
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 14))
+                    .padding(.bottom, 12)
+                    HStack(spacing: 0) {
+                        row("FTP 서버", "externaldrive.connected.to.line.below", on: model.section == .ftp) { model.go(.ftp) }
+                        if !servers.servers.isEmpty {
+                            Button { withAnimation(.snappy) { serversHidden.toggle() } } label: {
+                                Image(systemName: serversHidden ? "chevron.right" : "chevron.down").font(.caption.weight(.bold))
+                                    .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if !serversHidden {
+                        ForEach(servers.servers) { s in
+                            Button { FTPRouter.shared.pendingOpen = s; model.go(.ftp) } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: s.useFTPS ? "lock.shield" : "server.rack").font(.caption)
+                                    Text(s.displayTitle).font(.subheadline).lineLimit(1)
+                                    Spacer()
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 40).padding(.vertical, 7)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    FolderShortcutList().padding(.top, 12)
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 60)
+                .padding(.bottom, 12)
             }
+            // 도구: 아이콘만 작게
+            Divider()
+            HStack(spacing: 8) {
+                ClockPiPButton()
+                Spacer()
+            }
+            .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 30)
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(.regularMaterial)
@@ -134,8 +160,19 @@ struct SidebarOverlay: View {
         .shadow(color: .black.opacity(0.25), radius: 12)
     }
 
-    private func header(_ t: String) -> some View {
-        Text(t).font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 2)
+    private func photo(_ title: String, _ icon: String, _ tab: Int) -> some View {
+        let on = model.section == .photos && model.tab == tab
+        return Button { model.go(.photos, tab: tab) } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 18)).frame(height: 22)
+                Text(title).font(.system(size: 10, weight: on ? .bold : .medium)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 7)
+            .background(on ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 12))
+            .foregroundStyle(on ? Color.accentColor : Color.primary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func row(_ title: String, _ icon: String, on: Bool, action: @escaping () -> Void) -> some View {

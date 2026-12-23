@@ -188,7 +188,9 @@ final class MKVPlayer {
     private var clock = MKVAudioClock()
     private var imageFormat: CMVideoFormatDescription?
     private var audioFormat: CMAudioFormatDescription?
+    /// 화면을 안 그려도 되는 상태 (앱이 뒤에 있고 PIP도 없음)
     private var background = false
+    private var appInBack = false, pip = false
     private var lastState: (Bool, Bool)?
     private var badFrames = 0, goodFrames = 0
     private var videoDead = false
@@ -264,6 +266,14 @@ final class MKVPlayer {
         }
     }
 
+    /// PIP가 떠 있으면 앱이 뒤에 있어도 화면을 계속 푼다
+    func setPiP(_ on: Bool) {
+        q.async {
+            self.pip = on
+            if on { self.comeBack() } else if self.appInBack { self.background = true }
+        }
+    }
+
     // MARK: 시스템 알림
 
     private func observeSystem() {
@@ -276,11 +286,11 @@ final class MKVPlayer {
         #if os(iOS)
         tokens.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
             guard let self else { return }
-            self.q.async { self.background = true }
+            self.q.async { self.appInBack = true; if !self.pip { self.background = true } }
         })
         tokens.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in
             guard let self else { return }
-            self.q.async { self.comeBack() }
+            self.q.async { self.appInBack = false; self.comeBack() }
         })
         tokens.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt, AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }

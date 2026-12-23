@@ -64,6 +64,10 @@ struct BrowserView: View {
                     Label("불러오기 실패", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     Text(error).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                     Button("다시 시도") { Task { await load() } }
+                    // PC에서 폴더를 옮기거나 지웠을 때
+                    if let l = FolderLink(crumbs), FolderShortcuts.shared.favorites.contains(where: { $0.id == l.id }) || FolderShortcuts.shared.recents.contains(where: { $0.id == l.id }) {
+                        Button("사이드 탭 바로가기에서 지우기", role: .destructive) { FolderShortcuts.shared.remove(l) }.padding(.top, 6)
+                    }
                 }
             }
             Section {
@@ -98,6 +102,12 @@ struct BrowserView: View {
                     if !selecting {
                         if item.kind == .text || item.kind == .subtitle {
                             Button { opened = OpenedFile(item: item, siblings: shown, edit: true) } label: { Label("내용 고치기", systemImage: "square.and.pencil") }
+                        }
+                        if item.isDirectory {
+                            let fav = FolderShortcuts.shared.isFavorite(target.server, item.pathData)
+                            Button { FolderShortcuts.shared.toggleFavorite(crumbs + [BrowseTarget(server: target.server, pathData: item.pathData, title: item.name)]) } label: {
+                                Label(fav ? "즐겨찾기에서 빼기" : "즐겨찾기에 추가", systemImage: fav ? "star.slash" : "star")
+                            }
                         }
                         if item.isDirectory || [.audio, .video, .image].contains(item.kind) {
                             Menu {
@@ -155,6 +165,8 @@ struct BrowserView: View {
             } else {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
+                    let fav = FolderShortcuts.shared.isFavorite(target.server, target.pathData)
+                    Button { FolderShortcuts.shared.toggleFavorite(crumbs) } label: { Label(fav ? "이 폴더 즐겨찾기에서 빼기" : "이 폴더 즐겨찾기에 추가", systemImage: fav ? "star.fill" : "star") }
                     Button { selecting = true; selected = [] } label: { Label("선택", systemImage: "checkmark.circle") }
                     Button { newFolderName = ""; askNewFolder = true } label: { Label("새 폴더", systemImage: "folder.badge.plus") }
                     Divider()
@@ -230,6 +242,10 @@ struct BrowserView: View {
         } message: { Text(opError ?? "") }
         .refreshable { await load() }
         .task { if items.isEmpty { await load() } }
+        // 받아 온 폴더 썸네일을 사이드 탭 바로가기에도
+        .onChange(of: covers) { _, c in
+            for i in items where i.isDirectory { if let m = c[i.name] { FolderShortcuts.shared.sawCover(target.server, i.pathData, m) } }
+        }
         .fullScreenCover(item: $opened) { f in
             switch f.item.kind {
             case .image:
@@ -376,7 +392,7 @@ struct BrowserView: View {
         _ = try? await runBlocking { try FTPPool.shared.with(s) { c in
             if isDir { FolderCovers.remove(c, parent: dir, folderNameBytes: nb) } else { FileThumbs.removeCustom(c, file: path) }
         } }
-        if isDir { covers[folder.name] = nil } else {
+        if isDir { covers[folder.name] = nil; FolderShortcuts.shared.sawCover(s, path, nil) } else {
             thumbs[folder.name] = nil
             customThumbs[folder.name] = nil   // 자동 썸네일로 돌아감
         }
@@ -524,6 +540,7 @@ struct BrowserView: View {
     }
 
     private func tap(_ item: RemoteItem) {
+        if item.kind != .other { FolderShortcuts.shared.opened(crumbs) }
         switch item.kind {
         case .video, .audio:
             if engine.current == item { showPlayer = true; return }

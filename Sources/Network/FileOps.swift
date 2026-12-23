@@ -55,6 +55,7 @@ enum FileOps {
     private static func followLocal(_ server: ServerConfig, _ item: RemoteItem, to new: Data) {
         if item.isDirectory {
             PositionStore.moveFolder(server, from: item.pathData, to: new)
+            FolderShortcuts.follow(server, from: item.pathData, to: new)
         } else {
             LoudnessStore.rename(PlayerEngine.loudKey(server, item.pathData), PlayerEngine.loudKey(server, new))
             PositionStore.move(server, from: item.pathData, to: new)
@@ -117,6 +118,7 @@ enum FileOps {
             do {
                 if it.isDirectory {
                     try deleteTree(c, it.pathData)
+                    FolderShortcuts.deleted(server, it.pathData)
                     FolderCovers.remove(c, parent: parent(it.pathData), folderNameBytes: nameBytes(it.pathData))
                 } else {
                     try c.delete(it.pathData)
