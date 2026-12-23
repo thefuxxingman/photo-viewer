@@ -27,7 +27,7 @@ jobs:
           shot() { xcrun simctl io "$D" screenshot /tmp/$1.png >/dev/null 2>&1; sips -Z 700 -s format jpeg -s formatOptions 45 /tmp/$1.png --out /tmp/$1.jpg >/dev/null; echo "IMG $1 $(base64 -i /tmp/$1.jpg | tr -d '\n')"; }
           for m in player sample; do
             xcrun simctl launch "$D" com.besturz.pipprobe $m
-            sleep 9; shot ${m}_1front
+            sleep 10; shot ${m}_1front
             xcrun simctl launch "$D" com.apple.Preferences; sleep 5; shot ${m}_2back
             sleep 6; shot ${m}_3later
             cat "$(xcrun simctl get_app_container "$D" com.besturz.pipprobe data)/Documents/log.txt"
