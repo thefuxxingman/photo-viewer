@@ -1,6 +1,9 @@
 name: Sidebar screenshot
 on:
   workflow_dispatch:
+    inputs:
+      demo:
+        default: demoSidebar
 jobs:
   shot:
     runs-on: xcode-27
@@ -14,14 +17,15 @@ jobs:
           D=$(xcrun simctl list devices available -j | python3 -c "
           import json,sys
           d=json.load(sys.stdin)['devices']
-          c=[(k,x['udid'],x['name']) for k in d for x in d[k] if 'iOS' in k and 'iPhone' in x['name']]
+          c=[(k,x['udid'],x['name']) for k in d for x in d[k] if __import__('re').search(r'iOS-\d+-\d+$',k) and 'iPhone' in x['name'] and 'Pro' in x['name'] and 'Max' not in x['name']]
           c.sort(); print(c[-1][1])")
+          set +e; echo "device $D"; xcrun simctl list devices | grep "$D"
           xcrun simctl boot "$D"; xcrun simctl bootstatus "$D" -b | tail -1
           xcrun simctl install "$D" b/Build/Products/Debug-iphonesimulator/PhotoViewer.app
           xcrun simctl privacy "$D" grant photos com.besturz.photoviewer
           for m in light dark; do
             xcrun simctl ui "$D" appearance $m
-            xcrun simctl launch "$D" com.besturz.photoviewer demoSidebar; sleep 14
-            xcrun simctl io "$D" screenshot /tmp/$m.png >/dev/null 2>&1; sips -Z 1100 -s format jpeg -s formatOptions 55 /tmp/$m.png --out /tmp/$m.jpg >/dev/null; echo "IMG $m $(base64 -i /tmp/$m.jpg | tr -d '\n')"
+            xcrun simctl launch "$D" com.besturz.photoviewer ${{ inputs.demo || 'demoSidebar' }}; sleep 14
+            xcrun simctl io "$D" screenshot /tmp/$m.png ; sips -Z 1100 -s format jpeg -s formatOptions 55 /tmp/$m.png --out /tmp/$m.jpg >/dev/null; echo "IMG $m $(base64 -i /tmp/$m.jpg | tr -d '\n')"
             xcrun simctl terminate "$D" com.besturz.photoviewer; sleep 1
           done
