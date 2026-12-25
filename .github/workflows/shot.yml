@@ -1,6 +1,9 @@
 name: Sidebar screenshot
 on:
   workflow_dispatch:
+    inputs:
+      demo:
+        default: demoSidebar
 jobs:
   shot:
     runs-on: xcode-27
@@ -22,7 +25,7 @@ jobs:
           xcrun simctl privacy "$D" grant photos com.besturz.photoviewer
           for m in light dark; do
             xcrun simctl ui "$D" appearance $m
-            xcrun simctl launch "$D" com.besturz.photoviewer demoSidebar; sleep 14
+            xcrun simctl launch "$D" com.besturz.photoviewer ${{ inputs.demo || 'demoSidebar' }}; sleep 14
             xcrun simctl io "$D" screenshot /tmp/$m.png ; sips -Z 1100 -s format jpeg -s formatOptions 55 /tmp/$m.png --out /tmp/$m.jpg >/dev/null; echo "IMG $m $(base64 -i /tmp/$m.jpg | tr -d '\n')"
             xcrun simctl terminate "$D" com.besturz.photoviewer; sleep 1
           done

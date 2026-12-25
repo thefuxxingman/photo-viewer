@@ -585,7 +585,7 @@ func signedTime(_ d: Double) -> String {
     return s + formatTime(abs(d))
 }
 
-/// 자막 세 줄 영역: 위 두 줄분 = 지금 자막(한 줄이면 가운데, 길면 두 줄 + 자동 축소), 아래 한 줄 = 다음 자막(…생략)
+/// 자막 세 줄 영역: 위 두 줄분 = 지금 자막(자막 파일의 줄바꿈 그대로, 한 줄이면 가운데, 길면 두 줄 + 자동 축소), 아래 한 줄 = 다음 자막(…생략)
 struct SubtitleLines: View {
     let current: String
     let next: String
@@ -600,6 +600,12 @@ struct SubtitleLines: View {
     var darkBG: Bool? = nil
     /// 다음 자막 글자가 차지하는 영역 (탭 위치 판별용, "miniContent" 좌표)
     var nextRect: Binding<CGRect>? = nil
+
+    /// 줄바꿈이 있는 자막(화자 둘 등)은 그 줄 수 + 한 줄까지 (아주 긴 줄이 …로 잘리지 않게). 칸 높이는 그대로라 글씨가 줄어서 맞는다
+    private var currentLines: Int {
+        let n = current.split(separator: "\n").count
+        return n > 1 ? n + 1 : 2
+    }
 
     var body: some View {
         VStack(spacing: 2) {
@@ -616,12 +622,12 @@ struct SubtitleLines: View {
                         .transition(.opacity)
                 } else {
                     Group {
-                        if let title { Text(title) } else { SubtitleText(plain: current, oneLine: true, darkBG: darkBG) }
+                        if let title { Text(title) } else { SubtitleText(plain: current, darkBG: darkBG) }
                     }
                         .font(.system(size: fontSize, weight: .bold))
                         .foregroundStyle(color)
                         .multilineTextAlignment(.center)
-                        .lineLimit(2)
+                        .lineLimit(currentLines)
                         .minimumScaleFactor(0.45)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.opacity)

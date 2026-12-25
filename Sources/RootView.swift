@@ -47,6 +47,18 @@ struct RootView: View {
                 }
                 .onAppear { library.start(); MiniWindow.shared.update() }
                 #if targetEnvironment(simulator)
+                .overlay {
+                    if ProcessInfo.processInfo.arguments.contains("demoMini") {
+                        VStack(spacing: 14) {
+                            ForEach(["한 줄 자막", "한 줄인데 길어서 저절로 두 줄로 넘어가는 자막은 이렇게 보여요",
+                                     "- 어디 가는 거야?\n- 집에 가는 길이야", "- 짧은 줄\n- 이쪽 줄은 꽤 길어서 폭을 넘어가는데 어떻게 나오는지 보려는 아주 아주 긴 대사예요 정말로요",
+                                     "첫 줄\n둘째 줄\n셋째 줄"], id: \.self) { t in
+                                SubtitleLines(current: t, next: "- 다음 자막\n- 한 줄로").frame(width: 250).background(Color.gray.opacity(0.2))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.systemBackground))
+                    }
+                }
                 .onAppear {
                     guard ProcessInfo.processInfo.arguments.contains("demoSidebar") else { return }
                     var s = ServerConfig(); s.title = "집 PC"; s.host = "192.0.2.1"
