@@ -772,9 +772,7 @@ struct GridContent: View {
         Array(AlbumTree.recent().filter { $0 != currentAlbumID }.prefix(5).compactMap(PhotoLibrary.album))
     }
 
-    private func pathTitle(_ id: String) -> String {
-        library.tree.path(id).compactMap { PhotoLibrary.album($0)?.localizedTitle }.joined(separator: " › ")
-    }
+    private func pathTitle(_ id: String) -> String { library.pathTitle(id) }
 
     private func addSelection(to album: PHAssetCollection) {
         let ids = Array(sel.ids)

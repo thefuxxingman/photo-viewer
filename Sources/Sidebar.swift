@@ -145,6 +145,7 @@ struct SidebarOverlay: View {
             HStack(spacing: 8) {
                 ClockPiPButton()
                 Spacer()
+                SettingsTransferButton()
             }
             .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 30)
         }

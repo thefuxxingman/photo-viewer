@@ -1,5 +1,55 @@
 import Photos
 
+/// 사진 앱에서 직접(또는 다른 앱이) 만든 폴더. 안의 폴더·앨범을 사진 앱 순서 그대로 담는다
+struct AlbumFolder: Identifiable {
+    let id: String
+    let title: String
+    var folders: [AlbumFolder] = []
+    var albums: [PHAssetCollection] = []
+
+    /// 하위 폴더 것까지 모든 앨범
+    var allAlbums: [PHAssetCollection] { albums + folders.flatMap(\.allAlbums) }
+
+    /// 맨 위 폴더들 (앱이 하위 앨범을 담는 'PhotoViewer 분류'는 빼고)
+    static func topLevel(excluding root: String?) -> [AlbumFolder] {
+        let r = PHCollectionList.fetchTopLevelUserCollections(with: nil)
+        return (0..<r.count).compactMap { r.object(at: $0) as? PHCollectionList }
+            .filter { $0.localIdentifier != root }
+            .map { read($0, depth: 0) }
+    }
+
+    private static func read(_ l: PHCollectionList, depth: Int) -> AlbumFolder {
+        var f = AlbumFolder(id: l.localIdentifier, title: l.localizedTitle ?? "")
+        guard depth < 8 else { return f }
+        let r = PHCollection.fetchCollections(in: l, options: nil)
+        for i in 0..<r.count {
+            if let a = r.object(at: i) as? PHAssetCollection { f.albums.append(a) }
+            else if let s = r.object(at: i) as? PHCollectionList { f.folders.append(read(s, depth: depth + 1)) }
+        }
+        return f
+    }
+
+    func find(_ id: String) -> AlbumFolder? {
+        if self.id == id { return self }
+        for f in folders { if let x = f.find(id) { return x } }
+        return nil
+    }
+
+    /// 이 앨범이 들어 있는 폴더까지의 길
+    func path(toAlbum id: String) -> [AlbumFolder]? {
+        if albums.contains(where: { $0.localIdentifier == id }) { return [self] }
+        for f in folders { if let p = f.path(toAlbum: id) { return [self] + p } }
+        return nil
+    }
+}
+
+/// 앨범 탭의 한 칸: 앨범 또는 폴더
+enum AlbumItem: Identifiable {
+    case album(PHAssetCollection), folder(AlbumFolder)
+    var id: String { switch self { case .album(let a): a.localIdentifier; case .folder(let f): f.id } }
+    var title: String { switch self { case .album(let a): a.localizedTitle ?? ""; case .folder(let f): f.title } }
+}
+
 /// 앨범 안의 앨범 (하위 앨범).
 /// 사진 앱에는 앨범 안에 앨범을 넣을 수 없어서, 하위 앨범은 사진 앱의 'PhotoViewer 분류' 폴더 안에 일반 앨범으로 만든다.
 ///   PhotoViewer 분류/

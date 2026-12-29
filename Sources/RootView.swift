@@ -47,6 +47,21 @@ struct RootView: View {
                 }
                 .onAppear { library.start(); MiniWindow.shared.update() }
                 #if targetEnvironment(simulator)
+                .task {
+                    let args = ProcessInfo.processInfo.arguments
+                    guard args.contains("demoFolder") || args.contains("demoFolderIn") else { return }
+                    await library.demoFolder()
+                    side.tab = 4
+                }
+                .overlay {
+                    if ProcessInfo.processInfo.arguments.contains("demoSettings") {
+                        VStack(spacing: 0) {
+                            Text(SettingsTransfer.selfTest()).font(.callout).frame(maxWidth: .infinity).padding(.top, 60).padding(.bottom, 12)
+                            SettingsTransferSheet()
+                        }
+                        .background(Color(.systemBackground)).ignoresSafeArea()
+                    }
+                }
                 .overlay {
                     if ProcessInfo.processInfo.arguments.contains("demoMini") {
                         VStack(spacing: 14) {

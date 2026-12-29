@@ -23,9 +23,12 @@ jobs:
           xcrun simctl boot "$D"; xcrun simctl bootstatus "$D" -b | tail -1
           xcrun simctl install "$D" b/Build/Products/Debug-iphonesimulator/PhotoViewer.app
           xcrun simctl privacy "$D" grant photos com.besturz.photoviewer
-          for m in light dark; do
-            xcrun simctl ui "$D" appearance $m
-            xcrun simctl launch "$D" com.besturz.photoviewer ${{ inputs.demo || 'demoSidebar' }}; sleep 14
-            xcrun simctl io "$D" screenshot /tmp/$m.png ; sips -Z 1100 -s format jpeg -s formatOptions 55 /tmp/$m.png --out /tmp/$m.jpg >/dev/null; echo "IMG $m $(base64 -i /tmp/$m.jpg | tr -d '\n')"
+          # demo에 쉼표로 여러 화면을 적을 수 있다
+          for m in $(echo "${{ inputs.demo || 'demoSidebar' }}" | tr ',' ' '); do for c in light dark; do
+            [ $c = dark ] && [ "$m" != "${m#+}" ] && continue
+            xcrun simctl ui "$D" appearance $c
+            xcrun simctl launch "$D" com.besturz.photoviewer ${m#+}; sleep 12
+            n=${m#+}-$c
+            xcrun simctl io "$D" screenshot /tmp/$n.png ; sips -Z 1100 -s format jpeg -s formatOptions 55 /tmp/$n.png --out /tmp/$n.jpg >/dev/null; echo "IMG $n $(base64 -i /tmp/$n.jpg | tr -d '\n')"
             xcrun simctl terminate "$D" com.besturz.photoviewer; sleep 1
-          done
+          done; done

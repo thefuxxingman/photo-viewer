@@ -7,6 +7,7 @@ struct PhotoViewerApp: App {
     @State private var viewer = ViewerController()
 
     init() {
+        SettingsTransfer.applyPending()   // 가져온 설정은 다른 것이 읽기 전에 맨 먼저
         AudioSettings.apply(muted: true)
         NowPlayingHub.setup()
     }

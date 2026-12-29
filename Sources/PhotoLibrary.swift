@@ -231,12 +231,39 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var indexing = false
     @Published private(set) var tree = AlbumTree()
     /// 앨범 탭에 보일 앨범 (하위 앨범 제외)
-    var topAlbums: [PHAssetCollection] { albums.filter { !tree.classified.contains($0.localIdentifier) } }
+    /// 사진 앱의 폴더 (NAI Studio 프리셋 등)
+    @Published private(set) var folders: [AlbumFolder] = []
+    private var foldered: Set<String> = []
+    /// 하위 앨범도 아니고 폴더 안에 있지도 않은 앨범
+    var topAlbums: [PHAssetCollection] {
+        albums.filter { !tree.classified.contains($0.localIdentifier) && !foldered.contains($0.localIdentifier) }
+    }
+    /// 앨범 탭 첫 화면에 보일 것
+    var topItems: [AlbumItem] { topAlbums.map(AlbumItem.album) + folders.map(AlbumItem.folder) }
+
+    func folder(_ id: String) -> AlbumFolder? {
+        for f in folders { if let x = f.find(id) { return x } }
+        return nil
+    }
+
+    /// 앨범이 들어 있는 폴더들 (없으면 빈 배열)
+    func folderPath(_ albumID: String) -> [AlbumFolder] {
+        for f in folders { if let p = f.path(toAlbum: albumID) { return p } }
+        return []
+    }
+
+    /// '폴더 › 앨범 › 하위 앨범'
+    func pathTitle(_ id: String) -> String {
+        let p = tree.path(id)
+        return (folderPath(p.first ?? id).map(\.title) + p.compactMap { Self.album($0)?.localizedTitle }).joined(separator: " › ")
+    }
 
     func refreshAlbums() {
         let all = Self.fetchAlbums()
         albums = all
         tree = AlbumTree.build(albums: all)
+        folders = AlbumFolder.topLevel(excluding: AlbumTree.findRoot()?.localIdentifier)
+        foldered = Set(folders.flatMap(\.allAlbums).map(\.localIdentifier))
         refreshDiamonds()
     }
 
@@ -522,6 +549,11 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 sum.deleted.formUnion(d.deletedLocalIdentifiers)
             }
             if let d = try? change.changeDetails(for: .assetCollection),
+               !(d.insertedLocalIdentifiers.isEmpty && d.updatedLocalIdentifiers.isEmpty && d.deletedLocalIdentifiers.isEmpty) {
+                sum.collections = true
+            }
+            // 폴더를 만들거나 앨범을 폴더로 옮긴 것
+            if let d = try? change.changeDetails(for: .collectionList),
                !(d.insertedLocalIdentifiers.isEmpty && d.updatedLocalIdentifiers.isEmpty && d.deletedLocalIdentifiers.isEmpty) {
                 sum.collections = true
             }
@@ -1603,6 +1635,30 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         refreshAlbums()
         return box.id.flatMap(AlbumTree.list)
     }
+
+    #if targetEnvironment(simulator)
+    /// NAI 스튜디오가 만드는 것과 같은 모양의 폴더·앨범을 만든다 (시뮬레이터 화면 확인용)
+    func demoFolder() async {
+        guard !folders.contains(where: { $0.title == "NAI Studio 프리셋" }) else { return }
+        let r = PHAsset.fetchAssets(with: .image, options: nil)
+        let pics = (0..<min(r.count, 6)).map { r.object(at: $0) }
+        _ = await createAlbum("NAI Studio")
+        let box = Box()
+        try? await PHPhotoLibrary.shared().performChanges {
+            box.id = PHCollectionListChangeRequest.creationRequestForCollectionList(withTitle: "NAI Studio 프리셋")
+                .placeholderForCreatedCollectionList.localIdentifier
+        }
+        guard let f = box.id.flatMap(AlbumTree.list) else { return }
+        for (i, t) in ["프리셋 A", "프리셋 B", "프리셋 없음"].enumerated() {
+            try? await PHPhotoLibrary.shared().performChanges {
+                let a = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: t)
+                a.addAssets(pics.filter { p in (pics.firstIndex(of: p) ?? 0) % 3 == i } as NSArray)
+                PHCollectionListChangeRequest(for: f)?.addChildCollections([a.placeholderForCreatedAssetCollection] as NSArray)
+            }
+        }
+        refreshAlbums()
+    }
+    #endif
 
     nonisolated static func album(_ id: String) -> PHAssetCollection? {
         PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
