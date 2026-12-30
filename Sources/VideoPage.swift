@@ -46,13 +46,26 @@ final class VideoModel {
             }
         }
         guard let avAsset else { return }
+        await prepare(avAsset, compose: true)
+    }
+
+    /// 파일이나 서버 주소로 열기. compose: 이음새 없이 반복하려고 이어 붙이기 (다 받아 둔 파일만)
+    func load(url: URL, compose: Bool) async {
+        guard !loading else { return }
+        loading = true
+        let a = AVURLAsset(url: url)
+        duration = (try? await a.load(.duration).seconds) ?? 0
+        await prepare(a, compose: compose)
+    }
+
+    private func prepare(_ avAsset: AVAsset, compose: Bool) async {
         player.isMuted = isMuted
         player.automaticallyWaitsToMinimizeStalling = false
 
         // 같은 구간을 하나의 긴 타임라인에 이어 붙인다 (파일 복사가 아니라 "여기를 다시 재생" 목록).
         // 회차가 바뀔 때 영상을 새로 열지 않으므로 이음새가 생기지 않는다.
         let item: AVPlayerItem
-        if let (comp, clip) = try? await Self.repeated(avAsset) {
+        if compose, let (comp, clip) = try? await Self.repeated(avAsset) {
             item = AVPlayerItem(asset: comp)
             duration = clip
         } else {

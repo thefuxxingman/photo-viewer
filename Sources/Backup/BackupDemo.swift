@@ -2,6 +2,7 @@
 import SwiftUI
 import Photos
 import CryptoKit
+import AVFoundation
 
 /// 시뮬레이터에서 진짜 FTP 서버(같은 컴퓨터의 시험 서버)로 백업·받기·불러오기를 해 보고 결과를 적는다
 @MainActor
@@ -88,6 +89,7 @@ enum BackupDemo {
         }
         await naiTest(library, servers) { check($0, $1, $2) }
         await folderTest(library, servers) { check($0, $1, $2) }
+        await boxTest(library, servers) { check($0, $1, $2) }
         // 없는 서버
         var dead = ServerConfig(); dead.host = "127.0.0.1"; dead.port = 2199
         if let f = library.folders.first {
@@ -296,6 +298,129 @@ enum BackupDemo {
             }
             t.save()
         } catch { check("NAI 백업", false, error.localizedDescription) }
+    }
+
+    // MARK: 백업함의 별점·휴지통·동영상
+
+    /// 2초짜리 시험용 동영상
+    private static func movie() async -> Data? {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent("demo.mp4")
+        try? FileManager.default.removeItem(at: u)
+        guard let w = try? AVAssetWriter(outputURL: u, fileType: .mp4) else { return nil }
+        let i = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 480])
+        let a = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: i, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 480])
+        w.add(i); w.startWriting(); w.startSession(atSourceTime: .zero)
+        for k in 0..<60 {
+            while !i.isReadyForMoreMediaData { try? await Task.sleep(for: .milliseconds(5)) }
+            var b: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 320, 480, kCVPixelFormatType_32BGRA, nil, &b)
+            guard let b else { return nil }
+            CVPixelBufferLockBaseAddress(b, [])
+            memset(CVPixelBufferGetBaseAddress(b), Int32(60 + k * 3), CVPixelBufferGetDataSize(b))
+            CVPixelBufferUnlockBaseAddress(b, [])
+            a.append(b, withPresentationTime: CMTime(value: CMTimeValue(k), timescale: 30))
+        }
+        i.markAsFinished()
+        await w.finishWriting()
+        return try? Data(contentsOf: u)
+    }
+
+    private static func boxTest(_ library: PhotoLibrary, _ servers: ServerStore, _ check: (String, Bool, String) -> Void) async {
+        guard let s = servers.servers.first(where: { $0.useFTPS }), let t = BackupTarget.load(),
+              let al = library.folders.first(where: { $0.title == NAILabels.folderTitle })?.albums.first(where: { $0.localizedTitle == "이름표 있는 프리셋" }) else { check("백업함 준비", false, ""); return }
+        let root = t.root(s), path = [NAILabels.folderTitle, "이름표 있는 프리셋"], dir = BackupTarget.path(root, path, s)
+        let place = BoxPlace(server: s, dir: dir), marks = BoxMarks.shared
+        func ftp<T>(_ b: @escaping (FTPConnection) throws -> T) async throws -> T { try await runBlocking { try FTPPool.shared.with(s, b) } }
+        func info() async -> BackupEngine.Info? { try? await ftp { BackupEngine.readInfo($0, dir) } }
+        func entry(_ n: String) async -> BackupEngine.Info.Photo? { await info()?.photos.first { $0.name == n } }
+        func go() async -> BackupEngine {
+            library.refreshAlbums()
+            let r = library.backupRequest(album: al), e = BackupEngine.shared
+            e.start(r.jobs, all: r.all, target: t, server: s, captions: library.captions)
+            while e.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+            return e
+        }
+        do {
+            _ = await go()
+            // 외장하드에만 있는 사진과 동영상
+            let d = png(0.6, "X", char: "미나"), only = BackupName.make(date: Date(timeIntervalSince1970: 1_798_200_000), hash: String(digest(d).prefix(12)), ext: "png")
+            guard let mv = await movie() else { check("시험 동영상", false, ""); return }
+            let clip = BackupName.make(date: Date(timeIntervalSince1970: 1_798_200_100), hash: String(digest(mv).prefix(12)), ext: "mp4")
+            try await ftp { c in
+                let p = RemoteItem.childPath(parent: dir, nameBytes: Data("미나".utf8))
+                for (n, x) in [(only, d), (clip, mv)] { try c.store(RemoteItem.childPath(parent: p, nameBytes: Data(n.utf8)), data: x) }
+            }
+            var c = try await BoxContents.load(dir, server: s)
+            guard let x = c.photos.first(where: { $0.name == only }), let v = c.photos.first(where: { $0.name == clip }) else { check("백업함에 보임", false, "\(c.photos.count)"); return }
+            check("PC에서 넣은 파일도 캐릭터 폴더로 묶임", c.groups.first { $0.title == "미나" }?.photos.contains { $0.name == only } == true, "")
+            // 별점·하트·메모
+            marks.load(place, c.info, names: c.photos.map(\.name), phone: [:], library: library)
+            marks.set([x], in: place, BoxEdit(rating: 3), phone: [:], library: library)
+            marks.set([x], in: place, BoxEdit(rating: 6), phone: [:], library: library)
+            marks.set([x], in: place, BoxEdit(favorite: true), phone: [:], library: library)
+            marks.set([x], in: place, BoxEdit(caption: "메모 시험"), phone: [:], library: library)
+            var ok = await marks.settle(place)
+            var p = await entry(only)
+            check("별점·하트·메모가 외장하드에 적힘", ok && p?.rating == 6 && p?.favorite == true && p?.caption == "메모 시험" && p?.char == "미나", "\(String(describing: p))")
+            // 아이폰에도 있는 사진은 양쪽 다
+            let ids = BackupRestore.assetIDs(al).filter { NAILabels.all[$0] == nil }
+            let a = ids[0], b = ids[1]
+            guard let an = BackupIndex.shared[a]?.name, let bn = BackupIndex.shared[b]?.name, let ai = c.photos.first(where: { $0.name == an }) else { check("아이폰 사진", false, ""); return }
+            marks.set([ai], in: place, BoxEdit(rating: 4, favorite: true), phone: [BackupName.hash(an)!: [a]], library: library)
+            ok = await marks.settle(place)
+            try? await Task.sleep(for: .seconds(1))
+            let pa = PHAsset.fetchAssets(withLocalIdentifiers: [a], options: nil).firstObject
+            p = await entry(an)
+            check("아이폰 사진도 함께 바뀜", ok && pa?.rating.rawValue == 4 && pa?.isFavorite == true && p?.rating == 4, "\(String(describing: pa?.rating.rawValue)) \(String(describing: p?.rating))")
+            // 아이폰의 💎도 백업되고, 외장하드에만 있는 것의 별점은 남는다
+            await library.setRating(ids: [b], 6)
+            let e = await go()
+            p = await entry(only)
+            let pb = await entry(bn)
+            check("💎 백업, 외장하드 별점 유지", e.fails.isEmpty && pb?.rating == 6 && p?.rating == 6 && p?.caption == "메모 시험", "\(String(describing: pb?.rating)) \(String(describing: p?.rating)) \(e.fails.first ?? "")")
+            // 다시 읽으면 그대로 보임
+            c = try await BoxContents.load(dir, server: s)
+            marks.load(place, c.info, names: c.photos.map(\.name), phone: [:], library: library)
+            check("필터", c.photos.filter { BoxFilter.match($0, marks.mark(place, $0.name), { var f = GridFilter(); f.ratings = [6]; return f }()) }.count == 2
+                  && c.photos.filter { BoxFilter.match($0, marks.mark(place, $0.name), { var f = GridFilter(); f.media = [.video]; return f }()) }.map(\.name) == [clip], "")
+            // 휴지통으로 옮겼다가 되돌리기
+            let trash = [BoxTrash.folder] + path, tdir = BackupTarget.path(root, trash, s)
+            try await BoxTrash.transfer([x], live: c.live, from: path, to: trash, root: root, server: s)
+            var tc = try await BoxContents.load(tdir, server: s)
+            c = try await BoxContents.load(dir, server: s)
+            check("휴지통으로 옮김", tc.photos.map(\.name) == [only] && tc.groups.first?.title == "미나" && tc.info?.photos.first?.rating == 6 && !c.photos.contains { $0.name == only }, "\(tc.photos.count)")
+            _ = await go()
+            c = try await BoxContents.load(dir, server: s)
+            check("백업해도 휴지통은 그대로", !c.photos.contains { $0.name == only }, "")
+            try await BoxTrash.transfer(tc.photos, live: tc.live, from: trash, to: path, root: root, server: s)
+            c = try await BoxContents.load(dir, server: s)
+            p = await entry(only)
+            let gone = try await ftp { try $0.dirExists(BackupTarget.path(root, [BoxTrash.folder], s)) }
+            check("되돌리면 별점까지 그대로", c.photos.contains { $0.name == only } && p?.rating == 6 && p?.char == "미나" && !gone, "휴지통 남음 \(gone)")
+            // 갤러리로 불러오면 💎도
+            let r = try await BackupRestore.run([c.photos.first { $0.name == only }!], live: c.live, info: c.info, chars: c.chars, path: [NAILabels.folderTitle, "💎 시험"], server: s, library: library)
+            library.refreshAlbums()
+            let ra = library.folders.first { $0.title == NAILabels.folderTitle }?.albums.first { $0.localizedTitle == "💎 시험" }.map(BackupRestore.assetIDs)?.last
+            check("불러오면 💎도 돌아옴", r.added == 1 && ra.map { Diamonds.shared.ids.contains($0) } == true, "")
+            // 서버가 꺼져 있으면 기기에 남겨 둠
+            var dead = ServerConfig(); dead.host = "127.0.0.1"; dead.port = 2199
+            let dp = BoxPlace(server: dead, dir: dir)
+            marks.set([x], in: dp, BoxEdit(rating: 2), phone: [:], library: library)
+            for _ in 0..<150 where marks.waiting(dp) == 0 { try? await Task.sleep(for: .milliseconds(200)) }
+            check("연결이 안 되면 남겨 둠", marks.waiting(dp) == 1 && marks.mark(dp, only).rating == 2, "")
+            // 동영상
+            let (u, whole) = try await BoxMedia.open(v, server: s)
+            for (n, w) in [("받아서", whole), ("서버에서 바로", false)] {
+                try LocalStreamServer.shared.ensureRunning()
+                let m = VideoModel()
+                m.setMuted(true)
+                await m.load(url: w ? u : LocalStreamServer.shared.register(v, server: s), compose: w)
+                m.play()
+                for _ in 0..<50 where m.time < 0.3 { try? await Task.sleep(for: .milliseconds(100)) }
+                check("동영상 재생 (\(n))", m.ready && m.time >= 0.3 && abs(m.duration - 2) < 0.1, String(format: "길이 %.2f 위치 %.2f", m.duration, m.time))
+                m.pause(); m.closed()
+            }
+        } catch { check("백업함", false, error.localizedDescription) }
     }
 
     // MARK: 앨범 제목이 바뀐 뒤의 서버 폴더

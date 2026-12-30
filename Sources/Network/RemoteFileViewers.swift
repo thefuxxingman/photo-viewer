@@ -177,21 +177,26 @@ struct RemoteImageViewer: View {
     }
 }
 
-private struct RemoteImagePage: View {
+struct RemoteImagePage: View {
     let item: RemoteItem
     let server: ServerConfig
     let isCurrent: Bool
     var onTap: () -> Void
     var onZoom: (Bool) -> Void
+    /// 원본을 받는 동안 보여 줄 작은 그림
+    var placeholder: UIImage? = nil
+    var speed: Double = 1
+    var onStats: ((Double, Double, Int, AnimDiag) -> Void)? = nil
     @State private var image: UIImage?
     @State private var anim: NSData?
     @State private var error: String?
 
     var body: some View {
         ZStack {
-            if let image {
-                ZoomableImage(image: image, animatedData: anim, playing: isCurrent && anim != nil,
-                              resetZoom: !isCurrent, onTap: onTap, onZoomChange: { if isCurrent { onZoom($0) } })
+            if let shown = image ?? (error == nil ? placeholder : nil) {
+                ZoomableImage(image: shown, animatedData: anim, playing: isCurrent && anim != nil,
+                              resetZoom: !isCurrent, onTap: onTap, onZoomChange: { if isCurrent { onZoom($0) } }, speed: speed, onStats: onStats)
+                if image == nil { ProgressView().tint(.white).padding(10).background(.black.opacity(0.35), in: .circle) }
             } else if let error {
                 VStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle").font(.title)

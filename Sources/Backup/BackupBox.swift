@@ -158,7 +158,7 @@ enum BackupRestore {
                     if let v = pairs[it.baseName] { req.addResource(with: .pairedVideo, fileURL: v, options: nil) }
                     if let d = m?.date ?? BackupName.date(it.name) { req.creationDate = d }
                     if m?.favorite == true { req.isFavorite = true }
-                    if let r = m?.rating, let v = PHAsset.Rating(rawValue: r) { req.rating = v }
+                    if let r = m?.rating, let v = PHAsset.Rating(rawValue: min(r, 5)) { req.rating = v }
                     if let c = m?.caption { req.caption = c }
                     if let h = req.placeholderForCreatedAsset { holders.append(h); made.ids.append(h.localIdentifier) }
                 }
@@ -168,6 +168,8 @@ enum BackupRestore {
             for (k, i) in part.enumerated() where k < made.ids.count {
                 BackupIndex.shared.set(made.ids[k], .init(name: need[i].name, size: need[i].size ?? -1, live: live[need[i].baseName]?.name))
             }
+            let gems = part.enumerated().filter { $0.offset < made.ids.count && meta[need[$0.element].name]?.rating == 6 }.map { made.ids[$0.offset] }
+            if !gems.isEmpty { await library.setRating(ids: gems, 6) }
             added += part.count
         }
         BackupIndex.shared.flush()

@@ -57,8 +57,9 @@ struct RootView: View {
                 }
                 .overlay {
                     let args = ProcessInfo.processInfo.arguments
-                    if args.contains("demoBox") || args.contains("demoBoxPick"), let t = BackupTarget.load(), let s = servers.servers.first(where: { $0.id == t.server }) {
-                        let nai = ["NAI Studio 프리셋"] + (args.contains("demoBoxPick") ? ["이름표 있는 프리셋"] : [])
+                    let inside = ["demoBoxPick", "demoBoxView", "demoBoxVideo"].contains { args.contains($0) }
+                    if args.contains("demoBox") || inside, let t = BackupTarget.load(), let s = servers.servers.first(where: { $0.id == t.server }) {
+                        let nai = ["NAI Studio 프리셋"] + (inside ? ["이름표 있는 프리셋"] : [])
                         BackupBoxScreen(route: (1...nai.count).map { BoxRoute(dir: BackupTarget.path(t.root(s), Array(nai.prefix($0)), s), path: Array(nai.prefix($0))) })
                             .background(Color(.systemBackground))
                     }

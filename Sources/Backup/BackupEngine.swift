@@ -392,7 +392,7 @@ final class BackupEngine {
         }
         if flag.stopped { throw BackupStopped() }
         do {
-            try await Self.writeInfo(assets, album: j.id, chars: known, byChar: byChar, shelf: shelf, captions: captions, dir: dir, server: server)
+            try await Self.writeInfo(assets, album: j.id, diamonds: Diamonds.shared.ids, chars: known, byChar: byChar, shelf: shelf, captions: captions, dir: dir, server: server)
         } catch {
             fails.append("'\(j.title)' 앨범의 순서 기록을 저장하지 못했어요. 다시 백업하면 돼요. (\(error.localizedDescription))")
         }
@@ -605,8 +605,26 @@ final class BackupEngine {
 
     // MARK: 앨범 정보 (불러올 때 날짜·메모·순서를 되살리려고)
 
-    struct Info: Codable {
-        struct Photo: Codable {
+    /// 순서 기록을 읽어서 고쳐 쓰는 동안 다른 작업이 끼어들지 않게
+    nonisolated static let infoLock = NSLock()
+
+    /// 순서 기록 고치기 (없으면 새로 만든다)
+    nonisolated static func editInfo(_ dir: Data, server: ServerConfig, _ change: @escaping @Sendable (inout Info) -> Void) async throws {
+        try await runBlocking {
+            try infoLock.withLock {
+                try FTPPool.shared.with(server, lane: .backup) { c in
+                    guard try c.dirExists(dir) else { throw FTPError("폴더가 없어요") }
+                    var i = try readInfoToUpdate(c, dir) ?? Info()
+                    change(&i)
+                    try putInfo(c, dir, i)
+                }
+            }
+        }
+    }
+
+    struct Info: Codable, Sendable {
+        struct Photo: Codable, Sendable {
+            /// rating: 1~5, 6 = 💎
             var name: String; var date: Date?; var favorite: Bool?; var rating: Int?; var caption: String?
             var char: String?      // 캐릭터
             var folder: String?    // 들어 있는 캐릭터 폴더
@@ -654,7 +672,7 @@ final class BackupEngine {
         return nil
     }
 
-    nonisolated private static func writeInfo(_ assets: [PHAsset], album: String, chars: [String: String], byChar: Bool, shelf: Shelf,
+    nonisolated private static func writeInfo(_ assets: [PHAsset], album: String, diamonds: Set<String>, chars: [String: String], byChar: Bool, shelf: Shelf,
                                               captions: [String: String], dir: Data, server: ServerConfig) async throws {
         let mine = assets.compactMap { a -> Info.Photo? in
             let id = a.localIdentifier
@@ -662,10 +680,10 @@ final class BackupEngine {
             var c: String?
             if byChar { c = chars[id] ?? e.char; if c?.isEmpty == true { c = nil } }
             return .init(name: e.name, date: a.creationDate, favorite: a.isFavorite ? true : nil,
-                         rating: a.rating.rawValue > 0 ? Int(a.rating.rawValue) : nil, caption: captions[id],
+                         rating: diamonds.contains(id) ? 6 : a.rating.rawValue > 0 ? Int(a.rating.rawValue) : nil, caption: captions[id],
                          char: c, folder: shelf.spot(e.name).map(\.folder), size: e.size)
         }
-        try await runBlocking {
+        try await runBlocking { try infoLock.withLock {
             try FTPPool.shared.with(server, lane: .backup) { c in
                 let old = try readInfoToUpdate(c, dir)
                 let have = Set(mine.map(\.name))
@@ -684,7 +702,7 @@ final class BackupEngine {
                 info.album = album
                 try putInfo(c, dir, info)
             }
-        }
+        } }
     }
 
     /// 순서 기록 쓰기: 임시 이름으로 올려 크기를 확인하고 바꾼다

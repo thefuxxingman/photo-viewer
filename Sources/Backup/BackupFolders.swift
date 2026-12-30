@@ -147,7 +147,7 @@ enum FolderTidy {
         let to = BackupTarget.path(root, job.path, server), title = job.path.last ?? "", name = path.last ?? ""
         let what = name == title ? "'\(title)' 폴더를 옮김" : "'\(name)' → '\(title)'"
         guard from != to else { return nil }
-        return try with(server) { c in
+        return try BackupEngine.infoLock.withLock { try with(server) { c in
             guard try c.dirExists(from) else { return nil }
             if try !c.dirExists(to) {
                 try parents(c, job.path, root, server)
@@ -159,7 +159,7 @@ enum FolderTidy {
             if !r.removed { OldFolder.keep(OldFolder.key(path, job.id)) }      // 다음부터는 같은 폴더로 또 헛돌지 않게
             return what + " (합침" + (r.dup > 0 ? ", 똑같은 파일 \(r.dup)개는 하나만 남김" : "") + ")"
                 + (r.removed ? "" : ". 옛 폴더에 남은 파일이 있어서 폴더는 그대로 뒀어요")
-        }
+        } }
     }
 
     private struct File { var folder: String; var name: String; var size: Int64?; var path: Data }
@@ -176,7 +176,7 @@ enum FolderTidy {
         return (files, dirs)
     }
 
-    private static func digest(_ c: FTPConnection, _ path: Data, _ flag: StopFlag) throws -> SHA256.Digest {
+    static func digest(_ c: FTPConnection, _ path: Data, _ flag: StopFlag) throws -> SHA256.Digest {
         var sha = SHA256()
         guard try c.retrieve(path, offset: 0, handler: { sha.update(bufferPointer: UnsafeRawBufferPointer($0)); return !flag.stopped }) else { throw BackupStopped() }
         return sha.finalize()
@@ -226,7 +226,15 @@ enum FolderTidy {
             try BackupEngine.putInfo(c, to, info)
         }
         guard left == 0 else { return (dup, false) }
-        // 비게 된 옛 폴더 치우기 (빈 폴더만 지워진다)
+        return (dup, try sweep(c, from, root: root))
+    }
+
+    /// 사진이 하나도 안 남은 폴더 치우기. 기록 파일 말고 다른 것이 남아 있으면 건드리지 않고 false
+    static func sweep(_ c: FTPConnection, _ from: Data, root: Data) throws -> Bool {
+        guard try c.dirExists(from) else { return true }
+        let left = try read(c, from)
+        guard left.files.isEmpty else { return false }
+        for d in left.dirs where try !c.list(d.pathData).isEmpty { return false }
         let meta = BackupEngine.infoPath(from)
         if try c.dirExists(meta.folder) {
             for f in try c.list(meta.folder) where !f.isDirectory && ["album.json", "album.old.json", "album.json" + BackupName.partSuffix].contains(f.name) { try c.delete(f.pathData) }
@@ -237,7 +245,7 @@ enum FolderTidy {
             _ = try c.send("CWD", root)
             do { try c.removeDir(d); return true } catch { if c.isBroken { throw error }; return false }
         }
-        for d in src.dirs.map(\.pathData) + [meta.folder] { _ = try drop(d) }
-        return (dup, try drop(from))
+        for d in left.dirs.map(\.pathData) + [meta.folder] { _ = try drop(d) }
+        return try drop(from)
     }
 }

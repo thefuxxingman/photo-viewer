@@ -379,67 +379,13 @@ struct ViewerHost: View {
     // MARK: 별점 모드
 
     private var ratingHeader: some View {
-        HStack(spacing: 4) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("별점 모드").font(.caption.weight(.bold))
-                Text(assets.count == 0 ? "남은 항목 없음" : "\((position ?? 0) + 1) / \(assets.count)")
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            .padding(.leading, 12)
-            Button { rmFilterShown = true } label: {
-                Image(systemName: rmPrefs.filter.isActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .font(.title3).frame(width: 40, height: 40)
-            }
-            Button { endRatingMode() } label: {
-                Text("끝내기").font(.subheadline.weight(.semibold)).padding(.horizontal, 10).frame(height: 40)
-            }
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        RatingModeHeader(position: position ?? 0, count: assets.count, filtering: rmPrefs.filter.isActive,
+                         onFilter: { rmFilterShown = true }, onEnd: endRatingMode)
     }
 
     private var ratingBar: some View {
-        let level = current.map { ratingOverrides[$0.localIdentifier] ?? Diamonds.shared.level($0) } ?? 0
-        return VStack(spacing: 6) {
-            if let rmNotice {
-                Text(rmNotice).font(.caption.weight(.semibold))
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .glassEffect(.regular, in: .capsule)
-                    .transition(.opacity)
-            }
-            HStack(spacing: 2) {
-                rmNav("chevron.left") { step(-1) }.disabled((position ?? 0) <= 0)
-                ForEach(1...6, id: \.self) { n in
-                    Button { rate(n) } label: {
-                        Group {
-                            if n == 6 { Text("💎") } else {
-                                HStack(spacing: 1) {
-                                    Image(systemName: "star.fill").font(.caption)
-                                    Text("\(n)").font(.subheadline.weight(.bold).monospacedDigit())
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(level == n ? Color.black : Color.primary)
-                        .background(level == n ? (n == 6 ? Color.cyan : Color.yellow) : Color.clear, in: Capsule())
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(PressStyle())
-                }
-                rmNav("chevron.right") { step(1) }.disabled((position ?? 0) >= assets.count - 1)
-            }
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            .glassEffect(.regular, in: Capsule())
-            .padding(.horizontal, 10)
-        }
-        .animation(.easeOut(duration: 0.2), value: rmNotice)
-    }
-
-    private func rmNav(_ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.body.weight(.bold)).frame(width: 36, height: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(PressStyle())
+        RatingModeBar(level: current.map { ratingOverrides[$0.localIdentifier] ?? Diamonds.shared.level($0) } ?? 0, notice: rmNotice,
+                      canBack: (position ?? 0) > 0, canNext: (position ?? 0) < assets.count - 1, onStep: step, onRate: rate)
     }
 
     private func step(_ d: Int) {
@@ -1026,5 +972,79 @@ struct RatingControl: View {
                 .onLongPressGesture(minimumDuration: 0.45) { onLongPress?() }
             }
         }
+    }
+}
+
+/// 별점 모드 위쪽: 몇 번째인지 · 필터 · 끝내기 (사진 보관함과 백업함이 함께 쓴다)
+struct RatingModeHeader: View {
+    let position: Int, count: Int, filtering: Bool
+    let onFilter: () -> Void, onEnd: () -> Void
+    var body: some View {
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("별점 모드").font(.caption.weight(.bold))
+                Text(count == 0 ? "남은 항목 없음" : "\(position + 1) / \(count)")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .padding(.leading, 12)
+            Button(action: onFilter) {
+                Image(systemName: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .font(.title3).frame(width: 40, height: 40)
+            }
+            Button(action: onEnd) {
+                Text("끝내기").font(.subheadline.weight(.semibold)).padding(.horizontal, 10).frame(height: 40)
+            }
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
+
+/// 별점 모드 아래쪽: 앞뒤로 가기 · 한 번 탭으로 매기기
+struct RatingModeBar: View {
+    let level: Int, notice: String?, canBack: Bool, canNext: Bool
+    let onStep: (Int) -> Void, onRate: (Int) -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let notice {
+                Text(notice).font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .glassEffect(.regular, in: .capsule)
+                    .transition(.opacity)
+            }
+            HStack(spacing: 2) {
+                nav("chevron.left") { onStep(-1) }.disabled(!canBack)
+                ForEach(1...6, id: \.self) { n in
+                    Button { onRate(n) } label: {
+                        Group {
+                            if n == 6 { Text("💎") } else {
+                                HStack(spacing: 1) {
+                                    Image(systemName: "star.fill").font(.caption)
+                                    Text("\(n)").font(.subheadline.weight(.bold).monospacedDigit())
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(level == n ? Color.black : Color.primary)
+                        .background(level == n ? (n == 6 ? Color.cyan : Color.yellow) : Color.clear, in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressStyle())
+                }
+                nav("chevron.right") { onStep(1) }.disabled(!canNext)
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .glassEffect(.regular, in: Capsule())
+            .padding(.horizontal, 10)
+        }
+        .animation(.easeOut(duration: 0.2), value: notice)
+    }
+
+    private func nav(_ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.body.weight(.bold)).frame(width: 36, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
     }
 }
