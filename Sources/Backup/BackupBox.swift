@@ -124,7 +124,7 @@ enum BackupRestore {
     /// 받은 파일을 원래 앨범으로 넣는다. 이미 이 기기에 있는 사진은 새로 만들지 않고 앨범에만 넣는다
     /// - path: 백업에서의 폴더 길 (마지막이 앨범)
     @MainActor
-    static func run(_ items: [RemoteItem], live: [String: RemoteItem], info: BackupEngine.Info?, path: [String],
+    static func run(_ items: [RemoteItem], live: [String: RemoteItem], info: BackupEngine.Info?, chars: [String: String] = [:], path: [String],
                     server: ServerConfig, library: PhotoLibrary) async throws -> (added: Int, had: Int) {
         guard let album = try await album(path, library: library) else { throw FTPError("앨범을 만들지 못했어요") }
         // 이 기기에 이미 있는 것
@@ -135,11 +135,7 @@ enum BackupRestore {
             if let a = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).firstObject { have.append(a.localIdentifier) } else { need.append(it) }
         }
         if !have.isEmpty {
-            let inAlbum = Set(assetIDs(album))
-            let miss = PHAsset.fetchAssets(withLocalIdentifiers: have.filter { !inAlbum.contains($0) }, options: nil)
-            if miss.count > 0 {
-                try await PHPhotoLibrary.shared().performChanges { PHAssetCollectionChangeRequest(for: album)?.addAssets(miss) }
-            }
+            try await put(have.map { ($0, BackupIndex.shared[$0].flatMap { chars[$0.name] }) }, into: album)
         }
         guard !need.isEmpty else { return (0, have.count) }
         let extra = need.compactMap { live[$0.baseName] }
@@ -166,8 +162,9 @@ enum BackupRestore {
                     if let c = m?.caption { req.caption = c }
                     if let h = req.placeholderForCreatedAsset { holders.append(h); made.ids.append(h.localIdentifier) }
                 }
-                PHAssetCollectionChangeRequest(for: album)?.addAssets(holders as NSArray)
+                if chars.isEmpty { PHAssetCollectionChangeRequest(for: album)?.addAssets(holders as NSArray) }
             }
+            if !chars.isEmpty { try await put(zip(made.ids, part).map { ($0, chars[need[$1].name]) }, into: album) }
             for (k, i) in part.enumerated() where k < made.ids.count {
                 BackupIndex.shared.set(made.ids[k], .init(name: need[i].name, size: need[i].size ?? -1, live: live[need[i].baseName]?.name))
             }
@@ -175,6 +172,40 @@ enum BackupRestore {
         }
         BackupIndex.shared.flush()
         return (added, have.count)
+    }
+
+    /// 앨범에 넣기. 캐릭터를 알면 그 캐릭터 무리의 맨 뒤에 끼워 넣는다 (이름표가 있으면 이름표를 기준으로)
+    private static func put(_ items: [(id: String, char: String?)], into album: PHAssetCollection) async throws {
+        let fetch = PHAsset.fetchAssets(in: album, options: nil)
+        let old = (0..<fetch.count).map { fetch.object(at: $0).localIdentifier }
+        let have = Set(old)
+        let new = items.filter { !have.contains($0.id) }
+        guard !new.isEmpty else { return }
+        let labels = NAILabels.all
+        var key: [String: String] = [:]
+        // 지금 앨범에 있는 것들의 캐릭터: 이름표로, 없으면 백업 기록으로
+        var cur: String?
+        for id in old {
+            if let c = labels[id] { cur = c }
+            key[id] = labels[id] ?? cur ?? BackupIndex.shared[id]?.char ?? "?"
+        }
+        var add: [String] = []
+        for x in new {
+            let c = x.char ?? ""
+            // 이 앨범에 처음 들어오는 캐릭터면 이름표도 함께
+            if !c.isEmpty, !key.values.contains(c), let l = NAILabels.asset(for: c), !have.contains(l) { key[l] = c; add.append(l) }
+            key[x.id] = c
+            add.append(x.id)
+        }
+        let list = NAILabels.place(add, into: old) { key[$0] ?? "?" }
+        let want = Set(add)
+        var byID: [String: PHAsset] = [:]
+        PHAsset.fetchAssets(withLocalIdentifiers: add, options: nil).enumerateObjects { a, _, _ in byID[a.localIdentifier] = a }
+        let pairs = list.enumerated().filter { want.contains($0.element) }.compactMap { p in byID[p.element].map { (p.offset, $0) } }
+        guard pairs.count == want.count else { throw FTPError("앨범에 넣을 사진을 찾지 못했어요") }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest(for: album, assets: fetch)?.insertAssets(pairs.map(\.1) as NSArray, at: IndexSet(pairs.map(\.0)))
+        }
     }
 
     static func assetIDs(_ album: PHAssetCollection) -> [String] {

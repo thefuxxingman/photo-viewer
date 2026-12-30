@@ -8,7 +8,7 @@ import CryptoKit
 enum BackupDemo {
     static func run(_ library: PhotoLibrary, _ servers: ServerStore) async {
         var out: [String] = []
-        func check(_ n: String, _ ok: Bool, _ more: String = "") { out.append((ok ? "통과 " : "실패 ") + n + (more.isEmpty ? "" : " — " + more)); print("TEST", out.last!) }
+        func check(_ n: String, _ ok: Bool, _ more: String = "") -> Void { out.append((ok ? "통과 " : "실패 ") + n + (more.isEmpty ? "" : " — " + more)); print("TEST", out.last!) }
         await library.demoFolder()
         library.refreshAlbums()
         for (port, tls) in [(2121, false), (2122, true)] {
@@ -86,6 +86,7 @@ enum BackupDemo {
                 check("\(tag) 올리다 멈춰도 연결 정상", r.1)
             } catch { check("\(tag) 큰 파일", false, error.localizedDescription) }
         }
+        await naiTest(library, servers) { check($0, $1, $2) }
         // 없는 서버
         var dead = ServerConfig(); dead.host = "127.0.0.1"; dead.port = 2199
         if let f = library.folders.first {
@@ -98,6 +99,136 @@ enum BackupDemo {
         out.append("끝")
         let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         try? out.joined(separator: "\n").write(to: doc.appendingPathComponent("backup-test.txt"), atomically: true, encoding: .utf8)
+    }
+
+    // MARK: NAI 스튜디오 앨범 (이름표·캐릭터 순서)
+
+    /// 시험용 PNG: 색과 NAI 스튜디오 표시(캐릭터)
+    private static func png(_ hue: CGFloat, _ text: String, char: String?) -> Data {
+        let r = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 400), format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }())
+        let d = r.pngData { c in
+            UIColor(hue: hue, saturation: 0.45, brightness: 0.9, alpha: 1).setFill(); c.fill(CGRect(x: 0, y: 0, width: 300, height: 400))
+            (text as NSString).draw(at: CGPoint(x: 30, y: 160), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 60), .foregroundColor: UIColor.white])
+        }
+        guard let char, let json = try? JSONEncoder().encode(["char": char, "preset": "시험"]) else { return d }
+        var typed = Data("iTXtNAIStudio".utf8); typed.append(contentsOf: [0, 0, 0, 0, 0]); typed.append(json)
+        var crc: UInt32 = 0xFFFFFFFF
+        for b in typed { crc ^= UInt32(b); for _ in 0..<8 { crc = crc & 1 == 1 ? (crc >> 1) ^ 0xEDB88320 : crc >> 1 } }
+        crc = ~crc
+        func be(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24 & 255), UInt8(v >> 16 & 255), UInt8(v >> 8 & 255), UInt8(v & 255)] }
+        var out = Data(d.dropLast(12))
+        out.append(contentsOf: be(UInt32(typed.count - 4))); out.append(typed); out.append(contentsOf: be(crc)); out.append(d.suffix(12))
+        return out
+    }
+
+    private final class IDs: @unchecked Sendable { var v: [String] = [] }
+
+    private static func save(_ items: [(Data, String?, Date)]) async -> [String] {
+        let box = IDs()
+        try? await PHPhotoLibrary.shared().performChanges {
+            for (d, name, date) in items {
+                let q = PHAssetCreationRequest.forAsset(), o = PHAssetResourceCreationOptions()
+                o.originalFilename = name
+                q.addResource(with: .photo, data: d, options: o); q.creationDate = date
+                if let p = q.placeholderForCreatedAsset { box.v.append(p.localIdentifier) }
+            }
+        }
+        return box.v
+    }
+
+    private static func album(_ title: String, _ ids: [String], in folder: String) async -> PHAssetCollection? {
+        let box = IDs()
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var by: [String: PHAsset] = [:]; assets.enumerateObjects { a, _, _ in by[a.localIdentifier] = a }
+        try? await PHPhotoLibrary.shared().performChanges {
+            let q = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+            q.addAssets(ids.compactMap { by[$0] } as NSArray)
+            box.v = [q.placeholderForCreatedAssetCollection.localIdentifier]
+            if let f = AlbumTree.list(folder) { PHCollectionListChangeRequest(for: f)?.addChildCollections([q.placeholderForCreatedAssetCollection] as NSArray) }
+        }
+        return box.v.first.flatMap(PhotoLibrary.album)
+    }
+
+    static func naiTest(_ library: PhotoLibrary, _ servers: ServerStore, _ check: (String, Bool, String) -> Void) async {
+        guard let f = library.folders.first(where: { $0.title == NAILabels.folderTitle }), let s = servers.servers.first(where: { $0.useFTPS }) else { check("NAI 준비", false, ""); return }
+        let t0 = Date(timeIntervalSince1970: 1_798_000_000), old = Date(timeIntervalSince1970: 978_307_200)
+        func at(_ k: Int) -> Date { t0.addingTimeInterval(Double(k) * 60) }
+        let A = "미나", B = "하루/카", C = "소라"
+        // 앨범 순서는 캐릭터별이고 날짜는 섞여 있다
+        let ph = await save([(png(0.1, "A1", char: A), nil, at(5)), (png(0.12, "A2", char: A), nil, at(1)),
+                             (png(0.5, "B1", char: B), nil, at(3)), (png(0.52, "B2", char: B), nil, at(7)), (png(0.54, "B3", char: B), nil, at(2)),
+                             (png(0.8, "C1", char: nil), nil, at(4))])
+        let lb = await save([(png(0, A, char: nil), "이름표 미나.png", old), (png(0, B, char: nil), "이름표 하루／카.png", old), (png(0, C, char: nil), "이름표 소라.png", old)])
+        guard ph.count == 6, lb.count == 3 else { check("NAI 시험 사진", false, "\(ph.count) \(lb.count)"); return }
+        _ = await album(NAILabels.albumTitle, lb, in: f.id)
+        guard let al = await album("이름표 있는 프리셋", [lb[0], ph[0], ph[1], lb[1], ph[2], ph[3], ph[4], lb[2], ph[5]], in: f.id),
+              let plain = await album("이름표 없는 프리셋", Array(ph[0..<5]), in: f.id) else { check("NAI 앨범", false, ""); return }
+        library.refreshAlbums()
+        check("이름표 알아보기", Set(NAILabels.all.values) == [A, "하루／카", C], NAILabels.all.values.sorted().joined(separator: ","))
+        check("이름표 앨범 숨김", library.folders.first { $0.id == f.id }?.albums.contains { $0.localizedTitle == NAILabels.albumTitle } == false && !library.topAlbums.contains { $0.localizedTitle == NAILabels.albumTitle }, "")
+        var pf = ViewPrefs(); pf.sort = .custom
+        func q(_ src: Source, _ p: ViewPrefs, _ ix: MetaIndex? = nil) -> AssetList { PhotoLibrary.query(source: src, prefs: p, searchIDs: nil, albumedIDs: nil, animatedIDs: [], sizes: [:], index: ix) }
+        let g = q(.album(al.localIdentifier), pf)
+        check("앨범 화면 제목 줄", g.sections.map(\.title) == ["미나 · 2장", "하루／카 · 3장", "소라 · 1장"] && g.ids == ph, g.sections.map(\.title).joined(separator: ", "))
+        pf.sort = .newest
+        let n = q(.album(al.localIdentifier), pf), whole = q(.all, pf)
+        check("다른 정렬·보관함에 이름표 없음", n.count == 6 && !whole.ids.contains { lb.contains($0) }, "")
+        // 백업: 예전 방식(한 폴더)으로 올린 뒤 새 방식으로
+        let t = BackupTarget(server: s.id, folder: "NAI 시험")
+        func go(_ a: PHAssetCollection, flat: Bool = false) async -> BackupEngine {
+            BackupEngine.Job.flat = flat
+            let e = BackupEngine.shared
+            e.start(library.backupRequest(album: a).jobs, target: t, server: s, captions: [:])
+            while e.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+            BackupEngine.Job.flat = false
+            return e
+        }
+        func names(_ c: BoxContents) -> [String] { c.groups.map { "\($0.title):\($0.photos.count)" } }
+        func dir(_ a: PHAssetCollection) -> Data { BackupTarget.path(t.root(s), [BackupName.folder(NAILabels.folderTitle), BackupName.folder(a.localizedTitle ?? "")], s) }
+        func order(_ c: BoxContents) -> [String] { c.photos.map { p in ph.first { BackupIndex.shared[$0]?.name == p.name } ?? "?" } }
+        BackupIndex.shared.clear()
+        for (a, tag) in [(al, "이름표"), (plain, "파일 표시")] {
+            var e = await go(a, flat: true)
+            let sent = e.uploaded
+            e = await go(a)
+            check("\(tag): 예전 백업을 캐릭터 폴더로 옮김", e.phase == .done && sent > 0 && e.uploaded == 0 && e.moved == sent, "올림 \(e.uploaded) 옮김 \(e.moved)/\(sent) \(e.fails.first ?? "")")
+            e = await go(a)
+            check("\(tag): 또 하면 그대로", e.phase == .done && e.uploaded + e.moved == 0, "")
+        }
+        do {
+            let c = try await BoxContents.load(dir(al), server: s)
+            check("백업함 묶음과 순서", names(c) == ["미나:2", "하루／카:3", "소라:1"] && order(c) == ph && c.folders.isEmpty, names(c).joined(separator: ", "))
+            let (k, _) = try await BoxContents.quick(dir(al), server: s)
+            check("기록만으로도 같음", names(k) == names(c) && k.photos == c.photos || k.photos.map(\.pathData) == c.photos.map(\.pathData), "")
+            let c2 = try await BoxContents.load(dir(plain), server: s)
+            check("이름표 없어도 파일 표시로", names(c2) == ["미나:2", "하루／카:3"], names(c2).joined(separator: ", "))
+            // 새 사진 + 아이폰에서 빠진 사진
+            let extra = await save([(png(0.14, "A3", char: A), nil, at(9))])
+            let now = PHAsset.fetchAssets(in: al, options: nil)
+            try await PHPhotoLibrary.shared().performChanges {
+                let r = PHAssetCollectionChangeRequest(for: al, assets: now)
+                r?.insertAssets(PHAsset.fetchAssets(withLocalIdentifiers: extra, options: nil), at: IndexSet(integer: 3))
+            }
+            try await PHPhotoLibrary.shared().performChanges { PHAssetCollectionChangeRequest(for: al)?.removeAssets(PHAsset.fetchAssets(withLocalIdentifiers: [ph[1], ph[3]], options: nil)) }
+            let e = await go(al)
+            let c3 = try await BoxContents.load(dir(al), server: s)
+            let want = [ph[0], ph[1], extra[0], ph[2], ph[3], ph[4], ph[5]].map { BackupIndex.shared[$0]?.name ?? "?" }
+            check("새 사진은 캐릭터 맨 뒤, 지운 사진도 제자리", e.uploaded == 1 && c3.photos.map(\.name) == want, names(c3).joined(separator: ", "))
+            // 빠졌던 사진을 다시 불러오면 그 캐릭터 무리로
+            let back = c3.photos.filter { $0.name == want[1] || $0.name == want[4] }
+            _ = try await BackupRestore.run(back, live: c3.live, info: c3.info, chars: c3.chars, path: [NAILabels.folderTitle, "이름표 있는 프리셋"], server: s, library: library)
+            pf.sort = .custom
+            let g2 = q(.album(al.localIdentifier), pf)
+            check("불러오면 캐릭터 자리로", g2.sections.map(\.title) == ["미나 · 3장", "하루／카 · 3장", "소라 · 1장"], g2.sections.map(\.title).joined(separator: ", "))
+            // 새 앨범으로 불러오면 이름표도 함께
+            BackupIndex.shared.clear()
+            _ = try await BackupRestore.run(c3.photos, live: c3.live, info: c3.info, chars: c3.chars, path: [NAILabels.folderTitle, "불러온 프리셋"], server: s, library: library)
+            library.refreshAlbums()
+            let nb = library.folders.first { $0.id == f.id }?.albums.first { $0.localizedTitle == "불러온 프리셋" }
+            let g3 = q(.album(nb?.localIdentifier ?? ""), pf)
+            check("새 앨범으로 불러와도 나뉨", g3.sections.map(\.title) == ["미나 · 3장", "하루／카 · 3장", "소라 · 1장"], g3.sections.map(\.title).joined(separator: ", "))
+            t.save()
+        } catch { check("NAI 백업", false, error.localizedDescription) }
     }
 
     private static func digest(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }

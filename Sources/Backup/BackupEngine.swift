@@ -59,7 +59,8 @@ enum BackupName {
 /// 사진 → 백업 파일 이름. 한 번 지문을 낸 사진은 다시 읽지 않는다
 final class BackupIndex: @unchecked Sendable {
     static let shared = BackupIndex()
-    struct Entry: Codable { var name: String; var size: Int64; var live: String? }
+    /// char: 사진 파일에 적힌 캐릭터 (nil = 아직 안 읽어 봄, 빈 글자 = 적혀 있지 않음)
+    struct Entry: Codable { var name: String; var size: Int64; var live: String?; var char: String? }
     private let lock = NSLock()
     private var map: [String: Entry] = [:]
     private var dirty = 0
@@ -189,13 +190,23 @@ final class BackupEngine {
     static let shared = BackupEngine()
 
     /// 백업할 앨범 하나와 서버에서의 폴더 길
-    struct Job: Sendable { let id: String; let title: String; let path: [String] }
+    struct Job: Sendable {
+        let id: String; let title: String; let path: [String]
+        /// NAI 스튜디오의 프리셋 앨범: 캐릭터마다 폴더로 나눈다
+        var byChar: Bool { path.count == 2 && path[0] == BackupName.folder(NAILabels.folderTitle) && !Self.flat }
+        #if targetEnvironment(simulator)
+        nonisolated(unsafe) static var flat = false     // 예전 방식으로 올려 보는 시험용
+        #else
+        static let flat = false
+        #endif
+    }
     enum Phase: Equatable { case idle, running, done, stopped, failed(String) }
 
     private(set) var phase: Phase = .idle
     private(set) var total = 0
     private(set) var checked = 0
     private(set) var uploaded = 0
+    private(set) var moved = 0
     private(set) var bytes: Int64 = 0
     private(set) var current = ""
     private(set) var fails: [String] = []
@@ -219,7 +230,7 @@ final class BackupEngine {
 
     func start(_ jobs: [Job], target: BackupTarget, server: ServerConfig, captions: [String: String]) {
         guard !isRunning else { return }
-        phase = .running; total = 0; checked = 0; uploaded = 0; bytes = 0; current = ""; fails = []
+        phase = .running; total = 0; checked = 0; uploaded = 0; moved = 0; bytes = 0; current = ""; fails = []
         let flag = StopFlag()
         self.flag = flag
         KeepAwake.shared.begin()
@@ -236,6 +247,7 @@ final class BackupEngine {
     // MARK: 실제 작업
 
     private func run(_ jobs: [Job], root: Data, server: ServerConfig, captions: [String: String], flag: StopFlag) async throws {
+        let labels = NAILabels.all
         let lists = await Task.detached { () -> [[PHAsset]] in
             jobs.map { j in
                 guard let c = PhotoLibrary.album(j.id) else { return [] }
@@ -243,7 +255,7 @@ final class BackupEngine {
                 return (0..<r.count).map { r.object(at: $0) }
             }
         }.value
-        total = lists.reduce(0) { $0 + $1.count }
+        total = lists.reduce(0) { $0 + $1.filter { labels[$0.localIdentifier] == nil }.count }
         // 폴더가 없으면 만들어 보고, 그래도 못 열면 권한 문제
         try await runBlocking {
             try FTPPool.shared.with(server, lane: .backup) { c in
@@ -257,20 +269,36 @@ final class BackupEngine {
         }
     }
 
-    private func album(_ j: Job, _ assets: [PHAsset], root: Data, server: ServerConfig, captions: [String: String], flag: StopFlag) async throws {
+    /// 서버에 있는 파일: 앨범 폴더 안의 어느 캐릭터 폴더에 있는지("" = 바로 아래)와 크기
+    private struct Spot: Sendable { var folder: String; var name: String; var size: Int64 }
+
+    private func album(_ j: Job, _ all: [PHAsset], root: Data, server: ServerConfig, captions: [String: String], flag: StopFlag) async throws {
         let dir = BackupTarget.path(root, j.path, server)
+        let byChar = j.byChar
         // 서버에 이미 있는 파일
-        let there = try await runBlocking { () -> [String: Int64] in
+        let there = try await runBlocking { () -> [Spot] in
             try FTPPool.shared.with(server, lane: .backup) { c in
                 for k in 1...j.path.count { try c.makeDir(BackupTarget.path(root, Array(j.path.prefix(k)), server)) }
-                var out: [String: Int64] = [:]
-                for f in try c.list(dir) where !f.isDirectory {
-                    // 지난번에 올리다 끊긴 조각은 치운다
-                    if f.name.hasSuffix(BackupName.partSuffix) { try? c.delete(f.pathData) } else { out[f.name] = f.size ?? -1 }
+                var out: [Spot] = []
+                func read(_ d: Data, _ folder: String) throws {
+                    for f in try c.list(d) {
+                        if f.isDirectory {
+                            if byChar && folder.isEmpty && f.name != LoudnessStore.remoteFolderName { try read(f.pathData, f.name) }
+                        } else if f.name.hasSuffix(BackupName.partSuffix) {
+                            try? c.delete(f.pathData)     // 지난번에 올리다 끊긴 조각은 치운다
+                        } else { out.append(Spot(folder: folder, name: f.name, size: f.size ?? -1)) }
+                    }
                 }
+                try read(dir, "")
                 return out
             }
         }
+        // 아이폰 앨범에서 이름표로 알 수 있는 캐릭터
+        let labels = NAILabels.all
+        var charOf: [String: String] = [:]
+        if byChar { for g in NAILabels.groups(all.map(\.localIdentifier)) ?? [] where !g.char.isEmpty { for id in g.ids { charOf[id] = g.char } } }
+        let known = charOf
+        let assets = all.filter { labels[$0.localIdentifier] == nil }
         let shelf = Shelf(there)
         var next = 0
         var streak = 0            // 잇달아 실패한 수: 서버가 꺼졌으면 끝까지 헛돌지 않게
@@ -278,12 +306,14 @@ final class BackupEngine {
             func add() {
                 guard next < assets.count, !flag.stopped else { return }
                 let a = assets[next]; next += 1
-                g.addTask { await Self.one(a, dir: dir, server: server, shelf: shelf, flag: flag) }
+                let char = known[a.localIdentifier]
+                g.addTask { await Self.one(a, char: char, byChar: byChar, dir: dir, server: server, shelf: shelf, flag: flag) }
             }
             for _ in 0..<3 { add() }
             while let r = try await g.next() {
                 switch r {
                 case .same: checked += 1; streak = 0
+                case .moved: checked += 1; moved += 1; streak = 0
                 case .sent(let n): checked += 1; uploaded += 1; bytes += n; streak = 0
                 case .stopped: break
                 case .failed(let m):
@@ -295,47 +325,80 @@ final class BackupEngine {
             }
         }
         if flag.stopped { throw BackupStopped() }
-        await Self.writeInfo(assets, captions: captions, dir: dir, server: server)
+        await Self.writeInfo(assets, chars: known, byChar: byChar, shelf: shelf, captions: captions, dir: dir, server: server)
     }
 
-    private enum Outcome: Sendable { case same, sent(Int64), failed(String), stopped }
+    private enum Outcome: Sendable { case same, moved, sent(Int64), failed(String), stopped }
 
     /// 서버 폴더에 있는 파일 목록 (올리면서 늘어난다)
     private final class Shelf: @unchecked Sendable {
         private let lock = NSLock()
-        private var files: [String: Int64]
+        private var byName: [String: Spot] = [:]
         private var byHash: [String: String] = [:]
-        init(_ f: [String: Int64]) {
-            files = f
-            for n in f.keys { if let h = BackupName.hash(n) { byHash[h + "." + (n as NSString).pathExtension.lowercased()] = n } }
-        }
-        /// 같은 내용의 파일이 온전히 있으면 그 이름
-        func find(_ name: String, size: Int64) -> String? {
+        private var dirs: Set<String> = [""]
+        init(_ f: [Spot]) { for x in f { put(x); dirs.insert(x.folder) } }
+        private static func key(_ n: String) -> String? { BackupName.hash(n).map { $0 + "." + (n as NSString).pathExtension.lowercased() } }
+        private func put(_ x: Spot) { byName[x.name] = x; if let k = Self.key(x.name) { byHash[k] = x.name } }
+
+        /// 같은 내용의 파일이 온전히 있으면 그 자리
+        func find(_ name: String, size: Int64) -> Spot? {
             lock.withLock {
-                guard let h = BackupName.hash(name), let n = byHash[h + "." + (name as NSString).pathExtension.lowercased()] else { return nil }
-                return files[n] == size || files[n] == -1 ? n : nil
+                guard let k = Self.key(name), let n = byHash[k], let x = byName[n] else { return nil }
+                return x.size == size || x.size == -1 ? x : nil
             }
         }
-        func hasName(_ n: String) -> Bool { lock.withLock { files[n] != nil } }
-        func add(_ name: String, _ size: Int64) {
-            lock.withLock { files[name] = size; if let h = BackupName.hash(name) { byHash[h + "." + (name as NSString).pathExtension.lowercased()] = name } }
-        }
+        func spot(_ name: String) -> Spot? { lock.withLock { byName[name] } }
+        func add(_ x: Spot) { lock.withLock { put(x) } }
+        /// 처음 쓰는 폴더면 true (만들어야 함)
+        func needsDir(_ d: String) -> Bool { lock.withLock { dirs.insert(d).inserted } }
     }
 
-    nonisolated private static func one(_ a: PHAsset, dir: Data, server: ServerConfig, shelf: Shelf, flag: StopFlag) async -> Outcome {
+    nonisolated private static func sub(_ dir: Data, _ folder: String) -> Data {
+        folder.isEmpty ? dir : RemoteItem.childPath(parent: dir, nameBytes: Data(folder.utf8))
+    }
+
+    /// 다른 캐릭터 폴더에 있으면 서버 안에서 옮긴다 (다시 올리지 않음)
+    nonisolated private static func move(_ x: Spot, to folder: String, dir: Data, server: ServerConfig, shelf: Shelf) async throws {
+        let from = RemoteItem.childPath(parent: sub(dir, x.folder), nameBytes: Data(x.name.utf8))
+        let to = RemoteItem.childPath(parent: sub(dir, folder), nameBytes: Data(x.name.utf8))
+        let make = shelf.needsDir(folder)
+        try await runBlocking {
+            try FTPPool.shared.with(server, lane: .backup) { c in
+                if make { try c.makeDir(sub(dir, folder)) }
+                try c.rename(from, to: to)
+            }
+        }
+        shelf.add(Spot(folder: folder, name: x.name, size: x.size))
+    }
+
+    /// - char: 이름표로 알아낸 캐릭터 (모르면 nil → 사진 파일에 적힌 것을 본다)
+    nonisolated private static func one(_ a: PHAsset, char: String?, byChar: Bool, dir: Data, server: ServerConfig, shelf: Shelf, flag: StopFlag) async -> Outcome {
         if flag.stopped { return .stopped }
-        if let e = BackupIndex.shared[a.localIdentifier], shelf.find(e.name, size: e.size) != nil,
-           e.live.map({ shelf.hasName($0) }) ?? true { return .same }
-        guard let main = PhotoLibrary.originalResource(a) else { return .failed("원본을 찾을 수 없는 사진이 있어요") }
+        let id = a.localIdentifier
+        func folder(_ tag: String?) -> String { byChar ? (char ?? tag).flatMap { $0.isEmpty ? nil : BackupName.folder($0) } ?? "" : "" }
         do {
+            if let e = BackupIndex.shared[id], !byChar || char != nil || e.char != nil, let x = shelf.find(e.name, size: e.size),
+               e.live.map({ shelf.spot($0) != nil }) ?? true {
+                let want = folder(e.char)
+                if x.folder == want { return .same }
+                try await move(x, to: want, dir: dir, server: server, shelf: shelf)
+                if let l = e.live, let y = shelf.spot(l) { try await move(y, to: want, dir: dir, server: server, shelf: shelf) }
+                return .moved
+            }
+            guard let main = PhotoLibrary.originalResource(a) else { return .failed("원본을 찾을 수 없는 사진이 있어요") }
             let f = try await export(main)
             defer { try? FileManager.default.removeItem(at: f.url) }
-            let name = BackupName.make(date: a.creationDate, hash: f.hash, ext: f.ext)
-            var sent: Int64 = 0
-            var final = name
-            if let n = shelf.find(name, size: f.size) { final = n } else {
-                try await upload(f.url, name: name, size: f.size, dir: dir, server: server, flag: flag)
-                shelf.add(name, f.size); sent += f.size
+            var tag: String?
+            if byChar { tag = (try? Data(contentsOf: f.url, options: .alwaysMapped)).flatMap(NAILabels.char(inPNG:)) ?? "" }
+            let want = folder(tag)
+            var final = BackupName.make(date: a.creationDate, hash: f.hash, ext: f.ext)
+            var sent: Int64 = 0, didMove = false
+            if let x = shelf.find(final, size: f.size) {
+                final = x.name
+                if x.folder != want { try await move(x, to: want, dir: dir, server: server, shelf: shelf); didMove = true }
+            } else {
+                try await upload(f.url, name: final, size: f.size, dir: sub(dir, want), make: shelf.needsDir(want), server: server, flag: flag)
+                shelf.add(Spot(folder: want, name: final, size: f.size)); sent += f.size
             }
             if !BackupThumbs.has(final) { BackupThumbs.make(f.url, name: final) }
             // 라이브 포토의 영상은 같은 이름에 .mov로
@@ -344,14 +407,16 @@ final class BackupEngine {
                 let v = try await export(pair)
                 defer { try? FileManager.default.removeItem(at: v.url) }
                 let n = (final as NSString).deletingPathExtension + "." + v.ext
-                if !shelf.hasName(n) {
-                    try await upload(v.url, name: n, size: v.size, dir: dir, server: server, flag: flag)
-                    shelf.add(n, v.size); sent += v.size
+                if let y = shelf.spot(n) {
+                    if y.folder != want { try await move(y, to: want, dir: dir, server: server, shelf: shelf) }
+                } else {
+                    try await upload(v.url, name: n, size: v.size, dir: sub(dir, want), make: false, server: server, flag: flag)
+                    shelf.add(Spot(folder: want, name: n, size: v.size)); sent += v.size
                 }
                 liveName = n
             }
-            BackupIndex.shared.set(a.localIdentifier, .init(name: final, size: f.size, live: liveName))
-            return sent > 0 ? .sent(sent) : .same
+            BackupIndex.shared.set(id, .init(name: final, size: f.size, live: liveName, char: tag))
+            return sent > 0 ? .sent(sent) : didMove ? .moved : .same
         } catch is BackupStopped { return .stopped
         } catch { return flag.stopped ? .stopped : .failed(error.localizedDescription) }
     }
@@ -396,13 +461,14 @@ final class BackupEngine {
     }
 
     /// 임시 이름으로 올리고, 크기를 확인한 다음 제 이름으로 바꾼다 (끊겨도 반쪽 파일이 백업인 척하지 않게)
-    nonisolated private static func upload(_ url: URL, name: String, size: Int64, dir: Data, server: ServerConfig, flag: StopFlag) async throws {
+    nonisolated private static func upload(_ url: URL, name: String, size: Int64, dir: Data, make: Bool, server: ServerConfig, flag: StopFlag) async throws {
         try await runBlocking {
             let data = size == 0 ? Data() : try Data(contentsOf: url, options: .alwaysMapped)
             let final = RemoteItem.childPath(parent: dir, nameBytes: Data(name.utf8))
             let part = final + Data(BackupName.partSuffix.utf8)
             try FTPPool.shared.with(server, lane: .backup) { c in
                 if flag.stopped { throw BackupStopped() }
+                if make { try c.makeDir(dir) }
                 do {
                     try c.store(part, data: data) { _ in !flag.stopped }
                 } catch {
@@ -426,9 +492,17 @@ final class BackupEngine {
     // MARK: 앨범 정보 (불러올 때 날짜·메모·순서를 되살리려고)
 
     struct Info: Codable {
-        struct Photo: Codable { var name: String; var date: Date?; var favorite: Bool?; var rating: Int?; var caption: String? }
+        struct Photo: Codable {
+            var name: String; var date: Date?; var favorite: Bool?; var rating: Int?; var caption: String?
+            var char: String?      // 캐릭터
+            var folder: String?    // 들어 있는 캐릭터 폴더
+            var size: Int64?
+        }
         var v = 1
+        /// 앨범에서의 순서 그대로
         var photos: [Photo] = []
+        /// 캐릭터별로 나눈 앨범
+        var byChar: Bool?
     }
 
     nonisolated static func infoPath(_ dir: Data) -> (folder: Data, file: Data) {
@@ -442,17 +516,33 @@ final class BackupEngine {
         return try? dec.decode(Info.self, from: d)
     }
 
-    nonisolated private static func writeInfo(_ assets: [PHAsset], captions: [String: String], dir: Data, server: ServerConfig) async {
+    nonisolated private static func writeInfo(_ assets: [PHAsset], chars: [String: String], byChar: Bool, shelf: Shelf,
+                                              captions: [String: String], dir: Data, server: ServerConfig) async {
         let mine = assets.compactMap { a -> Info.Photo? in
-            guard let e = BackupIndex.shared[a.localIdentifier] else { return nil }
+            let id = a.localIdentifier
+            guard let e = BackupIndex.shared[id] else { return nil }
+            var c: String?
+            if byChar { c = chars[id] ?? e.char; if c?.isEmpty == true { c = nil } }
             return .init(name: e.name, date: a.creationDate, favorite: a.isFavorite ? true : nil,
-                         rating: a.rating.rawValue > 0 ? Int(a.rating.rawValue) : nil, caption: captions[a.localIdentifier])
+                         rating: a.rating.rawValue > 0 ? Int(a.rating.rawValue) : nil, caption: captions[id],
+                         char: c, folder: shelf.spot(e.name).map(\.folder), size: e.size)
         }
         try? await runBlocking {
             try FTPPool.shared.with(server, lane: .backup) { c in
+                let old = readInfo(c, dir)
                 let have = Set(mine.map(\.name))
-                // 아이폰에서 지운 사진의 정보도 남긴다
-                let info = Info(photos: mine + (readInfo(c, dir)?.photos ?? []).filter { !have.contains($0.name) })
+                // 아이폰에서 지운 사진의 정보도 남긴다 (서버에서도 없어진 것은 뺀다)
+                let before = (old?.photos ?? []).filter { have.contains($0.name) || shelf.spot($0.name) != nil }
+                var info = Info()
+                if byChar, old?.byChar == true {
+                    // 전에 정한 순서를 지키고, 새 사진은 그 캐릭터의 맨 뒤에
+                    let now = Dictionary(mine.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+                    let known = Set(before.map(\.name))
+                    info.photos = NAILabels.place(mine.filter { !known.contains($0.name) }, into: before.map { now[$0.name] ?? $0 }) { $0.char ?? "" }
+                } else {
+                    info.photos = NAILabels.place(before.filter { !have.contains($0.name) }, into: mine) { $0.char ?? "" }
+                }
+                info.byChar = byChar ? true : nil
                 let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
                 let p = infoPath(dir)
                 try c.makeDir(p.folder)

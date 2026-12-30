@@ -130,10 +130,14 @@ struct AlbumsScreen: View {
         .navigationDestination(for: FolderRoute.self) { r in FolderScreen(route: r) }
         #if targetEnvironment(simulator)
         .navigationDestination(isPresented: $demoIn) {
-            if let f = library.folders.first { FolderScreen(route: FolderRoute(id: f.id, title: f.title)) }
+            if ProcessInfo.processInfo.arguments.contains("demoChars"),
+               let a = library.folders.first?.albums.first(where: { $0.localizedTitle == "이름표 있는 프리셋" }) {
+                GridContent(title: a.localizedTitle ?? "", source: .album(a.localIdentifier))
+            } else if let f = library.folders.first { FolderScreen(route: FolderRoute(id: f.id, title: f.title)) }
         }
         .onChange(of: library.folders.count, initial: true) { _, n in
-            if n > 0, ProcessInfo.processInfo.arguments.contains("demoFolderIn") { demoIn = true }
+            let args = ProcessInfo.processInfo.arguments
+            if n > 0, args.contains("demoFolderIn") || args.contains("demoChars") { demoIn = true }
         }
         #endif
         .alert("새 앨범", isPresented: $showNew) {
@@ -325,8 +329,14 @@ struct AlbumCell: View {
             let o = PHFetchOptions()
             o.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
             let r = PHAsset.fetchAssets(in: album, options: o)
-            count = r.count
-            cover = r.firstObject
+            // 이름표 사진은 세지 않는다 (날짜가 옛날이라 표지로는 나오지 않음)
+            let labels = NAILabels.all
+            var n = r.count
+            if !labels.isEmpty, library.folderPath(album.localIdentifier).last?.title == NAILabels.folderTitle {
+                r.enumerateObjects { a, _, _ in if labels[a.localIdentifier] != nil { n -= 1 } }
+            }
+            count = n
+            cover = n > 0 ? r.firstObject : nil
         }
     }
 }

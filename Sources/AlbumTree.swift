@@ -6,6 +6,8 @@ struct AlbumFolder: Identifiable {
     let title: String
     var folders: [AlbumFolder] = []
     var albums: [PHAssetCollection] = []
+    /// NAI 스튜디오의 이름표 앨범 (화면과 백업에는 나오지 않음)
+    var labels: PHAssetCollection?
 
     /// 하위 폴더 것까지 모든 앨범
     var allAlbums: [PHAssetCollection] { albums + folders.flatMap(\.allAlbums) }
@@ -23,7 +25,9 @@ struct AlbumFolder: Identifiable {
         guard depth < 8 else { return f }
         let r = PHCollection.fetchCollections(in: l, options: nil)
         for i in 0..<r.count {
-            if let a = r.object(at: i) as? PHAssetCollection { f.albums.append(a) }
+            if let a = r.object(at: i) as? PHAssetCollection {
+                if f.title == NAILabels.folderTitle && a.localizedTitle == NAILabels.albumTitle { f.labels = a } else { f.albums.append(a) }
+            }
             else if let s = r.object(at: i) as? PHCollectionList { f.folders.append(read(s, depth: depth + 1)) }
         }
         return f

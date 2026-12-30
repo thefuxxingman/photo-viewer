@@ -33,7 +33,7 @@ jobs:
           tail -5 /tmp/ftp.log | cut -c1-200
           [ -f "$R" ] || { xcrun simctl io "$D" screenshot /tmp/x.png; ls ~/Library/Logs/DiagnosticReports | tail -3; }
           xcrun simctl terminate "$D" $A
-          for m in demoBox demoBoxPick demoBackupSheet; do
+          for m in demoBox demoBoxPick demoChars; do
             xcrun simctl launch "$D" $A $m; sleep 12
             xcrun simctl io "$D" screenshot /tmp/$m.png; sips -Z 1100 -s format jpeg -s formatOptions 55 /tmp/$m.png --out /tmp/$m.jpg >/dev/null; echo "IMG $m $(base64 -i /tmp/$m.jpg | tr -d '\n')"
             xcrun simctl terminate "$D" $A; sleep 1

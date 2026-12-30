@@ -185,7 +185,10 @@ struct MetaIndex: Codable, Sendable {
 
         var sel: [Int] = []
         sel.reserveCapacity(ids.count)
+        // NAI 스튜디오 이름표는 사진으로 치지 않는다
+        let labelled = Set(NAILabels.all.keys.compactMap { pos[$0] })
         for p in 0..<ids.count {
+            if labelled.contains(p) { continue }
             let fl = flags[p]
             let id = ids[p]
             if let inboxIDs, !inboxIDs.contains(id) { continue }

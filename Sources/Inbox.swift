@@ -66,7 +66,8 @@ final class Inbox {
 
     func add(_ found: [(id: String, date: Date, albumed: Bool)]) {
         var changed = false
-        for f in found where items[f.id] == nil && !processed.contains(f.id) {
+        let labels = NAILabels.all      // NAI 스튜디오 이름표는 정리할 사진이 아니다
+        for f in found where items[f.id] == nil && !processed.contains(f.id) && labels[f.id] == nil {
             items[f.id] = f.date
             unread.insert(f.id)
             if f.albumed { albumedAtEntry.insert(f.id) }

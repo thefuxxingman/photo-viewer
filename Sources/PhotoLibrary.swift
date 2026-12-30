@@ -280,7 +280,10 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         albums = all
         tree = AlbumTree.build(albums: all)
         folders = AlbumFolder.topLevel(excluding: AlbumTree.findRoot()?.localIdentifier)
-        foldered = Set(folders.flatMap(\.allAlbums).map(\.localIdentifier))
+        let labels = folders.first { $0.labels != nil }?.labels
+        foldered = Set(folders.flatMap(\.allAlbums).map(\.localIdentifier) + [labels?.localIdentifier].compactMap { $0 })
+        if NAILabels.refresh(labels) { bump() }
+        Inbox.shared.complete(NAILabels.all.keys)   // 이름표는 정리할 사진이 아니다
         refreshDiamonds()
     }
 
@@ -961,10 +964,15 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         // 💎는 5점 위의 6점처럼
         func level(_ a: PHAsset) -> Int { diamonds.contains(a.localIdentifier) ? 6 : a.rating.rawValue }
         let needAnimatedOnly = base == .animated
+        // 이름표는 사진으로 보이지 않는다. 앨범 순서로 볼 때만 자리를 알려고 남겨 두었다가 아래에서 뺀다
+        let labels = NAILabels.all
+        var keepLabels = false
+        if case .album = source, sort == .custom, !prefs.grouping { keepLabels = true }
         var out: [PHAsset] = []
         out.reserveCapacity(result.count)
         result.enumerateObjects { a, _, _ in
             let id = a.localIdentifier
+            if labels[id] != nil { if keepLabels { out.append(a) }; return }
             if needAnimatedOnly && !animatedIDs.contains(id) && a.playbackStyle != .imageAnimated { return }
             if mediaInMemory {
                 var ok = false
@@ -1026,6 +1034,17 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                                groupsOnly: prefs.groupsOnly == true, flow: prefs.flow == true)
         }
         if isCustomOrdered { return AssetList(out) }
+        // 이름표가 있는 앨범: 캐릭터마다 제목 줄
+        if keepLabels, let groups = NAILabels.groups(out.map(\.localIdentifier)) {
+            let by = Dictionary(out.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { a, _ in a })
+            var list = AssetList(groups.flatMap { $0.ids.compactMap { by[$0] } })
+            var start = 0
+            for g in groups {
+                list.sections.append(GridSection(id: "char-" + g.char, title: "\(g.char.isEmpty ? NAILabels.none : g.char) · \(g.ids.count)장", start: start, count: g.ids.count))
+                start += g.ids.count
+            }
+            return list
+        }
 
         var list = AssetList(out)
         if sort.hasDateSections { list.sections = dateSections(out, byAdded: sort == .added) }

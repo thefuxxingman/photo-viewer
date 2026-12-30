@@ -125,7 +125,23 @@ struct GridContent: View {
     }
 
     private var isInbox: Bool { source.isInbox }
-    private var defaultSort: SortMode { isInbox ? .added : .newest }
+    private var defaultSort: SortMode { isInbox ? .added : hasLabels ? .custom : .newest }
+    /// NAI 스튜디오 이름표가 있는 앨범: 처음부터 캐릭터별로 (앨범 순서로) 본다
+    private var hasLabels: Bool {
+        guard case .album(let id) = source, !NAILabels.all.isEmpty else { return false }
+        return library.folderPath(id).last?.title == NAILabels.folderTitle
+    }
+    private var charSections: [GridSection] { assets.sections.filter { $0.id.hasPrefix("char-") } }
+
+    /// 캐릭터 제목 줄로 바로 가기 (칸 크기가 모두 같아 위치를 계산할 수 있다)
+    private func jump(to sec: GridSection) {
+        var y: CGFloat = 0
+        for s in assets.sections {
+            if s.id == sec.id { break }
+            y += headerH + spacing + CGFloat((s.count + cols - 1) / cols) * pitch
+        }
+        withAnimation(.snappy(duration: 0.35)) { setContentOffset(y - metrics.insetTop) }
+    }
     /// 이 탭에 정리함 입구를 보여줄지 (보관함 · 즐겨찾기 · 동영상 · 움직이는 항목)
     private var hasInboxEntry: Bool {
         guard !searchMode else { return false }
@@ -149,13 +165,28 @@ struct GridContent: View {
                         } header: {
                             if !sec.title.isEmpty {
                                 HStack {
-                                    Text(sec.title)
-                                        .font(.subheadline.weight(.bold))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .glassEffect(.regular, in: .capsule)
+                                    if sec.id.hasPrefix("char-") {
+                                        // 제목을 누르면 다른 캐릭터로 바로 가기
+                                        Menu {
+                                            ForEach(charSections) { s in Button(s.title) { jump(to: s) } }
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Text(sec.title)
+                                                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                                            }
+                                            .font(.subheadline.weight(.bold)).foregroundStyle(Color.primary)
+                                            .padding(.horizontal, 12).padding(.vertical, 6)
+                                        }
+                                        .glassEffect(.regular.interactive(), in: .capsule)
+                                    } else {
+                                        Text(sec.title)
+                                            .font(.subheadline.weight(.bold))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .glassEffect(.regular, in: .capsule)
+                                    }
                                     Spacer()
-                                    if sec.id.hasPrefix("sim-") && sec.id != "sim-rest" {
+                                    if (sec.id.hasPrefix("sim-") && sec.id != "sim-rest") || (sec.id.hasPrefix("char-") && sel.selecting) {
                                         // 묶음 한 번에 선택
                                         Button("선택") {
                                             let ids = Array(assets.ids[sec.start..<(sec.start + sec.count)])

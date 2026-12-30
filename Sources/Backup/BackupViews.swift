@@ -57,7 +57,7 @@ struct BackupSheet: View {
                 TextField("서버 안의 폴더 (비우면 처음 폴더)", text: Binding(get: { target?.folder ?? "" }, set: { target?.folder = $0 }))
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
             } header: { Text("백업할 곳") } footer: {
-                Text("사진 앱의 폴더 모양 그대로 원본 파일을 올려요. 이미 있는 사진은 건너뛰고, 외장하드의 파일은 지우지 않아요.")
+                Text("사진 앱의 폴더 모양 그대로 원본 파일을 올려요. 이미 있는 사진은 건너뛰고, 외장하드의 파일은 지우지 않아요. NAI 스튜디오의 프리셋은 캐릭터마다 폴더로 나눠요.")
             }
             Section {
                 Button {
@@ -81,6 +81,7 @@ struct BackupSheet: View {
                 ProgressView(value: Double(engine.checked), total: Double(max(1, engine.total)))
                 Text("새로 올림 \(engine.uploaded)장 · \(engine.bytes.formatted(.byteCount(style: .file)))")
                     .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                if engine.moved > 0 { Text("캐릭터 폴더로 옮김 \(engine.moved)장").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary) }
                 if engine.isRunning, !engine.current.isEmpty { Text(engine.current).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
                 if case .failed(let m) = engine.phase { Text(m).font(.footnote).foregroundStyle(.red) }
             }
@@ -105,7 +106,7 @@ struct BackupSheet: View {
     private var headline: String {
         switch engine.phase {
         case .idle, .running: "백업 중"
-        case .done: engine.fails.isEmpty ? (engine.uploaded == 0 ? "모두 백업돼 있어요" : "백업 완료") : "일부를 올리지 못했어요"
+        case .done: engine.fails.isEmpty ? (engine.uploaded + engine.moved == 0 ? "모두 백업돼 있어요" : "백업 완료") : "일부를 올리지 못했어요"
         case .stopped: "멈췄어요"
         case .failed: "백업 실패"
         }
@@ -180,22 +181,84 @@ extension EnvironmentValues {
 
 /// 폴더 하나의 내용: 사진과, 라이브 포토의 짝 영상(목록에는 숨김)
 struct BoxContents {
+    struct Group: Identifiable { let title: String; var photos: [RemoteItem]; var id: String { title } }
     var folders: [RemoteItem] = []
-    var photos: [RemoteItem] = []
+    /// 캐릭터별 묶음 (나누지 않는 앨범은 제목 없는 묶음 하나)
+    var groups: [Group] = []
     var live: [String: RemoteItem] = [:]
+    var info: BackupEngine.Info?
+    /// 파일 이름 → 캐릭터
+    var chars: [String: String] = [:]
+    var byChar: Bool { info?.byChar == true }
+    var photos: [RemoteItem] { groups.flatMap(\.photos) }
+    var isEmpty: Bool { folders.isEmpty && groups.isEmpty }
 
-    init(_ all: [RemoteItem] = []) {
-        folders = all.filter { $0.isDirectory && $0.name != LoudnessStore.remoteFolderName }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let files = all.filter { !$0.isDirectory && ($0.kind == .image || $0.kind == .video) }
+    init() {}
+
+    /// - inner: 캐릭터 폴더 이름 → 그 안의 파일들
+    init(_ all: [RemoteItem], info: BackupEngine.Info?, inner: [String: [RemoteItem]] = [:]) {
+        self.info = info
+        let grouped = info?.byChar == true
+        let dirs = all.filter { $0.isDirectory && $0.name != LoudnessStore.remoteFolderName }
+        if !grouped { folders = dirs.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+        let files = (all + inner.values.joined()).filter { !$0.isDirectory && ($0.kind == .image || $0.kind == .video) }
         let images = Set(files.filter { $0.kind == .image }.map(\.baseName))
         for f in files where f.kind == .video && images.contains(f.baseName) { live[f.baseName] = f }
-        // 최신이 위로 (이름이 날짜로 시작한다)
-        photos = files.filter { live[$0.baseName] != $0 }.sorted { $0.name > $1.name }
+        let shown = files.filter { live[$0.baseName] != $0 }
+        guard !shown.isEmpty else { return }
+        guard grouped, let info else {
+            groups = [Group(title: "", photos: shown.sorted { $0.name > $1.name })]    // 최신이 위로 (이름이 날짜로 시작한다)
+            return
+        }
+        // 앨범에서의 순서대로, 캐릭터마다 한 묶음
+        let by = Dictionary(shown.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        var order: [String] = [], out: [String: [RemoteItem]] = [:], used: Set<String> = []
+        func add(_ c: String, _ i: RemoteItem) { if out[c] == nil { order.append(c) }; out[c, default: []].append(i); used.insert(i.name) }
+        for p in info.photos { if let i = by[p.name] { chars[p.name] = p.char; add(p.char ?? "", i) } }
+        // 기록에 없는 파일 (PC에서 직접 넣은 것 등): 들어 있는 폴더 이름으로
+        for (d, list) in inner { for i in list where by[i.name] == i && !used.contains(i.name) { add(order.first { BackupName.folder($0) == d } ?? d, i) } }
+        for i in shown.sorted(by: { $0.name < $1.name }) where !used.contains(i.name) { add("", i) }
+        if let k = order.firstIndex(of: "") { order.append(order.remove(at: k)) }
+        groups = order.map { Group(title: $0.isEmpty ? NAILabels.none : $0, photos: out[$0] ?? []) }
     }
 
-    static func load(_ dir: Data, server: ServerConfig, lane: FTPPool.Lane = .interactive) async throws -> BoxContents {
-        BoxContents(try await runBlocking { try FTPPool.shared.with(server, lane: lane) { try $0.list(dir) } })
+    /// 앨범 기록만으로 바로 만든다 (캐릭터 폴더를 하나씩 열어 보지 않아 빠르다)
+    static func quick(_ dir: Data, server: ServerConfig, lane: FTPPool.Lane = .interactive) async throws -> (BoxContents, [RemoteItem]) {
+        try await runBlocking {
+            try FTPPool.shared.with(server, lane: lane) { c in
+                let all = try c.list(dir)
+                let info = BackupEngine.readInfo(c, dir)
+                guard let info, info.byChar == true else { return (BoxContents(all, info: info), []) }
+                let dirs = all.filter { $0.isDirectory && $0.name != LoudnessStore.remoteFolderName }
+                let names = Set(dirs.map(\.name))
+                var inner: [String: [RemoteItem]] = [:]
+                for p in info.photos {
+                    guard let f = p.folder, names.contains(f) else { continue }
+                    let path = RemoteItem.childPath(parent: RemoteItem.childPath(parent: dir, nameBytes: Data(f.utf8)), nameBytes: Data(p.name.utf8))
+                    inner[f, default: []].append(RemoteItem(name: p.name, pathData: path, isDirectory: false, size: p.size, modified: nil))
+                }
+                return (BoxContents(all, info: info, inner: inner), all)
+            }
+        }
+    }
+
+    /// 실제로 있는 파일로 확인해서 만든다
+    static func load(_ dir: Data, server: ServerConfig) async throws -> BoxContents {
+        let (q, all) = try await quick(dir, server: server)
+        guard q.byChar else { return q }
+        return try await q.verified(all, server: server)
+    }
+
+    func verified(_ all: [RemoteItem], server: ServerConfig) async throws -> BoxContents {
+        let dirs = all.filter { $0.isDirectory && $0.name != LoudnessStore.remoteFolderName }
+        var inner: [String: [RemoteItem]] = [:]
+        try await withThrowingTaskGroup(of: (String, [RemoteItem]).self) { g in
+            for d in dirs {
+                g.addTask { (d.name, try await runBlocking { try FTPPool.shared.with(server, lane: .backup) { try $0.list(d.pathData) } }) }
+            }
+            for try await (n, l) in g { inner[n] = l.filter { !$0.isDirectory && !$0.name.hasSuffix(BackupName.partSuffix) } }
+        }
+        return BoxContents(all, info: info, inner: inner)
     }
 }
 
@@ -219,7 +282,45 @@ private struct BoxFolderView: View {
 
     struct ShareFiles: Identifiable { let id = UUID(); let urls: [URL] }
 
+    private func cell(_ p: RemoteItem) -> some View {
+        BoxPhotoCell(item: p, server: server, selected: selecting ? selected.contains(p.id) : nil,
+                     onPhone: BackupName.hash(p.name).map { onPhone.contains($0) } ?? false)
+            .onTapGesture {
+                if selecting { if selected.remove(p.id) == nil { selected.insert(p.id) } }
+                else if p.kind == .image { viewing = p }
+            }
+            .onLongPressGesture { if !selecting { selecting = true; selected = [p.id] } }
+    }
+
+    /// 캐릭터 제목 줄: 이름을 누르면 다른 캐릭터로 바로 가기, 오른쪽은 이 캐릭터 모두 선택
+    private func header(_ g: BoxContents.Group, _ proxy: ScrollViewProxy) -> some View {
+        let ids = Set(g.photos.map(\.id)), all = selecting && ids.isSubset(of: selected)
+        return HStack {
+            Menu {
+                ForEach(box.groups) { x in
+                    Button("\(x.title) · \(x.photos.count)장") { if let f = x.photos.first { withAnimation { proxy.scrollTo(f.id, anchor: .center) } } }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text("\(g.title) · \(g.photos.count)장")
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                }
+                .font(.subheadline.weight(.bold)).foregroundStyle(Color.primary)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+            }
+            .glassEffect(.regular.interactive(), in: .capsule)
+            Spacer()
+            Button(all ? "해제" : "모두 선택") {
+                selecting = true
+                if all { selected.subtract(ids) } else { selected.formUnion(ids) }
+            }
+            .font(.subheadline.weight(.semibold)).buttonStyle(.glass)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+    }
+
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             if let error {
                 VStack(spacing: 10) {
@@ -244,21 +345,20 @@ private struct BoxFolderView: View {
                 }
                 .padding()
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 2)], spacing: 2) {
-                ForEach(box.photos) { p in
-                    BoxPhotoCell(item: p, server: server, selected: selecting ? selected.contains(p.id) : nil,
-                                 onPhone: BackupName.hash(p.name).map { onPhone.contains($0) } ?? false)
-                        .onTapGesture {
-                            if selecting { if selected.remove(p.id) == nil { selected.insert(p.id) } }
-                            else if p.kind == .image { viewing = p }
-                        }
-                        .onLongPressGesture { if !selecting { selecting = true; selected = [p.id] } }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 2)], spacing: 2, pinnedViews: [.sectionHeaders]) {
+                ForEach(box.groups) { g in
+                    Section {
+                        ForEach(g.photos) { cell($0) }
+                    } header: {
+                        if !g.title.isEmpty { header(g, proxy) }
+                    }
                 }
             }
         }
+        }
         .overlay {
             if loading { ProgressView() }
-            else if error == nil && box.folders.isEmpty && box.photos.isEmpty { ContentUnavailableView("비어 있어요", systemImage: "archivebox") }
+            else if error == nil && box.isEmpty { ContentUnavailableView("비어 있어요", systemImage: "archivebox") }
         }
         .overlay { if fetch.running { progress } }
         .navigationTitle(selecting ? "\(selected.count)장 선택" : path.last ?? "백업함")
@@ -277,7 +377,7 @@ private struct BoxFolderView: View {
         }
         .safeAreaInset(edge: .bottom) { if selecting { actions } }
         .task {
-            if box.folders.isEmpty && box.photos.isEmpty { await load() }
+            if box.isEmpty { await load() }
             #if targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("demoBoxPick") { selecting = true; selected = Set(box.photos.prefix(1).map(\.id)) }
             #endif
@@ -322,8 +422,12 @@ private struct BoxFolderView: View {
     private func load() async {
         loading = true; error = nil
         do {
-            box = try await BoxContents.load(dir, server: server)
+            let (q, all) = try await BoxContents.quick(dir, server: server)
+            box = q
+            loading = q.byChar && q.isEmpty
             onPhone = await Self.phoneHashes(box.photos)
+            // 기록으로 먼저 보여 주고, 실제 파일 목록으로 다시 맞춘다
+            if q.byChar { box = try await q.verified(all, server: server) }
         } catch { self.error = error.localizedDescription }
         loading = false
     }
@@ -357,9 +461,7 @@ private struct BoxFolderView: View {
 
     private func restore(_ items: [RemoteItem], _ c: BoxContents, dir: Data, path: [String]) async {
         do {
-            let s = server
-            let info = try? await runBlocking { try FTPPool.shared.with(s) { BackupEngine.readInfo($0, dir) } }
-            let r = try await BackupRestore.run(items, live: c.live, info: info ?? nil, path: path, server: server, library: library)
+            let r = try await BackupRestore.run(items, live: c.live, info: c.info, chars: c.chars, path: path, server: server, library: library)
             notice = r.added == 0 ? "모두 이미 갤러리에 있어요" : "\(r.added)장을 '\(path.last ?? "")' 앨범에 넣었어요" + (r.had > 0 ? " (\(r.had)장은 이미 있었어요)" : "")
             selecting = false; selected = []
             onPhone = await Self.phoneHashes(box.photos)
@@ -418,8 +520,9 @@ private struct BoxFolderCell: View {
             Text(note).font(.caption).foregroundStyle(.secondary)
         }
         .task {
-            guard note == " ", let c = try? await BoxContents.load(folder.pathData, server: server, lane: .backup) else { return }
-            note = c.photos.isEmpty ? "폴더 \(c.folders.count)개" : "\(c.photos.count)장"
+            guard note == " ", let (c, _) = try? await BoxContents.quick(folder.pathData, server: server, lane: .backup) else { return }
+            let n = c.photos.count
+            note = n == 0 ? "폴더 \(c.folders.count)개" : c.byChar ? "\(n)장 · 캐릭터 \(c.groups.count)" : "\(n)장"
             if let p = c.photos.first { image = await BoxThumbLoader.load(p, server: server) }
         }
     }
