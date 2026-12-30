@@ -49,9 +49,19 @@ struct RootView: View {
                 #if targetEnvironment(simulator)
                 .task {
                     let args = ProcessInfo.processInfo.arguments
+                    if args.contains("demoBackup") { await BackupDemo.run(library, servers) }
                     guard args.contains("demoFolder") || args.contains("demoFolderIn") else { return }
                     await library.demoFolder()
                     side.tab = 4
+                }
+                .overlay {
+                    let args = ProcessInfo.processInfo.arguments
+                    if args.contains("demoBox") || args.contains("demoBoxPick"), let t = BackupTarget.load(), let s = servers.servers.first(where: { $0.id == t.server }) {
+                        let nai = ["NAI Studio 프리셋"] + (args.contains("demoBoxPick") ? ["프리셋 A"] : [])
+                        BackupBoxScreen(route: (1...nai.count).map { BoxRoute(dir: BackupTarget.path(t.root(s), Array(nai.prefix($0)), s), path: Array(nai.prefix($0))) })
+                            .background(Color(.systemBackground))
+                    }
+                    if args.contains("demoBackupSheet"), let f = library.folders.first { BackupSheet(request: library.backupRequest(folder: f)) }
                 }
                 .overlay {
                     if ProcessInfo.processInfo.arguments.contains("demoSettings") {

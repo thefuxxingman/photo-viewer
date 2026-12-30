@@ -11,9 +11,10 @@ final class FTPPool {
     /// - interactive: 폴더 목록·파일 관리·사진/텍스트 열기 (사용자가 기다리는 것)
     /// - stream: 재생 스트리밍·곡 내려받기
     /// - background: 썸네일·측정 기록 동기화 같은 뒷작업
-    enum Lane: String { case interactive, stream, background }
+    /// - backup: 사진 백업·백업본 받기
+    enum Lane: String { case interactive, stream, background, backup }
     private func limit(_ l: Lane) -> Int {
-        switch l { case .interactive: 2; case .stream: 3; case .background: 1 }
+        switch l { case .interactive: 2; case .stream: 3; case .background: 1; case .backup: 3 }
     }
     private var slots: [String: DispatchSemaphore] = [:]
 

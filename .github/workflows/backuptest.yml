@@ -1,0 +1,40 @@
+name: Backup test
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install pyftpdlib pyOpenSSL 2>&1 | tail -2
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/k.pem -out /tmp/c.pem -days 2 -subj /CN=localhost 2>/dev/null; cat /tmp/k.pem /tmp/c.pem > /tmp/cert.pem
+          nohup /tmp/v/bin/python Tests/backuptest/server.py /tmp/ftp /tmp/cert.pem > /tmp/ftp.log 2>&1 &
+          curl -sL -o /tmp/x.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q /tmp/x.zip -d /tmp/x
+          /tmp/x/xcodegen/bin/xcodegen generate
+          xcodebuild -project PhotoViewer.xcodeproj -scheme PhotoViewer -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath b CODE_SIGNING_ALLOWED=NO build > /tmp/build.log 2>&1 || true
+          grep -E "error:|BUILD" /tmp/build.log | sort -u
+          grep -q "BUILD SUCCEEDED" /tmp/build.log || exit 1
+          D=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          c=[(k,x['udid'],x['name']) for k in d for x in d[k] if re.search(r'iOS-\d+-\d+$',k) and 'iPhone' in x['name'] and 'Pro' in x['name'] and 'Max' not in x['name']]
+          c.sort(); print(c[-1][1])")
+          set +e; A=com.besturz.photoviewer
+          xcrun simctl boot "$D"; xcrun simctl bootstatus "$D" -b | tail -1
+          xcrun simctl install "$D" b/Build/Products/Debug-iphonesimulator/PhotoViewer.app
+          xcrun simctl privacy "$D" grant photos $A
+          xcrun simctl launch "$D" $A demoBackup
+          R="$(xcrun simctl get_app_container "$D" $A data)/Documents/backup-test.txt"
+          for i in $(seq 1 90); do [ -f "$R" ] && break; sleep 2; done
+          echo "== RESULT"; cat "$R" | sed 's/^/== /'; echo
+          python3 Tests/backuptest/check.py /tmp/ftp
+          tail -5 /tmp/ftp.log | cut -c1-200
+          [ -f "$R" ] || { xcrun simctl io "$D" screenshot /tmp/x.png; ls ~/Library/Logs/DiagnosticReports | tail -3; }
+          xcrun simctl terminate "$D" $A
+          for m in demoBox demoBoxPick demoBackupSheet; do
+            xcrun simctl launch "$D" $A $m; sleep 12
+            xcrun simctl io "$D" screenshot /tmp/$m.png; sips -Z 1100 -s format jpeg -s formatOptions 55 /tmp/$m.png --out /tmp/$m.jpg >/dev/null; echo "IMG $m $(base64 -i /tmp/$m.jpg | tr -d '\n')"
+            xcrun simctl terminate "$D" $A; sleep 1
+          done

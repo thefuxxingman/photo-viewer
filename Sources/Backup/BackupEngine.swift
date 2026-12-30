@@ -1,0 +1,463 @@
+import SwiftUI
+import Photos
+import AVFoundation
+import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
+
+/// 백업할 곳: FTP 서버와 그 안의 폴더 (비어 있으면 서버의 처음 폴더)
+struct BackupTarget: Codable, Equatable {
+    var server: UUID
+    var folder = ""
+
+    private static let key = "backupTarget"
+    static func load() -> BackupTarget? {
+        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(BackupTarget.self, from: $0) }
+    }
+    func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key) }
+
+    func root(_ s: ServerConfig) -> Data { Self.path(s.rootPathData, folder.split(separator: "/").map(String.init), s) }
+
+    static func path(_ base: Data, _ parts: [String], _ s: ServerConfig) -> Data {
+        parts.reduce(base) { RemoteItem.childPath(parent: $0, nameBytes: FileOps.encode($1, sample: Data(), s.encoding)) }
+    }
+}
+
+/// 백업 파일 이름 규칙: '찍은 날짜 시각 내용지문.확장자'.
+/// 이름에 내용 지문(SHA-256 앞 12자리)이 있어서 앱을 다시 깔거나 사진을 불러온 뒤에도 같은 사진을 알아보고 두 번 올리지 않는다
+enum BackupName {
+    static let partSuffix = ".part"
+
+    private static let fmt: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HHmmss"; return f
+    }()
+
+    static func make(date: Date?, hash: String, ext: String) -> String {
+        "\(date.map { fmt.string(from: $0) } ?? "0000-00-00 000000") \(hash).\(ext)"
+    }
+
+    static func hash(_ name: String) -> String? {
+        let base = (name as NSString).deletingPathExtension
+        guard let h = base.split(separator: " ").last, h.count == 12, h.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return nil }
+        return String(h)
+    }
+
+    static func date(_ name: String) -> Date? { fmt.date(from: String(name.prefix(17))) }
+
+    /// 앨범·폴더 이름 → 윈도우에서 쓸 수 있는 폴더 이름
+    static func folder(_ title: String) -> String {
+        var s = title.precomposedStringWithCanonicalMapping
+        let bad: [Character: Character] = ["/": "／", "\\": "＼", ":": "：", "*": "＊", "?": "？", "\"": "”", "<": "＜", ">": "＞", "|": "｜"]
+        s = String(s.map { c in bad[c] ?? (c.unicodeScalars.contains { $0.value < 32 } ? " " : c) })
+        s = s.trimmingCharacters(in: .whitespaces)
+        while s.hasSuffix(".") || s.hasSuffix(" ") { s.removeLast() }
+        if ["con", "prn", "aux", "nul"].contains(s.lowercased()) || s.range(of: "^(com|lpt)[0-9]$", options: [.regularExpression, .caseInsensitive]) != nil { s += "_" }
+        return s.isEmpty ? "이름 없음" : String(s.prefix(120))
+    }
+}
+
+/// 사진 → 백업 파일 이름. 한 번 지문을 낸 사진은 다시 읽지 않는다
+final class BackupIndex: @unchecked Sendable {
+    static let shared = BackupIndex()
+    struct Entry: Codable { var name: String; var size: Int64; var live: String? }
+    private let lock = NSLock()
+    private var map: [String: Entry] = [:]
+    private var dirty = 0
+
+    private static var url: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("backup-index.json")
+    }
+
+    private init() {
+        if let d = try? Data(contentsOf: Self.url), let m = try? JSONDecoder().decode([String: Entry].self, from: d) { map = m }
+    }
+
+    subscript(_ id: String) -> Entry? { lock.withLock { map[id] } }
+
+    func set(_ id: String, _ e: Entry) {
+        let save: Bool = lock.withLock { map[id] = e; dirty += 1; return dirty >= 50 }
+        if save { flush() }
+    }
+
+    func flush() {
+        let m = lock.withLock { dirty = 0; return map }
+        if let d = try? JSONEncoder().encode(m) { try? d.write(to: Self.url, options: .atomic) }
+    }
+
+    #if targetEnvironment(simulator)
+    func clear() { lock.withLock { map = [:] }; flush() }
+    #endif
+    /// 지문 → 사진 (한꺼번에 찾을 때)
+    func byHash() -> [String: [String]] {
+        lock.withLock {
+            var out: [String: [String]] = [:]
+            for (id, e) in map { if let h = BackupName.hash(e.name) { out[h, default: []].append(id) } }
+            return out
+        }
+    }
+}
+
+/// 백업본의 작은 그림 (이 기기에만 보관)
+enum BackupThumbs {
+    private static let mem = NSCache<NSString, UIImage>()
+    private static let dir: URL = {
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("backup-thumbs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+    private static func file(_ key: String) -> URL { dir.appendingPathComponent(key + ".jpg") }
+    private static func key(_ name: String) -> String {
+        BackupName.hash(name) ?? SHA256.hash(data: Data(name.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined() + "n"
+    }
+
+    static func cached(_ name: String) -> UIImage? {
+        let k = key(name)
+        if let m = mem.object(forKey: k as NSString) { return m }
+        guard let d = try? Data(contentsOf: file(k)), let i = UIImage(data: d) else { return nil }
+        mem.setObject(i, forKey: k as NSString)
+        return i
+    }
+
+    static func has(_ name: String) -> Bool { FileManager.default.fileExists(atPath: file(key(name)).path) }
+
+    @discardableResult
+    static func make(_ url: URL, name: String) -> UIImage? {
+        let px = 360
+        var img: UIImage?
+        if let src = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(src) > 0 {
+            let o: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                      kCGImageSourceThumbnailMaxPixelSize: px]
+            img = CGImageSourceCreateThumbnailAtIndex(src, 0, o as CFDictionary).map { UIImage(cgImage: $0) }
+        } else {
+            img = FileThumbs.frame(AVURLAsset(url: url), at: nil, max: CGFloat(px))
+        }
+        guard let img, let j = img.jpegData(compressionQuality: 0.75) else { return nil }
+        let k = key(name)
+        try? j.write(to: file(k), options: .atomic)
+        mem.setObject(img, forKey: k as NSString)
+        return img
+    }
+}
+
+/// 오래 걸리는 백업·받기 동안 화면을 꺼도 앱이 잠들지 않게 (소리 없는 소리를 틀어 둔다. 다른 앱 소리는 끊지 않음)
+@MainActor
+final class KeepAwake {
+    static let shared = KeepAwake()
+    nonisolated(unsafe) static private(set) var on = false
+    private var count = 0
+    private var player: AVAudioPlayer?
+
+    func begin() {
+        count += 1
+        guard count == 1 else { return }
+        Self.on = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        let s = AVAudioSession.sharedInstance()
+        if !PlayerEngine.shared.hasItem { try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers]) }
+        try? s.setActive(true)
+        player = try? AVAudioPlayer(data: ClockPiP.silentWAV)
+        player?.numberOfLoops = -1
+        player?.play()
+    }
+
+    func end() {
+        count = max(0, count - 1)
+        guard count == 0, Self.on else { return }
+        Self.on = false
+        UIApplication.shared.isIdleTimerDisabled = false
+        player?.stop(); player = nil
+        AudioSettings.apply(muted: true)
+    }
+}
+
+/// 멈춤 표시 (여러 스레드에서 본다)
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v = false
+    var stopped: Bool { lock.withLock { v } }
+    func stop() { lock.withLock { v = true } }
+}
+
+struct BackupStopped: LocalizedError { var errorDescription: String? { "멈췄어요" } }
+
+/// 앨범을 외장하드(FTP 서버)로 백업한다. 사진 앱의 폴더 구조 그대로, 아직 없는 사진만 원본 파일로 올린다.
+/// 서버 것은 절대 지우지 않는다
+@MainActor @Observable
+final class BackupEngine {
+    static let shared = BackupEngine()
+
+    /// 백업할 앨범 하나와 서버에서의 폴더 길
+    struct Job: Sendable { let id: String; let title: String; let path: [String] }
+    enum Phase: Equatable { case idle, running, done, stopped, failed(String) }
+
+    private(set) var phase: Phase = .idle
+    private(set) var total = 0
+    private(set) var checked = 0
+    private(set) var uploaded = 0
+    private(set) var bytes: Int64 = 0
+    private(set) var current = ""
+    private(set) var fails: [String] = []
+    @ObservationIgnored private var flag = StopFlag()
+
+    var isRunning: Bool { phase == .running }
+
+    static func jobs(_ f: AlbumFolder, under: [String] = []) -> [Job] {
+        let p = under + [BackupName.folder(f.title)]
+        return f.albums.map { Job(id: $0.localIdentifier, title: $0.localizedTitle ?? "", path: p + [BackupName.folder($0.localizedTitle ?? "")]) }
+            + f.folders.flatMap { jobs($0, under: p) }
+    }
+
+    static func job(_ a: PHAssetCollection, folders: [AlbumFolder]) -> Job {
+        let t = a.localizedTitle ?? ""
+        return Job(id: a.localIdentifier, title: t, path: folders.map { BackupName.folder($0.title) } + [BackupName.folder(t)])
+    }
+
+    func stop() { flag.stop() }
+    func reset() { if !isRunning { phase = .idle } }
+
+    func start(_ jobs: [Job], target: BackupTarget, server: ServerConfig, captions: [String: String]) {
+        guard !isRunning else { return }
+        phase = .running; total = 0; checked = 0; uploaded = 0; bytes = 0; current = ""; fails = []
+        let flag = StopFlag()
+        self.flag = flag
+        KeepAwake.shared.begin()
+        Task {
+            defer { KeepAwake.shared.end(); BackupIndex.shared.flush() }
+            do {
+                try await run(jobs, root: target.root(server), server: server, captions: captions, flag: flag)
+                phase = flag.stopped ? .stopped : .done
+            } catch is BackupStopped { phase = .stopped
+            } catch { phase = flag.stopped ? .stopped : .failed(error.localizedDescription) }
+        }
+    }
+
+    // MARK: 실제 작업
+
+    private func run(_ jobs: [Job], root: Data, server: ServerConfig, captions: [String: String], flag: StopFlag) async throws {
+        let lists = await Task.detached { () -> [[PHAsset]] in
+            jobs.map { j in
+                guard let c = PhotoLibrary.album(j.id) else { return [] }
+                let r = PHAsset.fetchAssets(in: c, options: nil)
+                return (0..<r.count).map { r.object(at: $0) }
+            }
+        }.value
+        total = lists.reduce(0) { $0 + $1.count }
+        // 폴더가 없으면 만들어 보고, 그래도 못 열면 권한 문제
+        try await runBlocking {
+            try FTPPool.shared.with(server, lane: .backup) { c in
+                if (try? c.list(root)) == nil { try c.makeDir(root); _ = try c.list(root) }
+            }
+        }
+        for (j, assets) in zip(jobs, lists) where !assets.isEmpty {
+            if flag.stopped { throw BackupStopped() }
+            current = j.title
+            try await album(j, assets, root: root, server: server, captions: captions, flag: flag)
+        }
+    }
+
+    private func album(_ j: Job, _ assets: [PHAsset], root: Data, server: ServerConfig, captions: [String: String], flag: StopFlag) async throws {
+        let dir = BackupTarget.path(root, j.path, server)
+        // 서버에 이미 있는 파일
+        let there = try await runBlocking { () -> [String: Int64] in
+            try FTPPool.shared.with(server, lane: .backup) { c in
+                for k in 1...j.path.count { try c.makeDir(BackupTarget.path(root, Array(j.path.prefix(k)), server)) }
+                var out: [String: Int64] = [:]
+                for f in try c.list(dir) where !f.isDirectory {
+                    // 지난번에 올리다 끊긴 조각은 치운다
+                    if f.name.hasSuffix(BackupName.partSuffix) { try? c.delete(f.pathData) } else { out[f.name] = f.size ?? -1 }
+                }
+                return out
+            }
+        }
+        let shelf = Shelf(there)
+        var next = 0
+        var streak = 0            // 잇달아 실패한 수: 서버가 꺼졌으면 끝까지 헛돌지 않게
+        try await withThrowingTaskGroup(of: Outcome.self) { g in
+            func add() {
+                guard next < assets.count, !flag.stopped else { return }
+                let a = assets[next]; next += 1
+                g.addTask { await Self.one(a, dir: dir, server: server, shelf: shelf, flag: flag) }
+            }
+            for _ in 0..<3 { add() }
+            while let r = try await g.next() {
+                switch r {
+                case .same: checked += 1; streak = 0
+                case .sent(let n): checked += 1; uploaded += 1; bytes += n; streak = 0
+                case .stopped: break
+                case .failed(let m):
+                    checked += 1; streak += 1
+                    if fails.count < 50 { fails.append(m) }
+                    if streak >= 6 { flag.stop(); g.cancelAll(); throw FTPError("계속 실패해서 멈췄어요. \(m)") }
+                }
+                add()
+            }
+        }
+        if flag.stopped { throw BackupStopped() }
+        await Self.writeInfo(assets, captions: captions, dir: dir, server: server)
+    }
+
+    private enum Outcome: Sendable { case same, sent(Int64), failed(String), stopped }
+
+    /// 서버 폴더에 있는 파일 목록 (올리면서 늘어난다)
+    private final class Shelf: @unchecked Sendable {
+        private let lock = NSLock()
+        private var files: [String: Int64]
+        private var byHash: [String: String] = [:]
+        init(_ f: [String: Int64]) {
+            files = f
+            for n in f.keys { if let h = BackupName.hash(n) { byHash[h + "." + (n as NSString).pathExtension.lowercased()] = n } }
+        }
+        /// 같은 내용의 파일이 온전히 있으면 그 이름
+        func find(_ name: String, size: Int64) -> String? {
+            lock.withLock {
+                guard let h = BackupName.hash(name), let n = byHash[h + "." + (name as NSString).pathExtension.lowercased()] else { return nil }
+                return files[n] == size || files[n] == -1 ? n : nil
+            }
+        }
+        func hasName(_ n: String) -> Bool { lock.withLock { files[n] != nil } }
+        func add(_ name: String, _ size: Int64) {
+            lock.withLock { files[name] = size; if let h = BackupName.hash(name) { byHash[h + "." + (name as NSString).pathExtension.lowercased()] = name } }
+        }
+    }
+
+    nonisolated private static func one(_ a: PHAsset, dir: Data, server: ServerConfig, shelf: Shelf, flag: StopFlag) async -> Outcome {
+        if flag.stopped { return .stopped }
+        if let e = BackupIndex.shared[a.localIdentifier], shelf.find(e.name, size: e.size) != nil,
+           e.live.map({ shelf.hasName($0) }) ?? true { return .same }
+        guard let main = PhotoLibrary.originalResource(a) else { return .failed("원본을 찾을 수 없는 사진이 있어요") }
+        do {
+            let f = try await export(main)
+            defer { try? FileManager.default.removeItem(at: f.url) }
+            let name = BackupName.make(date: a.creationDate, hash: f.hash, ext: f.ext)
+            var sent: Int64 = 0
+            var final = name
+            if let n = shelf.find(name, size: f.size) { final = n } else {
+                try await upload(f.url, name: name, size: f.size, dir: dir, server: server, flag: flag)
+                shelf.add(name, f.size); sent += f.size
+            }
+            if !BackupThumbs.has(final) { BackupThumbs.make(f.url, name: final) }
+            // 라이브 포토의 영상은 같은 이름에 .mov로
+            var liveName: String?
+            if let pair = PHAssetResource.assetResources(for: a).first(where: { $0.type == .pairedVideo }) {
+                let v = try await export(pair)
+                defer { try? FileManager.default.removeItem(at: v.url) }
+                let n = (final as NSString).deletingPathExtension + "." + v.ext
+                if !shelf.hasName(n) {
+                    try await upload(v.url, name: n, size: v.size, dir: dir, server: server, flag: flag)
+                    shelf.add(n, v.size); sent += v.size
+                }
+                liveName = n
+            }
+            BackupIndex.shared.set(a.localIdentifier, .init(name: final, size: f.size, live: liveName))
+            return sent > 0 ? .sent(sent) : .same
+        } catch is BackupStopped { return .stopped
+        } catch { return flag.stopped ? .stopped : .failed(error.localizedDescription) }
+    }
+
+    struct Exported: Sendable { let url: URL; let hash: String; let size: Int64; let ext: String }
+
+    /// 원본 파일을 임시 폴더로 꺼내며 내용 지문을 낸다 (iCloud에만 있으면 받아 온다)
+    nonisolated static func export(_ r: PHAssetResource) async throws -> Exported {
+        let own = (r.originalFilename as NSString).pathExtension.lowercased()
+        let ext = own.isEmpty ? (UTType(r.uniformTypeIdentifier)?.preferredFilenameExtension ?? "bin") : own
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("bk-" + UUID().uuidString + "." + ext)
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let h = try FileHandle(forWritingTo: url)
+        let sink = Sink(h)
+        let o = PHAssetResourceRequestOptions()
+        o.isNetworkAccessAllowed = true
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                PHAssetResourceManager.default().requestData(for: r, options: o, dataReceivedHandler: { sink.write($0) }) { err in
+                    if let e = err ?? sink.error { cont.resume(throwing: e) } else { cont.resume() }
+                }
+            }
+            try h.close()
+        } catch {
+            try? h.close(); try? FileManager.default.removeItem(at: url)
+            throw FTPError("원본을 읽지 못했어요: \(error.localizedDescription)")
+        }
+        return Exported(url: url, hash: sink.hash, size: sink.size, ext: ext)
+    }
+
+    private final class Sink: @unchecked Sendable {
+        private let h: FileHandle
+        private var sha = SHA256()
+        private(set) var size: Int64 = 0
+        private(set) var error: Error?
+        init(_ h: FileHandle) { self.h = h }
+        func write(_ d: Data) {
+            guard error == nil else { return }
+            do { try h.write(contentsOf: d); sha.update(data: d); size += Int64(d.count) } catch { self.error = error }
+        }
+        var hash: String { sha.finalize().prefix(6).map { String(format: "%02x", $0) }.joined() }
+    }
+
+    /// 임시 이름으로 올리고, 크기를 확인한 다음 제 이름으로 바꾼다 (끊겨도 반쪽 파일이 백업인 척하지 않게)
+    nonisolated private static func upload(_ url: URL, name: String, size: Int64, dir: Data, server: ServerConfig, flag: StopFlag) async throws {
+        try await runBlocking {
+            let data = size == 0 ? Data() : try Data(contentsOf: url, options: .alwaysMapped)
+            let final = RemoteItem.childPath(parent: dir, nameBytes: Data(name.utf8))
+            let part = final + Data(BackupName.partSuffix.utf8)
+            try FTPPool.shared.with(server, lane: .backup) { c in
+                if flag.stopped { throw BackupStopped() }
+                do {
+                    try c.store(part, data: data) { _ in !flag.stopped }
+                } catch {
+                    if !c.isBroken { try? c.delete(part) }
+                    throw error
+                }
+                if let s = try c.size(part), s != size {
+                    try? c.delete(part)
+                    throw FTPError("올린 파일의 크기가 달라요 (\(name))")
+                }
+                do { try c.rename(part, to: final) } catch {
+                    // 같은 이름이 이미 있으면(크기가 달라 다시 올린 경우) 새것으로 바꾼다
+                    guard !c.isBroken else { throw error }
+                    try c.delete(final)
+                    try c.rename(part, to: final)
+                }
+            }
+        }
+    }
+
+    // MARK: 앨범 정보 (불러올 때 날짜·메모·순서를 되살리려고)
+
+    struct Info: Codable {
+        struct Photo: Codable { var name: String; var date: Date?; var favorite: Bool?; var rating: Int?; var caption: String? }
+        var v = 1
+        var photos: [Photo] = []
+    }
+
+    nonisolated static func infoPath(_ dir: Data) -> (folder: Data, file: Data) {
+        let f = RemoteItem.childPath(parent: dir, nameBytes: Data(LoudnessStore.remoteFolderName.utf8))
+        return (f, RemoteItem.childPath(parent: f, nameBytes: Data("album.json".utf8)))
+    }
+
+    nonisolated static func readInfo(_ c: FTPConnection, _ dir: Data) -> Info? {
+        guard let d = try? c.download(infoPath(dir).file) else { return nil }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        return try? dec.decode(Info.self, from: d)
+    }
+
+    nonisolated private static func writeInfo(_ assets: [PHAsset], captions: [String: String], dir: Data, server: ServerConfig) async {
+        let mine = assets.compactMap { a -> Info.Photo? in
+            guard let e = BackupIndex.shared[a.localIdentifier] else { return nil }
+            return .init(name: e.name, date: a.creationDate, favorite: a.isFavorite ? true : nil,
+                         rating: a.rating.rawValue > 0 ? Int(a.rating.rawValue) : nil, caption: captions[a.localIdentifier])
+        }
+        try? await runBlocking {
+            try FTPPool.shared.with(server, lane: .backup) { c in
+                let have = Set(mine.map(\.name))
+                // 아이폰에서 지운 사진의 정보도 남긴다
+                let info = Info(photos: mine + (readInfo(c, dir)?.photos ?? []).filter { !have.contains($0.name) })
+                let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+                let p = infoPath(dir)
+                try c.makeDir(p.folder)
+                try c.store(p.file, data: try enc.encode(info))
+            }
+        }
+    }
+}

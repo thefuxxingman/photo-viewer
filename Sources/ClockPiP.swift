@@ -121,7 +121,7 @@ final class ClockPiP: NSObject {
     }
 
     /// 1초짜리 무음 (8kHz, 16비트)
-    private static let silentWAV: Data = {
+    static let silentWAV: Data = {
         var d = Data()
         func le32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
         func le16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }

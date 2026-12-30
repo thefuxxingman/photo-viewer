@@ -88,6 +88,7 @@ struct AlbumsScreen: View {
     @AppStorage("hiddenAlbums") private var hiddenJSON = "[]"
     @State private var showSettings = false
     @State private var showNew = false
+    @State private var showBox = false
     @State private var name = ""
     #if targetEnvironment(simulator)
     @State private var demoIn = false
@@ -116,11 +117,13 @@ struct AlbumsScreen: View {
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showBox = true } label: { Image(systemName: "archivebox") }.accessibilityLabel("백업함")
                 Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
                 Button { name = ""; showNew = true } label: { Image(systemName: "plus") }
             }
         }
         .sheet(isPresented: $showSettings) { AlbumSettings() }
+        .fullScreenCover(isPresented: $showBox) { BackupBoxScreen() }
         .navigationDestination(for: AlbumRoute.self) { r in
             GridContent(title: r.title, source: .album(r.id))
         }
@@ -156,6 +159,7 @@ extension AlbumsScreen {
 struct FolderScreen: View {
     let route: FolderRoute
     @EnvironmentObject private var library: PhotoLibrary
+    @State private var backup: BackupRequest?
 
     var body: some View {
         let f = library.folder(route.id)
@@ -166,6 +170,14 @@ struct FolderScreen: View {
             }
             .navigationTitle(f?.title ?? route.title)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let f {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        BackupButton { backup = library.backupRequest(folder: f) }
+                    }
+                }
+            }
+            .sheet(item: $backup) { BackupSheet(request: $0) }
     }
 }
 
@@ -175,6 +187,7 @@ struct AlbumItemGrid: View {
     @EnvironmentObject private var library: PhotoLibrary
     @State private var name = ""
     @State private var renaming: PHAssetCollection?
+    @State private var backup: BackupRequest?
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16)], spacing: 20) {
@@ -183,12 +196,16 @@ struct AlbumItemGrid: View {
                 case .folder(let f):
                     NavigationLink(value: FolderRoute(id: f.id, title: f.title)) { FolderCell(folder: f) }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("외장하드에 백업", systemImage: "externaldrive.badge.plus") { backup = library.backupRequest(folder: f) }
+                        }
                 case .album(let album):
                     NavigationLink(value: AlbumRoute(id: album.localIdentifier, title: album.localizedTitle ?? "")) {
                         AlbumCell(album: album)
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
+                        Button("외장하드에 백업", systemImage: "externaldrive.badge.plus") { backup = library.backupRequest(album: album) }
                         Button("이름 변경", systemImage: "pencil") {
                             name = album.localizedTitle ?? ""
                             renaming = album
@@ -201,6 +218,7 @@ struct AlbumItemGrid: View {
             }
         }
         .padding()
+        .sheet(item: $backup) { BackupSheet(request: $0) }
         .alert("이름 변경", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("이름", text: $name)
             Button("변경") {

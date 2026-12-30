@@ -46,7 +46,7 @@ enum SettingsTransfer {
     private static var pending: URL { support.appendingPathComponent("pending-settings.plist") }
 
     private static func ourFile(_ n: String) -> Bool {
-        !n.contains("/") && (n == "inbox.json" || (n.hasPrefix("order-") && n.hasSuffix(".json")))
+        !n.contains("/") && (n == "inbox.json" || n == "backup-index.json" || (n.hasPrefix("order-") && n.hasSuffix(".json")))
     }
 
     // MARK: 내보내기

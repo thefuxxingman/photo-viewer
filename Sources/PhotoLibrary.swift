@@ -252,6 +252,23 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return []
     }
 
+    func backupRequest(folder f: AlbumFolder) -> BackupRequest {
+        BackupRequest(title: f.title, jobs: BackupEngine.jobs(f, under: folderParents(f.id).map { BackupName.folder($0.title) }))
+    }
+    func backupRequest(album a: PHAssetCollection) -> BackupRequest {
+        BackupRequest(title: a.localizedTitle ?? "", jobs: [BackupEngine.job(a, folders: folderPath(a.localIdentifier))])
+    }
+    /// 이 폴더를 담은 위 폴더들
+    private func folderParents(_ id: String) -> [AlbumFolder] {
+        func walk(_ f: AlbumFolder) -> [AlbumFolder]? {
+            if f.id == id { return [] }
+            for c in f.folders { if let p = walk(c) { return [f] + p } }
+            return nil
+        }
+        for f in folders { if let p = walk(f) { return p } }
+        return []
+    }
+
     /// '폴더 › 앨범 › 하위 앨범'
     func pathTitle(_ id: String) -> String {
         let p = tree.path(id)

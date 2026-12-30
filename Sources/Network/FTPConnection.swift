@@ -154,9 +154,9 @@ final class FTPConnection {
         try transfer("RETR", arg: path, offset: offset, handler: handler)
     }
 
-    /// 파일 올리기 (STOR). 같은 이름이 있으면 덮어쓴다
-    func store(_ path: Data, data: Data) throws {
-        try transfer("STOR", arg: path, offset: 0, upload: data) { _ in true }
+    /// 파일 올리기 (STOR). 같은 이름이 있으면 덮어쓴다. progress가 false를 돌려주면 멈춘다
+    func store(_ path: Data, data: Data, progress: ((Int) -> Bool)? = nil) throws {
+        try transfer("STOR", arg: path, offset: 0, upload: data, uploadProgress: progress) { _ in true }
     }
 
     /// 이름 바꾸기·이동 (RNFR → RNTO). 같은 서버 안이라 내용을 복사하지 않는다
@@ -188,7 +188,7 @@ final class FTPConnection {
     // MARK: 데이터 전송 공통
 
     @discardableResult
-    private func transfer(_ verb: String, arg: Data?, offset: Int64, upload: Data? = nil,
+    private func transfer(_ verb: String, arg: Data?, offset: Int64, upload: Data? = nil, uploadProgress: ((Int) -> Bool)? = nil,
                           handler: (UnsafeBufferPointer<UInt8>) -> Bool) throws -> Bool {
         let (di, dout) = try openDataStreams()
         var dataTLS: FTPTLS?
@@ -256,19 +256,26 @@ final class FTPConnection {
 
         // 올리기: 데이터 연결로 내용을 다 쓰고 닫으면, 서버가 226으로 완료를 알려 준다
         if let upload {
-            let bytes = [UInt8](upload)
-            var off = 0
-            while off < bytes.count {
-                let n: Int
-                if let t = dataTLS {
-                    n = (try? bytes.withUnsafeBytes { try t.write($0.baseAddress! + off, bytes.count - off) }) ?? -1
-                } else {
-                    n = bytes.withUnsafeBufferPointer { dout.write($0.baseAddress! + off, maxLength: bytes.count - off) }
+            // 큰 파일도 통째로 복사하지 않고 조금씩 보낸다 (받는 쪽이 멈추면 감시 타이머가 끊는다)
+            var writeFailed = false, stopped = false
+            upload.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                guard let base = raw.baseAddress else { return }
+                var off = 0
+                while off < raw.count {
+                    let len = min(raw.count - off, 256 * 1024)
+                    beginIO()
+                    let n: Int
+                    if let t = dataTLS { n = (try? t.write(base + off, len)) ?? -1 }
+                    else { n = dout.write((base + off).assumingMemoryBound(to: UInt8.self), maxLength: len) }
+                    endIO()
+                    if n <= 0 { writeFailed = true; return }
+                    off += n
+                    if let uploadProgress, !uploadProgress(off) { stopped = true; return }
                 }
-                if n <= 0 { closeData(); _ = try? readResponse(); throw FTPError("올리기 실패 (쓰기 오류)") }
-                off += n
             }
+            if writeFailed { closeData(); _ = try? readResponse(); throw FTPError("올리기 실패 (쓰기 오류)") }
             closeData()
+            if stopped { _ = try readResponse(); throw BackupStopped() }
             let done = try readResponse()
             guard done.code == 226 || done.code == 250 else { throw FTPError("올리기 실패: \(done.text)") }
             lastUsed = Date()
