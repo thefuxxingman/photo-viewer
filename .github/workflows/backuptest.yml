@@ -31,7 +31,9 @@ jobs:
           echo "== RESULT"; cat "$R" | sed 's/^/== /'; echo
           python3 Tests/backuptest/check.py /tmp/ftp
           C="$(dirname "$R")/cards.png"; [ -f "$C" ] && echo "IMG cards $(base64 -i "$C" | tr -d '\n')"
-          tail -5 /tmp/ftp.log | cut -c1-200
+          grep -vE "^\[I|^\[D" /tmp/ftp.log | cut -c1-240 | sort | uniq -c | sort -rn | head -40 | sed 's/^/FTPLOG /'
+          echo "FTPLOG opened $(grep -c 'FTP session opened' /tmp/ftp.log) closed $(grep -c 'FTP session closed' /tmp/ftp.log)"; grep -n -m3 -B12 "Traceback\|Errno\|error" /tmp/ftp.log | cut -c1-200 | sed 's/^/FTPFIRST /'
+          P=$(pgrep -f backuptest/server.py | head -1); lsof -p $P | awk '{print $5,$10}' | sort | uniq -c | sort -rn | head | sed 's/^/FTPFD /'
           L="$(dirname "$R")/color.log"; rm -f "$L"
           [ -f "$R" ] || { xcrun simctl io "$D" screenshot /tmp/x.png; ls ~/Library/Logs/DiagnosticReports | tail -3; }
           xcrun simctl terminate "$D" $A
