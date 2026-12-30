@@ -296,6 +296,8 @@ enum BackupDemo {
                 e = await go(da)
                 check("똑같은 사진을 한꺼번에 옮겨도 실패 없음", e.fails.isEmpty && e.moved == 2 && e.uploaded == 0, "옮김 \(e.moved) \(e.fails.first ?? "")")
                 e = await go(da)
+                let bx = try await BoxContents.load(BackupTarget.path(t.root(s), [BackupName.folder(NAILabels.folderTitle), "똑같은 사진"], s), server: s)
+                check("똑같은 사진은 백업함에도 한 번만", bx.photos.count == 2 && bx.info?.photos.count == 2, "\(bx.photos.count) \(bx.info?.photos.count ?? 0)")
                 check("똑같은 사진 다시 하면", e.fails.isEmpty && e.uploaded == 0, "옮김 \(e.moved) \(e.fails.first ?? "")")
             }
             t.save()

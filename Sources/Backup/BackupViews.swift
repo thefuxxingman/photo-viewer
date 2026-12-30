@@ -254,7 +254,7 @@ struct BoxContents {
         let by = Dictionary(shown.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
         var order: [String] = [], out: [String: [RemoteItem]] = [:], used: Set<String> = []
         func add(_ c: String, _ i: RemoteItem) { if out[c] == nil { order.append(c) }; out[c, default: []].append(i); used.insert(i.name) }
-        for p in info.photos { if let i = by[p.name] { chars[p.name] = p.char; add(p.char ?? "", i) } }
+        for p in info.photos { if let i = by[p.name], !used.contains(i.name) { chars[p.name] = p.char; add(p.char ?? "", i) } }
         // 기록에 없는 파일 (PC에서 직접 넣은 것 등): 들어 있는 폴더 이름으로
         for (d, list) in inner { for i in list where by[i.name] == i && !used.contains(i.name) { add(order.first { BackupName.folder($0) == d } ?? d, i) } }
         for i in shown.sorted(by: { $0.name < $1.name }) where !used.contains(i.name) { add("", i) }

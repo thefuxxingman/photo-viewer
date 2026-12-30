@@ -689,9 +689,10 @@ final class BackupEngine {
 
     nonisolated private static func writeInfo(_ assets: [PHAsset], album: String, diamonds: Set<String>, chars: [String: String], byChar: Bool, shelf: Shelf,
                                               captions: [String: String], dir: Data, server: ServerConfig) async throws {
+        var once: Set<String> = []      // 내용이 똑같은 사진은 파일도 기록도 하나
         let mine = assets.compactMap { a -> Info.Photo? in
             let id = a.localIdentifier
-            guard let e = BackupIndex.shared[id] else { return nil }
+            guard let e = BackupIndex.shared[id], once.insert(e.name).inserted else { return nil }
             var c: String?
             if byChar { c = chars[id] ?? e.char; if c?.isEmpty == true { c = nil } }
             return .init(name: e.name, date: a.creationDate, favorite: a.isFavorite ? true : nil,
