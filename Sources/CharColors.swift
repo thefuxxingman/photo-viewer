@@ -26,16 +26,23 @@ final class CharColors {
         if let label { if old?.from == label { return } }
         else if let old, old.from == "auto", old.count >= 9 || count < max(old.count * 2, 3) { return }
         busy.insert(char)
+        #if targetEnvironment(simulator)
+        Self.log("시작 \(char) 이름표=\(label != nil) \(count)장")
+        Task.detached(priority: .utility) { await Self.log("뒷작업 줄 차례 옴 (\(char))") }
+        #endif
         defer { busy.remove(char) }
         if let label, let im = await Self.thumbs([label]).first, let c = Self.bar(im) { save(char, Saved(color: c, from: label, count: 0)); return }
         if old?.from == "auto", label != nil { return }
         let ims = await images(16)
         guard !ims.isEmpty else { return }
-        let c = await Task.detached(priority: .utility) { CharacterColor.pick(ims) }.value
+        let c = await Self.work { CharacterColor.pick(ims) }
         save(char, Saved(color: c, from: "auto", count: ims.count))
     }
 
     private func save(_ c: String, _ v: Saved) {
+        #if targetEnvironment(simulator)
+        Self.log("정함 \(c) \(v.from) \(v.color)")
+        #endif
         map[c] = v
         UserDefaults.standard.set(try? JSONEncoder().encode(map), forKey: Self.key)
     }
@@ -47,7 +54,7 @@ final class CharColors {
 
     /// 작은 그림들 (기기에 있는 것만)
     nonisolated static func thumbs(_ ids: [String]) async -> [CGImage] {
-        await Task.detached(priority: .utility) {
+        await work {
             let o = PHImageRequestOptions()
             o.isSynchronous = true; o.deliveryMode = .highQualityFormat; o.resizeMode = .exact; o.isNetworkAccessAllowed = false
             var out: [CGImage] = []
@@ -57,8 +64,23 @@ final class CharColors {
                 }
             }
             return out
-        }.value
+        }
     }
+
+    /// 전용 줄에서 처리한다 (켠 직후의 사진 분석 같은 긴 뒷작업에 밀리지 않게)
+    nonisolated private static let queue = DispatchQueue(label: "charColors", qos: .userInitiated)
+    nonisolated private static func work<T>(_ f: @escaping () -> T) async -> T {
+        await withCheckedContinuation { c in queue.async { c.resume(returning: f()) } }
+    }
+
+    #if targetEnvironment(simulator)
+    private static let t0 = Date()
+    static func log(_ s: String) {
+        let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("color.log")
+        let old = (try? String(contentsOf: u, encoding: .utf8)) ?? ""
+        try? (old + String(format: "%.2f ", Date().timeIntervalSince(t0)) + s + "\n").write(to: u, atomically: true, encoding: .utf8)
+    }
+    #endif
 
     /// 이름표 왼쪽 띠의 색 (이름표처럼 생기지 않았으면 nil)
     nonisolated private static func bar(_ im: CGImage) -> CardColor? {
