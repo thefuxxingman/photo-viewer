@@ -540,13 +540,18 @@ enum BackupDemo {
                 try BackupEngine.putInfo(c, dir, i)
             }
             var box = try await BoxContents.load(dir, server: s)
+            for p in try await BoxCheckout.parts(BackupTarget.path(root, [NAILabels.folderTitle], s), path: [NAILabels.folderTitle], server: s) {
+                let by = BackupIndex.shared.byHash(), hit = p.items.map { it in (BackupName.hash(it.name).flatMap { by[$0] } ?? []) }
+                let first = hit.compactMap { PHAsset.fetchAssets(withLocalIdentifiers: $0, options: nil).firstObject?.localIdentifier }
+                check("(참고) \(p.path.last ?? "")", true, "파일 \(p.items.count) 아이폰에 \(first.count) 서로 다른 것 \(Set(first).count)")
+            }
             // 셋만 꺼낸다
             var r = try await co.take([.init(path: path, items: Array(box.photos.prefix(3)), box: box)], server: s, library: library)
             guard let al = album() else { check("꺼낸 앨범", false, library.folders.map(\.title).joined(separator: ",")); return }
             let ids = BackupRestore.assetIDs(al).filter { NAILabels.all[$0] == nil }
             let same = await originals(ids)
-            check("꺼내기: 원본 그대로, 메모·💎도", r.added == 3 && co.out.count == 3 && same == pics.prefix(3).map(digest)
-                  && PhotoLibrary.computeIndex(ids: ids).captions.count == 3 && Diamonds.shared.ids.contains(ids[0]), "\(r) \(ids.count)")
+            let caps = PhotoLibrary.computeIndex(ids: ids).captions.count, gem = Diamonds.shared.ids.contains(ids[0]), bytes = Set(same) == Set(pics.prefix(3).map(digest))
+            check("꺼내기: 원본 그대로, 메모·💎도", r.added == 3 && co.out.count == 3 && bytes && caps == 3 && gem, "\(r) 기록 \(co.out.count) 원본 \(bytes) 메모 \(caps) 💎 \(gem)")
             var pf = ViewPrefs(); pf.sort = .custom
             let g = PhotoLibrary.query(source: .album(al.localIdentifier), prefs: pf, searchIDs: nil, albumedIDs: nil, animatedIDs: [], sizes: [:], index: nil)
             check("꺼내기: 캐릭터 순서와 이름표", g.sections.map(\.title) == ["유이 · 2장", "소라 · 1장"], g.sections.map(\.title).joined(separator: ", "))

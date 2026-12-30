@@ -182,7 +182,9 @@ enum BackupRestore {
         let fetch = PHAsset.fetchAssets(in: album, options: nil)
         let old = (0..<fetch.count).map { fetch.object(at: $0).localIdentifier }
         let have = Set(old)
-        let new = items.filter { !have.contains($0.id) }
+        // 내용이 같은 파일이 둘이면 아이폰의 같은 사진 하나를 가리킬 수 있다 → 한 번만
+        var once: Set<String> = []
+        let new = items.filter { !have.contains($0.id) && once.insert($0.id).inserted }
         guard !new.isEmpty else { return }
         let labels = NAILabels.all
         var key: [String: String] = [:]
@@ -200,12 +202,16 @@ enum BackupRestore {
             key[x.id] = c
             add.append(x.id)
         }
-        let list = NAILabels.place(add, into: old) { key[$0] ?? "?" }
-        let want = Set(add)
         var byID: [String: PHAsset] = [:]
         PHAsset.fetchAssets(withLocalIdentifiers: add, options: nil).enumerateObjects { a, _, _ in byID[a.localIdentifier] = a }
+        // 그사이 없어진 사진은 건너뛴다 (자리 번호가 어긋나지 않게 넣기 전에 뺀다)
+        let want = Set(byID.keys)
+        guard !want.isEmpty else { throw FTPError("앨범에 넣을 사진을 찾지 못했어요") }
+        #if targetEnvironment(simulator)
+        if want.count != add.count { print("TEST put: 넣을 것 \(add.count) 찾은 것 \(want.count) 이름표 \(add.filter { labels[$0] != nil && byID[$0] == nil }.count)") }
+        #endif
+        let list = NAILabels.place(add.filter { byID[$0] != nil }, into: old) { key[$0] ?? "?" }
         let pairs = list.enumerated().filter { want.contains($0.element) }.compactMap { p in byID[p.element].map { (p.offset, $0) } }
-        guard pairs.count == want.count else { throw FTPError("앨범에 넣을 사진을 찾지 못했어요") }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetCollectionChangeRequest(for: album, assets: fetch)?.insertAssets(pairs.map(\.1) as NSArray, at: IndexSet(pairs.map(\.0)))
         }
