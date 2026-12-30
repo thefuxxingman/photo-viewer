@@ -330,6 +330,12 @@ private struct BoxFolderView: View {
     @State private var filter = ViewPrefs()
     @State private var filterShown = false
     @State private var playing: Playing?
+    @State private var folderPicks: Set<Data> = []
+    @State private var asking: [BoxCheckout.Part]?      // 꺼내기 전에 물어볼 것
+    @State private var giving = false
+    private var co: BoxCheckout { .shared }
+    /// 폴더만 있는 화면(프리셋 목록 등)에서는 폴더를 고른다
+    private var picksFolders: Bool { box.photos.isEmpty && !box.folders.isEmpty }
     struct Playing: Identifiable { let id = UUID(); let media: [RunMedia] }
     /// 필터로 거른 내용. 캐릭터 구분과 순서는 그대로다
     private var shown: BoxContents {
@@ -372,9 +378,10 @@ private struct BoxFolderView: View {
             Button("별점 지우기", systemImage: "star.slash") { set(items, BoxEdit(rating: 0)) }
         }
         if !selecting {
+            Button("꺼내기", systemImage: "tray.and.arrow.up") { Task { await take([.init(path: path, items: items, box: box)]) } }
             Button("공유", systemImage: "square.and.arrow.up") { Task { await share(items, box) } }
-            Button("갤러리로 불러오기", systemImage: "square.and.arrow.down") { Task { await restore(items, box, dir: dir, path: path) } }
         }
+        Button("원래 앨범으로 불러오기", systemImage: "square.and.arrow.down") { Task { await restore(items, box, dir: dir, path: path) } }
         if inTrash { Button("되돌리기", systemImage: "arrow.uturn.backward") { Task { await moveAway(items) } } }
         else { Button("휴지통으로 옮기기", systemImage: "trash", role: .destructive) { trashing = items } }
     }
@@ -391,6 +398,8 @@ private struct BoxFolderView: View {
             }
             return out
         }) {
+            Button("\(g.title) 꺼내기 · \(g.photos.count)장", systemImage: "tray.and.arrow.up") { Task { await take([.init(path: path, items: g.photos, box: box)]) } }
+            Divider()
             ForEach(shown.groups) { x in
                 Button("\(x.title) · \(x.photos.count)장") { if let f = x.photos.first { withAnimation { proxy.scrollTo(f.id, anchor: .center) } } }
             }
@@ -405,6 +414,16 @@ private struct BoxFolderView: View {
     var body: some View {
         ScrollViewReader { proxy in
         ScrollView {
+            if path.isEmpty, !co.out.isEmpty {
+                HStack {
+                    Label("꺼낸 사진 \(co.out.count)장", systemImage: "tray.and.arrow.up").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button("다 썼어요") { giving = true }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
+                .padding([.horizontal, .top])
+            }
             if let error {
                 VStack(spacing: 10) {
                     Label("불러오기 실패", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -416,11 +435,12 @@ private struct BoxFolderView: View {
             if !box.folders.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16)], spacing: 20) {
                     ForEach(box.folders) { f in
-                        NavigationLink(value: BoxRoute(dir: f.pathData, path: path + [f.name])) { BoxFolderCell(folder: f, server: server) }
+                        folderCell(f)
                             .buttonStyle(.plain)
                             .contextMenu {
+                                if f.name != BoxTrash.folder { Button("모두 꺼내기", systemImage: "tray.and.arrow.up") { Task { await askTake([f]) } } }
                                 Button("모두 공유", systemImage: "square.and.arrow.up") { Task { await whole(f) { await share($0.photos, $0) } } }
-                                Button("모두 갤러리로 불러오기", systemImage: "square.and.arrow.down") {
+                                Button("모두 원래 앨범으로 불러오기", systemImage: "square.and.arrow.down") {
                                     Task { await whole(f) { await restore($0.photos, $0, dir: f.pathData, path: path + [f.name]) } }
                                 }
                             }
@@ -447,7 +467,7 @@ private struct BoxFolderView: View {
             }
         }
         .overlay { if fetch.running, viewing == nil { progress } }
-        .overlay { if working { ProgressView("옮기는 중").padding(24).background(.regularMaterial, in: .rect(cornerRadius: 20)) } }
+        .overlay { if working { ProgressView(asking == nil && picksFolders ? "살펴보는 중" : "옮기는 중").padding(24).background(.regularMaterial, in: .rect(cornerRadius: 20)) } }
         .overlay(alignment: .top) {
             let n = marks.waiting(place)
             if n > 0 {
@@ -465,10 +485,19 @@ private struct BoxFolderView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemBackground).ignoresSafeArea())
         .containerBackground(Color(.systemBackground), for: .navigation)
-        .navigationTitle(selecting ? "\(selected.count)장 선택" : path.last.map(BoxTrash.title) ?? "백업함")
+        .navigationTitle(selecting ? (picksFolders ? "\(folderPicks.count)개 선택" : "\(selected.count)장 선택") : path.last.map(BoxTrash.title) ?? "백업함")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if path.isEmpty { ToolbarItem(placement: .cancellationAction) { Button("닫기") { close() } } }
+            if picksFolders {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if selecting {
+                        let ids = Set(box.folders.filter { $0.name != BoxTrash.folder }.map(\.id)), all = !ids.isEmpty && ids.isSubset(of: folderPicks)
+                        Button(all ? "전체 해제" : "전체 선택") { folderPicks = all ? [] : ids }
+                    }
+                    Button(selecting ? "완료" : "선택") { selecting.toggle(); folderPicks = [] }
+                }
+            }
             if !box.photos.isEmpty {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if selecting {
@@ -484,7 +513,12 @@ private struct BoxFolderView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) { if selecting { actions } }
+        .safeAreaInset(edge: .bottom) { if selecting { if picksFolders { folderActions } else { actions } } }
+        .sheet(isPresented: $giving) { GiveBackSheet(album: nil) }
+        .confirmationDialog(askTitle, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), titleVisibility: .visible) {
+            Button("꺼내기") { if let a = asking { Task { await take(a) } } }
+            Button("취소", role: .cancel) {}
+        } message: { Text("사진 앱의 '꺼낸 사진' 폴더에 원본을 넣어요. 다 쓴 뒤 '다 썼어요'를 누르면 꺼낸 것만 정리돼요.") }
         .onChange(of: filter) { selected.formIntersection(shown.photos.map(\.id)) }
         .sheet(isPresented: $filterShown) {
             FilterPanel(prefs: $filter, resultCount: shown.photos.count, showUnalbumed: false, filterOnly: true, media: [.photo, .video, .animated]).environmentObject(library)
@@ -506,9 +540,9 @@ private struct BoxFolderView: View {
             BoxViewer(items: shown.photos, start: v, place: place, phone: onPhone, chars: box.chars, inTrash: inTrash,
                       onRestore: { it in
                           do {
-                              let r = try await BackupRestore.run([it], live: box.live, info: box.info, chars: box.chars, path: inTrash ? Array(path.dropFirst()) : path, server: server, library: library)
-                              onPhone = await Self.phoneIDs(box.photos)
-                              return r.added == 0 ? "이미 갤러리에 있어요" : "갤러리에 넣었어요"
+                              let r = try await co.take([.init(path: path, items: [it], box: box)], server: server, library: library)
+                              await readMarks()
+                              return r.added == 0 ? "이미 아이폰에 있어서 '꺼낸 사진' 앨범에만 넣었어요" : "'꺼낸 사진' 앨범에 넣었어요"
                           } catch { return error.localizedDescription }
                       },
                       onMove: { await transfer([$0]) })
@@ -532,21 +566,21 @@ private struct BoxFolderView: View {
             HStack(spacing: 12) {
             Button { Task { await share(items, box) } } label: { Label("공유", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity) }
                 .buttonStyle(.borderedProminent)
-            Button { Task { await restore(items, box, dir: dir, path: path) } } label: { Label("갤러리로", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity) }
+            Button { Task { await take([.init(path: path, items: items, box: box)]) } } label: { Label("꺼내기", systemImage: "tray.and.arrow.up").frame(maxWidth: .infinity) }
                 .buttonStyle(.bordered)
             Menu { menu(items) } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
                 .buttonStyle(.bordered)
             }
         }
         .controlSize(.large)
-        .disabled(items.isEmpty || fetch.running || working)
+        .disabled(items.isEmpty || fetch.running || working || co.running)
         .padding(.horizontal).padding(.vertical, 10)
         .background(.bar)
     }
 
     private var progress: some View {
         VStack(spacing: 12) {
-            Text("외장하드에서 받는 중").font(.headline)
+            Text(co.current.isEmpty ? "외장하드에서 받는 중" : "'\(co.current)' 꺼내는 중").font(.headline).lineLimit(1)
             ProgressView(value: Double(fetch.done), total: Double(max(1, fetch.total))).frame(width: 200)
             Text("\(fetch.done) / \(fetch.total)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             Button("멈추기") { fetch.stop() }
@@ -556,9 +590,62 @@ private struct BoxFolderView: View {
         .shadow(radius: 12)
     }
 
+    @ViewBuilder private func folderCell(_ f: RemoteItem) -> some View {
+        if selecting {
+            let on = folderPicks.contains(f.id), can = f.name != BoxTrash.folder
+            Button { if can { if on { folderPicks.remove(f.id) } else { folderPicks.insert(f.id) } } } label: {
+                BoxFolderCell(folder: f, server: server).opacity(can ? 1 : 0.4)
+                    .overlay(alignment: .topTrailing) {
+                        if can {
+                            Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title2).symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, on ? Color.accentColor : .black.opacity(0.3)).padding(8)
+                        }
+                    }
+            }
+        } else {
+            NavigationLink(value: BoxRoute(dir: f.pathData, path: path + [f.name])) { BoxFolderCell(folder: f, server: server) }
+        }
+    }
+
+    private var folderActions: some View {
+        Button { Task { await askTake(box.folders.filter { folderPicks.contains($0.id) }) } } label: {
+            Label(folderPicks.isEmpty ? "꺼내기" : "\(folderPicks.count)개 꺼내기", systemImage: "tray.and.arrow.up").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent).controlSize(.large)
+        .disabled(folderPicks.isEmpty || fetch.running || working || co.running)
+        .padding(.horizontal).padding(.vertical, 10)
+        .background(.bar)
+    }
+
     // MARK: 동작
 
+    private var askTitle: String {
+        let all = (asking ?? []).flatMap(\.items)
+        return "\(all.count)장 · \(formatSize(all.reduce(Int64(0)) { $0 + ($1.size ?? 0) }))를 꺼낼까요?"
+    }
+
+    /// 폴더째 꺼내기: 몇 장이고 얼마나 큰지 먼저 보여 준다
+    private func askTake(_ folders: [RemoteItem]) async {
+        working = true
+        defer { working = false }
+        do {
+            var parts: [BoxCheckout.Part] = []
+            for f in folders { parts += try await BoxCheckout.parts(f.pathData, path: path + [f.name], server: server) }
+            if parts.isEmpty { problem = "꺼낼 사진이 없어요" } else { asking = parts }
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func take(_ parts: [BoxCheckout.Part]) async {
+        do {
+            let r = try await co.take(parts, server: server, library: library)
+            notice = "사진 앱의 '꺼낸 사진' 폴더에 넣었어요 (\(r.added + r.had)장)" + (r.had > 0 ? "\n\(r.had)장은 이미 아이폰에 있어서 앨범에만 넣었어요." : "")
+            selecting = false; selected = []; folderPicks = []
+            await readMarks()
+        } catch is BackupStopped { if !co.out.isEmpty { notice = "멈췄어요. 이미 꺼낸 사진은 '다 썼어요'로 정리할 수 있어요." } } catch { problem = error.localizedDescription }
+    }
+
     private func load() async {
+        co.prune()
         loading = true; error = nil
         do {
             let (q, all) = try await BoxContents.quick(dir, server: server)

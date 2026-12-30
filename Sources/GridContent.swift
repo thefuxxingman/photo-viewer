@@ -129,7 +129,7 @@ struct GridContent: View {
     /// NAI 스튜디오 이름표가 있는 앨범: 처음부터 캐릭터별로 (앨범 순서로) 본다
     private var hasLabels: Bool {
         guard case .album(let id) = source, !NAILabels.all.isEmpty else { return false }
-        return library.folderPath(id).last?.title == NAILabels.folderTitle
+        return NAILabels.grouped(library.folderPath(id).last?.title)
     }
     private var charSections: [GridSection] { assets.sections.filter { $0.id.hasPrefix("char-") } }
 

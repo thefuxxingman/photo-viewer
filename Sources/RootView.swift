@@ -63,6 +63,7 @@ struct RootView: View {
                         BackupBoxScreen(route: (1...nai.count).map { BoxRoute(dir: BackupTarget.path(t.root(s), Array(nai.prefix($0)), s), path: Array(nai.prefix($0))) })
                             .background(Color(.systemBackground))
                     }
+                    if args.contains("demoGive") { GiveBackSheet(album: nil) }
                     if args.contains("demoPurge"), let f = library.folders.first(where: { $0.title == NAILabels.folderTitle }), let a = f.albums.first(where: { $0.localizedTitle == "이름표 있는 프리셋" }) { PurgeSheet(request: library.backupRequest(album: a)) }
                     if args.contains("demoBackupSheet"), let f = library.folders.first { BackupSheet(request: library.backupRequest(folder: f)) }
                 }

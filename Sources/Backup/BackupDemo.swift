@@ -91,6 +91,7 @@ enum BackupDemo {
         await folderTest(library, servers) { check($0, $1, $2) }
         await boxTest(library, servers) { check($0, $1, $2) }
         await purgeTest(library, servers) { check($0, $1, $2) }
+        await checkoutTest(library, servers) { check($0, $1, $2) }
         // 없는 서버
         var dead = ServerConfig(); dead.host = "127.0.0.1"; dead.port = 2199
         if let f = library.folders.first {
@@ -517,6 +518,56 @@ enum BackupDemo {
                 check("연속 재생 (외장하드 동영상 두 개)", run.map { abs($0.length - 4) < 0.2 } == true, "\(run?.length ?? 0)")
             }
         } catch { check("지우기", false, error.localizedDescription) }
+    }
+
+    // MARK: 꺼내기와 '다 썼어요'
+
+    private static func checkoutTest(_ library: PhotoLibrary, _ servers: ServerStore, _ check: (String, Bool, String) -> Void) async {
+        guard let s = servers.servers.first(where: { $0.useFTPS }), let t = BackupTarget.load() else { return }
+        let root = t.root(s), path = [NAILabels.folderTitle, "꺼내기 시험"], dir = BackupTarget.path(root, path, s), co = BoxCheckout.shared
+        func ftp<T>(_ b: @escaping (FTPConnection) throws -> T) async throws -> T { try await runBlocking { try FTPPool.shared.with(s, b) } }
+        func album() -> PHAssetCollection? { library.folders.first { $0.title == BoxCheckout.folderTitle }?.albums.first { $0.localizedTitle == "꺼내기 시험" } }
+        do {
+            // 외장하드에만 있는 사진 넷 (유이 둘, 소라 둘)
+            let pics = (0..<4).map { png(0.05 + 0.22 * Double($0), "K\($0)", char: nil) }
+            let names = pics.enumerated().map { BackupName.make(date: Date(timeIntervalSince1970: 1_798_300_000 + Double($0.offset) * 60), hash: String(digest($0.element).prefix(12)), ext: "png") }
+            let chars = ["유이", "유이", "소라", "소라"]
+            try await ftp { c in
+                for p in [path, path + ["유이"], path + ["소라"]] { try c.makeDir(BackupTarget.path(root, p, s)) }
+                for k in 0..<4 { try c.store(BackupTarget.path(root, path + [chars[k], names[k]], s), data: pics[k]) }
+                var i = BackupEngine.Info(); i.byChar = true
+                i.photos = (0..<4).map { .init(name: names[$0], date: BackupName.date(names[$0]), rating: $0 == 0 ? 6 : nil, caption: "프롬프트 \($0)", char: chars[$0], folder: chars[$0], size: Int64(pics[$0].count)) }
+                try BackupEngine.putInfo(c, dir, i)
+            }
+            var box = try await BoxContents.load(dir, server: s)
+            // 셋만 꺼낸다
+            var r = try await co.take([.init(path: path, items: Array(box.photos.prefix(3)), box: box)], server: s, library: library)
+            guard let al = album() else { check("꺼낸 앨범", false, library.folders.map(\.title).joined(separator: ",")); return }
+            let ids = BackupRestore.assetIDs(al).filter { NAILabels.all[$0] == nil }
+            let same = await originals(ids)
+            check("꺼내기: 원본 그대로, 메모·💎도", r.added == 3 && co.out.count == 3 && same == pics.prefix(3).map(digest)
+                  && PhotoLibrary.computeIndex(ids: ids).captions.count == 3 && Diamonds.shared.ids.contains(ids[0]), "\(r) \(ids.count)")
+            var pf = ViewPrefs(); pf.sort = .custom
+            let g = PhotoLibrary.query(source: .album(al.localIdentifier), prefs: pf, searchIDs: nil, albumedIDs: nil, animatedIDs: [], sizes: [:], index: nil)
+            check("꺼내기: 캐릭터 순서와 이름표", g.sections.map(\.title) == ["유이 · 2장", "소라 · 1장"], g.sections.map(\.title).joined(separator: ", "))
+            // 프리셋 여러 개를 한꺼번에: 이미 아이폰에 있는 것은 새로 만들지 않는다
+            let parts = try await BoxCheckout.parts(BackupTarget.path(root, [NAILabels.folderTitle], s), path: [NAILabels.folderTitle], server: s)
+            let all = parts.flatMap(\.items).count
+            r = try await co.take(parts.filter { $0.path.last != "꺼내기 시험" }, server: s, library: library)
+            check("꺼내기: 모든 프리셋", parts.count >= 3 && r.added + r.had == all - 4 && !co.out.values.contains { $0.path.last == "이름표 있는 프리셋" && $0.name == BackupIndex.shared[ids[0]]?.name }, "프리셋 \(parts.count) 새로 \(r.added) 있던 것 \(r.had)")
+            let kept = Set(co.out.keys)
+            // 그사이 별점을 바꾸고 정리
+            await library.setRating(ids: [ids[1]], 5)
+            BoxCheckout.fakeDelete = true
+            await co.giveBack(al.localIdentifier, library: library, servers: servers.servers)
+            BoxCheckout.fakeDelete = false
+            box = try await BoxContents.load(dir, server: s)
+            check("다 썼어요: 바꾼 별점을 적고 그 앨범만 정리", co.step == .done(3) && box.info?.photos.first { $0.name == names[1] }?.rating == 5 && box.info?.photos.first { $0.name == names[0] }?.rating == 6
+                  && Set(co.out.keys) == kept.subtracting(ids) && BackupRestore.assetIDs(al).isEmpty && box.photos.count == 4, "\(co.step) 남은 기록 \(co.out.count) 앨범 \(BackupRestore.assetIDs(al).count) \(PurgeEngine.shared.kept)")
+            // 화면에서 볼 것 하나를 꺼내 둔다
+            r = try await co.take([.init(path: path, items: Array(box.photos.suffix(1)), box: box)], server: s, library: library)
+            check("꺼내기: 한 장", r.added == 1 && co.out.count == kept.count - 2, "\(co.out.count)")
+        } catch { check("꺼내기", false, error.localizedDescription) }
     }
 
     // MARK: 앨범 제목이 바뀐 뒤의 서버 폴더

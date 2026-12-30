@@ -125,7 +125,7 @@ enum BackupRestore {
     /// - path: 백업에서의 폴더 길 (마지막이 앨범)
     @MainActor
     static func run(_ items: [RemoteItem], live: [String: RemoteItem], info: BackupEngine.Info?, chars: [String: String] = [:], path: [String],
-                    server: ServerConfig, library: PhotoLibrary) async throws -> (added: Int, had: Int) {
+                    server: ServerConfig, library: PhotoLibrary, onMade: (([String], [RemoteItem]) -> Void)? = nil) async throws -> (added: Int, had: Int) {
         guard let album = try await album(path, library: library) else { throw FTPError("앨범을 만들지 못했어요") }
         // 이 기기에 이미 있는 것
         let byHash = BackupIndex.shared.byHash()
@@ -164,6 +164,7 @@ enum BackupRestore {
                 }
                 if chars.isEmpty { PHAssetCollectionChangeRequest(for: album)?.addAssets(holders as NSArray) }
             }
+            onMade?(made.ids, part.map { need[$0] })
             if !chars.isEmpty { try await put(zip(made.ids, part).map { ($0, chars[need[$1].name]) }, into: album) }
             for (k, i) in part.enumerated() where k < made.ids.count {
                 BackupIndex.shared.set(made.ids[k], .init(name: need[i].name, size: need[i].size ?? -1, live: live[need[i].baseName]?.name))

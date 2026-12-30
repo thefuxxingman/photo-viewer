@@ -166,6 +166,7 @@ extension AlbumsScreen {
 struct FolderScreen: View {
     let route: FolderRoute
     @EnvironmentObject private var library: PhotoLibrary
+    @State private var giving = false
     @State private var backup: BackupRequest?
 
     var body: some View {
@@ -180,11 +181,13 @@ struct FolderScreen: View {
             .toolbar {
                 if let f {
                     ToolbarItem(placement: .topBarTrailing) {
-                        BackupButton { backup = library.backupRequest(folder: f) }
+                        if f.title == BoxCheckout.folderTitle { Button("다 썼어요") { giving = true } }
+                        else { BackupButton { backup = library.backupRequest(folder: f) } }
                     }
                 }
             }
             .sheet(item: $backup) { BackupSheet(request: $0) }
+            .sheet(isPresented: $giving) { GiveBackSheet(album: nil) }
     }
 }
 
@@ -196,6 +199,8 @@ struct AlbumItemGrid: View {
     @State private var renaming: PHAssetCollection?
     @State private var backup: BackupRequest?
     @State private var purge: BackupRequest?
+    @State private var giving: Giving?
+    struct Giving: Identifiable { let id = UUID(); let album: String? }
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16)], spacing: 20) {
@@ -205,8 +210,12 @@ struct AlbumItemGrid: View {
                     NavigationLink(value: FolderRoute(id: f.id, title: f.title)) { FolderCell(folder: f) }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            Button("외장하드에 백업", systemImage: "externaldrive.badge.plus") { backup = library.backupRequest(folder: f) }
-                            Button("백업된 사진 지우기", systemImage: "externaldrive.badge.checkmark") { purge = library.backupRequest(folder: f) }
+                            if f.title == BoxCheckout.folderTitle {
+                                Button("다 썼어요 (모두 정리)", systemImage: "checkmark.circle") { giving = Giving(album: nil) }
+                            } else {
+                                Button("외장하드에 백업", systemImage: "externaldrive.badge.plus") { backup = library.backupRequest(folder: f) }
+                                Button("백업된 사진 지우기", systemImage: "externaldrive.badge.checkmark") { purge = library.backupRequest(folder: f) }
+                            }
                         }
                 case .album(let album):
                     NavigationLink(value: AlbumRoute(id: album.localIdentifier, title: album.localizedTitle ?? "")) {
@@ -214,8 +223,12 @@ struct AlbumItemGrid: View {
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
-                        Button("외장하드에 백업", systemImage: "externaldrive.badge.plus") { backup = library.backupRequest(album: album) }
-                        Button("백업된 사진 지우기", systemImage: "externaldrive.badge.checkmark") { purge = library.backupRequest(album: album) }
+                        if library.folderPath(album.localIdentifier).last?.title == BoxCheckout.folderTitle {
+                            Button("다 썼어요", systemImage: "checkmark.circle") { giving = Giving(album: album.localIdentifier) }
+                        } else {
+                            Button("외장하드에 백업", systemImage: "externaldrive.badge.plus") { backup = library.backupRequest(album: album) }
+                            Button("백업된 사진 지우기", systemImage: "externaldrive.badge.checkmark") { purge = library.backupRequest(album: album) }
+                        }
                         Button("이름 변경", systemImage: "pencil") {
                             name = album.localizedTitle ?? ""
                             renaming = album
@@ -230,6 +243,7 @@ struct AlbumItemGrid: View {
         .padding()
         .sheet(item: $backup) { BackupSheet(request: $0) }
         .sheet(item: $purge) { PurgeSheet(request: $0) }
+        .sheet(item: $giving) { GiveBackSheet(album: $0.album) }
         .alert("이름 변경", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("이름", text: $name)
             Button("변경") {
@@ -339,7 +353,7 @@ struct AlbumCell: View {
             // 이름표 사진은 세지 않는다 (날짜가 옛날이라 표지로는 나오지 않음)
             let labels = NAILabels.all
             var n = r.count
-            if !labels.isEmpty, library.folderPath(album.localIdentifier).last?.title == NAILabels.folderTitle {
+            if !labels.isEmpty, NAILabels.grouped(library.folderPath(album.localIdentifier).last?.title) {
                 r.enumerateObjects { a, _, _ in if labels[a.localIdentifier] != nil { n -= 1 } }
             }
             count = n

@@ -76,6 +76,13 @@ final class Inbox {
         if changed { revision += 1; save() }
     }
 
+    /// 우리 앱이 만든 사진은 새 항목으로 치지 않는다
+    func ignore(_ ids: [String]) {
+        processed.formUnion(ids)
+        removeDeleted(Set(ids))
+        save()
+    }
+
     /// 앨범 구성이 바뀌었을 때: 들어온 뒤에 앨범에 들어간 항목은 정리함에서 뺀다
     func albumsChanged(albumed: Set<String>) {
         let done = items.keys.filter { albumed.contains($0) && !albumedAtEntry.contains($0) }

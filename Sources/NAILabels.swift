@@ -10,6 +10,8 @@ import Photos
 enum NAILabels {
     static let folderTitle = "NAI Studio 프리셋"
     static let albumTitle = "이름표"
+    /// 이름표로 캐릭터를 나눠 보는 앨범들이 든 폴더인지
+    static func grouped(_ folder: String?) -> Bool { folder == folderTitle || folder == BoxCheckout.folderTitle }
     static let filePrefix = "이름표 "
     static let none = "미분류"
 

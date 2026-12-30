@@ -114,7 +114,7 @@ struct BoxViewer: View {
     let phone: [String: [String]]
     let chars: [String: String]
     let inTrash: Bool
-    /// 갤러리로 불러오기. 결과를 알리는 글을 돌려준다
+    /// 꺼내기. 결과를 알리는 글을 돌려준다
     let onRestore: (RemoteItem) async -> String
     /// 휴지통으로(또는 휴지통에서 원래 자리로) 옮기기. 실패하면 이유
     let onMove: (RemoteItem) async -> String?
@@ -275,7 +275,7 @@ struct BoxViewer: View {
                     ForEach([2.0, 1.5, 1.25, 1.0, 0.75, 0.5], id: \.self) { v in Text(v == 1 ? "보통 (1×)" : String(format: "%g×", v)).tag(v) }
                 } label: { Label(hub.speed == 1 ? "재생 속도" : String(format: "재생 속도 %g×", hub.speed), systemImage: "gauge.with.dots.needle.50percent") }
                 .pickerStyle(.menu)
-                Button("갤러리로 불러오기", systemImage: "square.and.arrow.down") {
+                Button("꺼내기", systemImage: "tray.and.arrow.up") {
                     guard let c = current else { return }
                     run { flash(await onRestore(c)) }
                 }
