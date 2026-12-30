@@ -142,7 +142,7 @@ struct GridContent: View {
             if sel.selecting {
                 let all = ids.allSatisfy { sel.ids.contains($0) }
                 CharHeaderButton(title: all ? "해제" : "모두 선택") {
-                    if all { sel.set(sel.ids.subtracting(ids)) } else { sel.set(sel.ids.union(ids), addingInOrder: ids) }
+                    if all { sel.set(sel.ids.subtracting(ids), addingInOrder: []) } else { sel.set(sel.ids.union(ids), addingInOrder: ids) }
                 }
             }
         }
