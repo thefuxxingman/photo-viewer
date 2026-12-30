@@ -349,8 +349,15 @@ final class BackupEngine {
         }
         func spot(_ name: String) -> Spot? { lock.withLock { byName[name] } }
         func add(_ x: Spot) { lock.withLock { put(x) } }
-        /// 처음 쓰는 폴더면 true (만들어야 함)
-        func needsDir(_ d: String) -> Bool { lock.withLock { dirs.insert(d).inserted } }
+        private let dirLock = NSLock()
+        /// 처음 쓰는 폴더면 만든다. 여러 장을 동시에 올려도, 폴더가 다 만들어진 뒤에야 다음 것이 지나간다
+        func ensureDir(_ d: String, _ make: () throws -> Void) throws {
+            try dirLock.withLock {
+                guard !dirs.contains(d) else { return }
+                try make()
+                dirs.insert(d)
+            }
+        }
     }
 
     nonisolated private static func sub(_ dir: Data, _ folder: String) -> Data {
@@ -361,10 +368,9 @@ final class BackupEngine {
     nonisolated private static func move(_ x: Spot, to folder: String, dir: Data, server: ServerConfig, shelf: Shelf) async throws {
         let from = RemoteItem.childPath(parent: sub(dir, x.folder), nameBytes: Data(x.name.utf8))
         let to = RemoteItem.childPath(parent: sub(dir, folder), nameBytes: Data(x.name.utf8))
-        let make = shelf.needsDir(folder)
         try await runBlocking {
             try FTPPool.shared.with(server, lane: .backup) { c in
-                if make { try c.makeDir(sub(dir, folder)) }
+                try shelf.ensureDir(folder) { try c.makeDir(sub(dir, folder)) }
                 try c.rename(from, to: to)
             }
         }
@@ -397,7 +403,7 @@ final class BackupEngine {
                 final = x.name
                 if x.folder != want { try await move(x, to: want, dir: dir, server: server, shelf: shelf); didMove = true }
             } else {
-                try await upload(f.url, name: final, size: f.size, dir: sub(dir, want), make: shelf.needsDir(want), server: server, flag: flag)
+                try await upload(f.url, name: final, size: f.size, dir: dir, folder: want, shelf: shelf, server: server, flag: flag)
                 shelf.add(Spot(folder: want, name: final, size: f.size)); sent += f.size
             }
             if !BackupThumbs.has(final) { BackupThumbs.make(f.url, name: final) }
@@ -410,7 +416,7 @@ final class BackupEngine {
                 if let y = shelf.spot(n) {
                     if y.folder != want { try await move(y, to: want, dir: dir, server: server, shelf: shelf) }
                 } else {
-                    try await upload(v.url, name: n, size: v.size, dir: sub(dir, want), make: false, server: server, flag: flag)
+                    try await upload(v.url, name: n, size: v.size, dir: dir, folder: want, shelf: shelf, server: server, flag: flag)
                     shelf.add(Spot(folder: want, name: n, size: v.size)); sent += v.size
                 }
                 liveName = n
@@ -461,14 +467,15 @@ final class BackupEngine {
     }
 
     /// 임시 이름으로 올리고, 크기를 확인한 다음 제 이름으로 바꾼다 (끊겨도 반쪽 파일이 백업인 척하지 않게)
-    nonisolated private static func upload(_ url: URL, name: String, size: Int64, dir: Data, make: Bool, server: ServerConfig, flag: StopFlag) async throws {
+    nonisolated private static func upload(_ url: URL, name: String, size: Int64, dir: Data, folder: String, shelf: Shelf,
+                                           server: ServerConfig, flag: StopFlag) async throws {
         try await runBlocking {
             let data = size == 0 ? Data() : try Data(contentsOf: url, options: .alwaysMapped)
-            let final = RemoteItem.childPath(parent: dir, nameBytes: Data(name.utf8))
+            let final = RemoteItem.childPath(parent: sub(dir, folder), nameBytes: Data(name.utf8))
             let part = final + Data(BackupName.partSuffix.utf8)
             try FTPPool.shared.with(server, lane: .backup) { c in
                 if flag.stopped { throw BackupStopped() }
-                if make { try c.makeDir(dir) }
+                try shelf.ensureDir(folder) { try c.makeDir(sub(dir, folder)) }
                 do {
                     try c.store(part, data: data) { _ in !flag.stopped }
                 } catch {

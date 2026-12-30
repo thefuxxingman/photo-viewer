@@ -196,6 +196,13 @@ enum BackupDemo {
             check("\(tag): 또 하면 그대로", e.phase == .done && e.uploaded + e.moved == 0, "")
         }
         do {
+            let t2 = BackupTarget(server: s.id, folder: "NAI 처음부터")
+            BackupIndex.shared.clear()
+            BackupEngine.shared.start(library.backupRequest(album: al).jobs, target: t2, server: s, captions: [:])
+            while BackupEngine.shared.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+            check("처음부터 캐릭터 폴더로 올리기", BackupEngine.shared.uploaded == 6 && BackupEngine.shared.fails.isEmpty, BackupEngine.shared.fails.first ?? "")
+        }
+        do {
             let c = try await BoxContents.load(dir(al), server: s)
             check("백업함 묶음과 순서", names(c) == ["미나:2", "하루／카:3", "소라:1"] && order(c) == ph && c.folders.isEmpty, names(c).joined(separator: ", "))
             let (k, _) = try await BoxContents.quick(dir(al), server: s)
