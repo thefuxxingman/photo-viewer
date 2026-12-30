@@ -133,6 +133,21 @@ struct GridContent: View {
     }
     private var charSections: [GridSection] { assets.sections.filter { $0.id.hasPrefix("char-") } }
 
+    /// 캐릭터 제목 줄: 이름을 누르면 다른 캐릭터로 바로 가기, 고르는 중이면 이 캐릭터 모두 선택
+    private func charHeader(_ sec: GridSection) -> some View {
+        let ids = Array(assets.ids[sec.start..<(sec.start + sec.count)])
+        return CharHeader(char: String(sec.id.dropFirst(5)), count: sec.count, images: { await CharColors.thumbs(CharColors.spread(ids, $0)) }) {
+            ForEach(charSections) { s in Button(s.title) { jump(to: s) } }
+        } trailing: {
+            if sel.selecting {
+                let all = ids.allSatisfy { sel.ids.contains($0) }
+                CharHeaderButton(title: all ? "해제" : "모두 선택") {
+                    if all { sel.set(sel.ids.subtracting(ids)) } else { sel.set(sel.ids.union(ids), addingInOrder: ids) }
+                }
+            }
+        }
+    }
+
     /// 캐릭터 제목 줄로 바로 가기 (칸 크기가 모두 같아 위치를 계산할 수 있다)
     private func jump(to sec: GridSection) {
         var y: CGFloat = 0
@@ -163,30 +178,18 @@ struct GridContent: View {
                         Section {
                             cells(assets.ids[sec.start..<(sec.start + sec.count)])
                         } header: {
-                            if !sec.title.isEmpty {
+                            if sec.id.hasPrefix("char-") {
+                                charHeader(sec)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 > 0 { headerH = $0 } }
+                            } else if !sec.title.isEmpty {
                                 HStack {
-                                    if sec.id.hasPrefix("char-") {
-                                        // 제목을 누르면 다른 캐릭터로 바로 가기
-                                        Menu {
-                                            ForEach(charSections) { s in Button(s.title) { jump(to: s) } }
-                                        } label: {
-                                            HStack(spacing: 5) {
-                                                Text(sec.title)
-                                                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                                            }
-                                            .font(.subheadline.weight(.bold)).foregroundStyle(Color.primary)
-                                            .padding(.horizontal, 12).padding(.vertical, 6)
-                                        }
-                                        .glassEffect(.regular.interactive(), in: .capsule)
-                                    } else {
-                                        Text(sec.title)
-                                            .font(.subheadline.weight(.bold))
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 6)
-                                            .glassEffect(.regular, in: .capsule)
-                                    }
+                                    Text(sec.title)
+                                        .font(.subheadline.weight(.bold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .glassEffect(.regular, in: .capsule)
                                     Spacer()
-                                    if (sec.id.hasPrefix("sim-") && sec.id != "sim-rest") || (sec.id.hasPrefix("char-") && sel.selecting) {
+                                    if sec.id.hasPrefix("sim-") && sec.id != "sim-rest" {
                                         // 묶음 한 번에 선택
                                         Button("선택") {
                                             let ids = Array(assets.ids[sec.start..<(sec.start + sec.count)])

@@ -30,6 +30,7 @@ jobs:
           for i in $(seq 1 90); do [ -f "$R" ] && break; sleep 2; done
           echo "== RESULT"; cat "$R" | sed 's/^/== /'; echo
           python3 Tests/backuptest/check.py /tmp/ftp
+          C="$(dirname "$R")/cards.png"; [ -f "$C" ] && echo "IMG cards $(base64 -i "$C" | tr -d '\n')"
           tail -5 /tmp/ftp.log | cut -c1-200
           [ -f "$R" ] || { xcrun simctl io "$D" screenshot /tmp/x.png; ls ~/Library/Logs/DiagnosticReports | tail -3; }
           xcrun simctl terminate "$D" $A

@@ -31,7 +31,7 @@ enum SettingsTransfer {
     /// 사진 보관함의 식별자가 들어 있어 다른 기기에서는 뜻이 없는 것
     private static let photoKeys: Set<String> = ["albumOrder", "hiddenAlbums", "recentAlbums"]
     /// 옮길 필요가 없는 것 (다시 찾거나 다시 재는 값)
-    private static let skipKeys: Set<String> = [AlbumTree.rootKey, "mp3Kind", "appTrash", "naiLabels"]
+    private static let skipKeys: Set<String> = [AlbumTree.rootKey, "mp3Kind", "appTrash", "naiLabels", "charColors"]
     private static let systemPrefixes = ["Apple", "NS", "AK", "PK", "INNext", "WebKit", "com.apple", "MetalForceHUD", "UI", "_", "AddingEmoji", "TV"]
 
     private static func ours(_ key: String) -> Bool {

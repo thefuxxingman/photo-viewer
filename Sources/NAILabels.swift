@@ -14,7 +14,9 @@ enum NAILabels {
     static let none = "미분류"
 
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var map: [String: String] = load()
+    nonisolated(unsafe) private static var map: [String: String] = load() { didSet { byChar = flip(map) } }
+    nonisolated(unsafe) private static var byChar: [String: String] = flip(load())
+    private static func flip(_ m: [String: String]) -> [String: String] { Dictionary(m.map { ($1, $0) }, uniquingKeysWith: min) }
     private static let key = "naiLabels"
 
     private static func load() -> [String: String] {
@@ -23,7 +25,7 @@ enum NAILabels {
 
     /// 이름표 사진 → 캐릭터
     static var all: [String: String] { lock.withLock { map } }
-    static func asset(for char: String) -> String? { lock.withLock { map.first { $0.value == char }?.key } }
+    static func asset(for char: String) -> String? { lock.withLock { byChar[char] } }
 
     /// 파일·폴더 이름으로 쓸 수 있게 다듬은 캐릭터 이름 (이름표, 사진 속 표시, 백업 폴더가 모두 같은 글자가 되게)
     static func clean(_ c: String) -> String {

@@ -107,7 +107,10 @@ enum BackupDemo {
     private static func png(_ hue: CGFloat, _ text: String, char: String?) -> Data {
         let r = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 400), format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }())
         let d = r.pngData { c in
-            UIColor(hue: hue, saturation: 0.45, brightness: 0.9, alpha: 1).setFill(); c.fill(CGRect(x: 0, y: 0, width: 300, height: 400))
+            let n = Double(text.unicodeScalars.reduce(0) { $0 + Int($1.value) })
+            UIColor(hue: (n * 0.37).truncatingRemainder(dividingBy: 1), saturation: 0.3, brightness: 0.95, alpha: 1).setFill(); c.fill(CGRect(x: 0, y: 0, width: 300, height: 400))
+            UIColor(hue: hue, saturation: 0.55, brightness: 0.9, alpha: 1).setFill(); c.cgContext.fillEllipse(in: CGRect(x: 50, y: 40, width: 200, height: 280))
+            UIColor(red: 0.98, green: 0.87, blue: 0.8, alpha: 1).setFill(); c.cgContext.fillEllipse(in: CGRect(x: 90, y: 100, width: 120, height: 150))
             (text as NSString).draw(at: CGPoint(x: 30, y: 160), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 60), .foregroundColor: UIColor.white])
         }
         guard let char, let json = try? JSONEncoder().encode(["char": char, "preset": "시험"]) else { return d }
@@ -119,6 +122,19 @@ enum BackupDemo {
         var out = Data(d.dropLast(12))
         out.append(contentsOf: be(UInt32(typed.count - 4))); out.append(typed); out.append(contentsOf: be(crc)); out.append(d.suffix(12))
         return out
+    }
+
+    private static func card(_ n: String, _ r: Double, _ g: Double, _ b: Double) -> Data { NameCard.image(n, color: CardColor(r: r, g: g, b: b)).pngData()! }
+
+    /// 이름표 모양 견본을 한 장에
+    private static func cardSheet() {
+        let names = ["캐릭터 1", "캐릭터 2", "캐릭터 없음", "미나", "하츠네 미쿠", "스즈미야하루히", "kasane teto", "アーニャ", "Saber", "긴 이름을 가진 캐릭터"]
+        let cs = [CardColor(r: 150 / 255, g: 130 / 255, b: 1), CardColor(r: 60 / 255, g: 205 / 255, b: 160 / 255), .neutral]
+        let f = UIGraphicsImageRendererFormat(); f.scale = 1
+        let im = UIGraphicsImageRenderer(size: CGSize(width: 1000, height: 400), format: f).image { _ in
+            for (i, n) in names.enumerated() { NameCard.image(n, color: cs[i % 3]).draw(in: CGRect(x: i % 5 * 200, y: i / 5 * 200, width: 196, height: 196)) }
+        }
+        try? im.pngData()?.write(to: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("cards.png"))
     }
 
     private final class IDs: @unchecked Sendable { var v: [String] = [] }
@@ -158,13 +174,28 @@ enum BackupDemo {
         let ph = await save([(png(0.1, "A1", char: A), nil, at(5)), (png(0.12, "A2", char: A), nil, at(1)),
                              (png(0.5, "B1", char: B), nil, at(3)), (png(0.52, "B2", char: B), nil, at(7)), (png(0.54, "B3", char: B), nil, at(2)),
                              (png(0.8, "C1", char: nil), nil, at(4))])
-        let lb = await save([(png(0, A, char: nil), "이름표 미나.png", old), (png(0, B, char: nil), "이름표 하루／카.png", old), (png(0, C, char: nil), "이름표 소라.png", old)])
+        let lb = await save([(card(A, 0.95, 0.35, 0.6), "이름표 미나.png", old), (card(B, 0.2, 0.7, 0.98), "이름표 하루／카.png", old), (card(C, 0.65, 0.5, 0.98), "이름표 소라.png", old)])
         guard ph.count == 6, lb.count == 3 else { check("NAI 시험 사진", false, "\(ph.count) \(lb.count)"); return }
         _ = await album(NAILabels.albumTitle, lb, in: f.id)
         guard let al = await album("이름표 있는 프리셋", [lb[0], ph[0], ph[1], lb[1], ph[2], ph[3], ph[4], lb[2], ph[5]], in: f.id),
               let plain = await album("이름표 없는 프리셋", Array(ph[0..<5]), in: f.id) else { check("NAI 앨범", false, ""); return }
         library.refreshAlbums()
         check("이름표 알아보기", Set(NAILabels.all.values) == [A, "하루／카", C], NAILabels.all.values.sorted().joined(separator: ","))
+        cardSheet()
+        for (c, ids) in [(A, Array(ph[0..<2])), ("하루／카", Array(ph[2..<5]))] {
+            await CharColors.shared.ensure(c, count: ids.count) { _ in await CharColors.thumbs(ids) }
+        }
+        func rgb(_ c: Color) -> [Int] { var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0; UIColor(c).getRed(&r, green: &g, blue: &b, alpha: nil); return [r, g, b].map { Int(($0 * 255).rounded()) } }
+        func near(_ a: [Int], _ b: [Int]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= 6 } }
+        check("이름표 색을 그대로", near(rgb(CharColors.shared.color(A)), [242, 89, 153]) && near(rgb(CharColors.shared.color("하루／카")), [51, 179, 250]), "\(rgb(CharColors.shared.color(A))) \(rgb(CharColors.shared.color("하루／카")))")
+        for (hue, name) in [(0.93, "분홍"), (0.57, "하늘"), (0.76, "보라"), (0.38, "초록"), (0.0, "빨강")] {
+            let ims = (0..<9).compactMap { k in UIImage(data: png(hue, name + "\(k)", char: nil))?.cgImage }
+            let c = CharacterColor.pick(ims)
+            let u = UIColor(hue: hue, saturation: 0.55, brightness: 0.9, alpha: 1); var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0; u.getRed(&r, green: &g, blue: &b, alpha: nil)
+            let want = CharacterColor.oklch(r, g, b).h, got = CharacterColor.oklch(c.r, c.g, c.b).h
+            let d = abs((got - want + 540).truncatingRemainder(dividingBy: 360) - 180)
+            check("분위기 색 \(name)", d < 14, "색상 차이 \(Int(d))°")
+        }
         check("이름표 앨범 숨김", library.folders.first { $0.id == f.id }?.albums.contains { $0.localizedTitle == NAILabels.albumTitle } == false && !library.topAlbums.contains { $0.localizedTitle == NAILabels.albumTitle }, "")
         var pf = ViewPrefs(); pf.sort = .custom
         func q(_ src: Source, _ p: ViewPrefs, _ ix: MetaIndex? = nil) -> AssetList { PhotoLibrary.query(source: src, prefs: p, searchIDs: nil, albumedIDs: nil, animatedIDs: [], sizes: [:], index: ix) }

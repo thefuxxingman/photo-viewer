@@ -295,28 +295,22 @@ private struct BoxFolderView: View {
     /// 캐릭터 제목 줄: 이름을 누르면 다른 캐릭터로 바로 가기, 오른쪽은 이 캐릭터 모두 선택
     private func header(_ g: BoxContents.Group, _ proxy: ScrollViewProxy) -> some View {
         let ids = Set(g.photos.map(\.id)), all = selecting && ids.isSubset(of: selected)
-        return HStack {
-            Menu {
-                ForEach(box.groups) { x in
-                    Button("\(x.title) · \(x.photos.count)장") { if let f = x.photos.first { withAnimation { proxy.scrollTo(f.id, anchor: .center) } } }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Text("\(g.title) · \(g.photos.count)장")
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                }
-                .font(.subheadline.weight(.bold)).foregroundStyle(Color.primary)
-                .padding(.horizontal, 12).padding(.vertical, 6)
+        return CharHeader(char: g.title, count: g.photos.count, images: { n in
+            var out: [CGImage] = []
+            for p in CharColors.spread(g.photos.filter { $0.kind == .image }, min(n, 9)) {
+                if let c = await BoxThumbLoader.load(p, server: server)?.cgImage { out.append(c) }
             }
-            .glassEffect(.regular.interactive(), in: .capsule)
-            Spacer()
-            Button(all ? "해제" : "모두 선택") {
+            return out
+        }) {
+            ForEach(box.groups) { x in
+                Button("\(x.title) · \(x.photos.count)장") { if let f = x.photos.first { withAnimation { proxy.scrollTo(f.id, anchor: .center) } } }
+            }
+        } trailing: {
+            CharHeaderButton(title: all ? "해제" : "모두 선택") {
                 selecting = true
                 if all { selected.subtract(ids) } else { selected.formUnion(ids) }
             }
-            .font(.subheadline.weight(.semibold)).buttonStyle(.glass)
         }
-        .padding(.horizontal, 8).padding(.vertical, 4)
     }
 
     var body: some View {
