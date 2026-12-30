@@ -564,9 +564,10 @@ private struct BoxFolderView: View {
                 .buttonStyle(.bordered)
             }
             HStack(spacing: 12) {
-            Button { Task { await share(items, box) } } label: { Label("공유", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
+            // 다른 앱에 원본으로 첨부하려면 꺼내기가 맞다 (공유 앨범은 JPEG로 줄어든다)
             Button { Task { await take([.init(path: path, items: items, box: box)]) } } label: { Label("꺼내기", systemImage: "tray.and.arrow.up").frame(maxWidth: .infinity) }
+                .buttonStyle(.borderedProminent)
+            Button { Task { await share(items, box) } } label: { Label("공유", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity) }
                 .buttonStyle(.bordered)
             Menu { menu(items) } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
                 .buttonStyle(.bordered)
