@@ -124,6 +124,12 @@ final class FTPConnection {
         return Int64(s)
     }
 
+    /// 파일이 있는지 (서버가 SIZE를 몰라 알 수 없으면 nil). 데이터 연결을 열지 않는다
+    func exists(_ path: Data) throws -> Bool? {
+        let r = try send("SIZE", path)
+        return r.code == 213 ? true : r.code == 550 ? false : nil
+    }
+
     func list(_ path: Data) throws -> [RemoteItem] {
         let cwd = try send("CWD", path)
         guard cwd.code == 250 || cwd.code == 200 else { throw FTPError("폴더를 열 수 없습니다: \(cwd.text)") }

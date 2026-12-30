@@ -325,7 +325,11 @@ final class BackupEngine {
             }
         }
         if flag.stopped { throw BackupStopped() }
-        await Self.writeInfo(assets, chars: known, byChar: byChar, shelf: shelf, captions: captions, dir: dir, server: server)
+        do {
+            try await Self.writeInfo(assets, chars: known, byChar: byChar, shelf: shelf, captions: captions, dir: dir, server: server)
+        } catch {
+            fails.append("'\(j.title)' 앨범의 순서 기록을 저장하지 못했어요. 다시 백업하면 돼요. (\(error.localizedDescription))")
+        }
     }
 
     private enum Outcome: Sendable { case same, moved, sent(Int64), failed(String), stopped }
@@ -517,14 +521,36 @@ final class BackupEngine {
         return (f, RemoteItem.childPath(parent: f, nameBytes: Data("album.json".utf8)))
     }
 
-    nonisolated static func readInfo(_ c: FTPConnection, _ dir: Data) -> Info? {
-        guard let d = try? c.download(infoPath(dir).file) else { return nil }
+    nonisolated private static func decodeInfo(_ d: Data) -> Info? {
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
         return try? dec.decode(Info.self, from: d)
     }
 
+    nonisolated static func readInfo(_ c: FTPConnection, _ dir: Data) -> Info? {
+        let p = infoPath(dir).file
+        // 없는 파일을 받으려 하면 데이터 연결만 열렸다 끊겨서 느리다 → 있는지부터 묻는다
+        if (try? c.exists(p)) == false { return nil }
+        return (try? c.download(p)).flatMap(decodeInfo)
+    }
+
+    /// 고쳐 쓰려고 읽을 때: 있는데 못 읽었으면 오류를 낸다 (못 읽은 채로 덮어써서 지운 사진들의 기록을 잃지 않게)
+    nonisolated private static func readInfoToUpdate(_ c: FTPConnection, _ dir: Data) throws -> Info? {
+        let p = infoPath(dir)
+        if try c.exists(p.file) == true {
+            if let i = decodeInfo(try c.download(p.file)) { return i }
+            // 내용이 깨져 있으면 옆에 남겨 두고 새로 쓴다
+            let bad = RemoteItem.childPath(parent: p.folder, nameBytes: Data("album.old.json".utf8))
+            if try c.exists(bad) == true { try c.delete(bad) }
+            try c.rename(p.file, to: bad)
+        }
+        // 지난번에 이름을 바꾸기 직전에 끊겼으면 임시 파일이 온전한 기록이다
+        let part = p.file + Data(BackupName.partSuffix.utf8)
+        if try c.exists(part) == true { return decodeInfo(try c.download(part)) }
+        return nil
+    }
+
     nonisolated private static func writeInfo(_ assets: [PHAsset], chars: [String: String], byChar: Bool, shelf: Shelf,
-                                              captions: [String: String], dir: Data, server: ServerConfig) async {
+                                              captions: [String: String], dir: Data, server: ServerConfig) async throws {
         let mine = assets.compactMap { a -> Info.Photo? in
             let id = a.localIdentifier
             guard let e = BackupIndex.shared[id] else { return nil }
@@ -534,9 +560,9 @@ final class BackupEngine {
                          rating: a.rating.rawValue > 0 ? Int(a.rating.rawValue) : nil, caption: captions[id],
                          char: c, folder: shelf.spot(e.name).map(\.folder), size: e.size)
         }
-        try? await runBlocking {
+        try await runBlocking {
             try FTPPool.shared.with(server, lane: .backup) { c in
-                let old = readInfo(c, dir)
+                let old = try readInfoToUpdate(c, dir)
                 let have = Set(mine.map(\.name))
                 // 아이폰에서 지운 사진의 정보도 남긴다 (서버에서도 없어진 것은 뺀다)
                 let before = (old?.photos ?? []).filter { have.contains($0.name) || shelf.spot($0.name) != nil }
@@ -553,7 +579,12 @@ final class BackupEngine {
                 let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
                 let p = infoPath(dir)
                 try c.makeDir(p.folder)
-                try c.store(p.file, data: try enc.encode(info))
+                let d = try enc.encode(info)
+                let part = p.file + Data(BackupName.partSuffix.utf8)
+                try c.store(part, data: d)
+                if let s = try c.size(part), s != Int64(d.count) { throw FTPError("순서 기록이 온전히 올라가지 않았어요") }
+                if try c.exists(p.file) != false { try? c.delete(p.file) }
+                try c.rename(part, to: p.file)
             }
         }
     }

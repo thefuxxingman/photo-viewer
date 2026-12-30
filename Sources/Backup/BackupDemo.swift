@@ -252,6 +252,21 @@ enum BackupDemo {
             let c3 = try await BoxContents.load(dir(al), server: s)
             let want = [ph[0], ph[1], extra[0], ph[2], ph[3], ph[4], ph[5]].map { BackupIndex.shared[$0]?.name ?? "?" }
             check("새 사진은 캐릭터 맨 뒤, 지운 사진도 제자리", e.uploaded == 1 && c3.photos.map(\.name) == want, names(c3).joined(separator: ", "))
+            // 순서 기록이 끊기거나 깨져도
+            let ip = BackupEngine.infoPath(dir(al)), part = ip.file + Data(BackupName.partSuffix.utf8)
+            try await runBlocking { try FTPPool.shared.with(s) { c in try c.rename(ip.file, to: part) } }
+            _ = await go(al)
+            let c4 = try await BoxContents.load(dir(al), server: s)
+            let left = try await runBlocking { try FTPPool.shared.with(s) { c in try c.exists(part) } }
+            check("기록을 쓰다 끊겨도 순서가 남음", c4.photos.map(\.name) == want && left == false, names(c4).joined(separator: ", "))
+            try await runBlocking { try FTPPool.shared.with(s) { c in
+                let keep = try c.download(ip.file)
+                try c.store(ip.file, data: Data("{깨짐".utf8))
+                try c.store(part, data: keep)
+            } }
+            let e5 = await go(al)
+            let c5 = try await BoxContents.load(dir(al), server: s)
+            check("깨진 기록은 따로 두고 새로 씀", e5.phase == .done && e5.fails.isEmpty && c5.photos.map(\.name) == want, e5.fails.first ?? names(c5).joined(separator: ", "))
             // 빠졌던 사진을 다시 불러오면 그 캐릭터 무리로
             let back = c3.photos.filter { $0.name == want[1] || $0.name == want[4] }
             _ = try await BackupRestore.run(back, live: c3.live, info: c3.info, chars: c3.chars, path: [NAILabels.folderTitle, "이름표 있는 프리셋"], server: s, library: library)
