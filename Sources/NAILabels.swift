@@ -30,7 +30,11 @@ enum NAILabels {
     /// 파일·폴더 이름으로 쓸 수 있게 다듬은 캐릭터 이름 (이름표, 사진 속 표시, 백업 폴더가 모두 같은 글자가 되게)
     static func clean(_ c: String) -> String {
         let t = c.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "" : BackupName.folder(t)
+        guard !t.isEmpty else { return "" }
+        // 약속: 60글자까지만 (파일 이름 길이 한도 때문에 NAI 스튜디오도 같은 데서 자른다)
+        var n = String(BackupName.folder(t).prefix(60))
+        while n.hasSuffix(" ") || n.hasSuffix(".") { n.removeLast() }
+        return n
     }
 
     /// 이름표 앨범을 다시 읽는다. 바뀌었으면 true
