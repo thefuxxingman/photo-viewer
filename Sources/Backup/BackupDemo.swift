@@ -280,6 +280,19 @@ enum BackupDemo {
             let nb = library.folders.first { $0.id == f.id }?.albums.first { $0.localizedTitle == "불러온 프리셋" }
             let g3 = q(.album(nb?.localIdentifier ?? ""), pf)
             check("새 앨범으로 불러와도 나뉨", g3.sections.map(\.title) == ["미나 · 3장", "하루／카 · 3장", "소라 · 1장"], g3.sections.map(\.title).joined(separator: ", "))
+            // 내용이 똑같은 사진이 여러 장, 서로 다른 캐릭터에도
+            let same = png(0.3, "D", char: A)
+            let d = await save([(same, nil, at(20)), (same, nil, at(21)), (same, nil, at(22)), (png(0.35, "E", char: B), nil, at(23)), (same, nil, at(24))])
+            if let da = await album("똑같은 사진", [lb[0], d[0], d[1], d[2], lb[1], d[3], d[4]], in: f.id) {
+                BackupIndex.shared.clear()
+                library.refreshAlbums()
+                var e = await go(da, flat: true)
+                check("똑같은 사진은 한 번만 올림", e.phase == .done && e.fails.isEmpty && e.uploaded == 2, "\(e.uploaded)장 \(e.fails.first ?? "")")
+                e = await go(da)
+                check("똑같은 사진을 한꺼번에 옮겨도 실패 없음", e.fails.isEmpty && e.moved == 2 && e.uploaded == 0, "옮김 \(e.moved) \(e.fails.first ?? "")")
+                e = await go(da)
+                check("똑같은 사진 다시 하면", e.fails.isEmpty && e.uploaded == 0, "옮김 \(e.moved) \(e.fails.first ?? "")")
+            }
             t.save()
         } catch { check("NAI 백업", false, error.localizedDescription) }
     }

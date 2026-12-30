@@ -353,6 +353,22 @@ final class BackupEngine {
         }
         func spot(_ name: String) -> Spot? { lock.withLock { byName[name] } }
         func add(_ x: Spot) { lock.withLock { put(x) } }
+        /// 내용이 똑같은 사진이 여러 장이면 서버의 파일은 하나다. 같은 파일은 한 번에 한 작업만 만지게 하고,
+        /// 이번 백업에서 자리가 정해진 파일은 다시 옮기지 않는다
+        private let cond = NSCondition()
+        private var busy: Set<String> = [], settled: Set<String> = []
+        func exclusive<T>(_ file: String, _ f: () throws -> T) rethrows -> T {
+            let name = Self.key(file) ?? file
+            cond.lock()
+            while busy.contains(name) { cond.wait() }
+            busy.insert(name)
+            cond.unlock()
+            defer { cond.lock(); busy.remove(name); cond.broadcast(); cond.unlock() }
+            return try f()
+        }
+        func settle(_ name: String) { lock.withLock { _ = settled.insert(name) } }
+        func isSettled(_ name: String) -> Bool { lock.withLock { settled.contains(name) } }
+
         private let dirLock = NSLock()
         /// 처음 쓰는 폴더면 만든다. 여러 장을 동시에 올려도, 폴더가 다 만들어진 뒤에야 다음 것이 지나간다
         func ensureDir(_ d: String, _ make: () throws -> Void) throws {
@@ -369,16 +385,27 @@ final class BackupEngine {
     }
 
     /// 다른 캐릭터 폴더에 있으면 서버 안에서 옮긴다 (다시 올리지 않음)
-    nonisolated private static func move(_ x: Spot, to folder: String, dir: Data, server: ServerConfig, shelf: Shelf) async throws {
-        let from = RemoteItem.childPath(parent: sub(dir, x.folder), nameBytes: Data(x.name.utf8))
-        let to = RemoteItem.childPath(parent: sub(dir, folder), nameBytes: Data(x.name.utf8))
+    /// 옮겼으면 true (똑같은 사진이 먼저 자리를 정했으면 그대로 둔다)
+    @discardableResult
+    nonisolated private static func move(_ x: Spot, to folder: String, dir: Data, server: ServerConfig, shelf: Shelf) async throws -> Bool {
         try await runBlocking {
-            try FTPPool.shared.with(server, lane: .backup) { c in
-                try shelf.ensureDir(folder) { try c.makeDir(sub(dir, folder)) }
-                try c.rename(from, to: to)
+            try shelf.exclusive(x.name) {
+                let now = shelf.spot(x.name) ?? x
+                if now.folder == folder || shelf.isSettled(x.name) { shelf.settle(x.name); return false }
+                let from = RemoteItem.childPath(parent: sub(dir, now.folder), nameBytes: Data(x.name.utf8))
+                let to = RemoteItem.childPath(parent: sub(dir, folder), nameBytes: Data(x.name.utf8))
+                try FTPPool.shared.with(server, lane: .backup) { c in
+                    try shelf.ensureDir(folder) { try c.makeDir(sub(dir, folder)) }
+                    do { try c.rename(from, to: to) } catch {
+                        // 옮긴 직후 답을 못 받고 끊겨서 다시 하는 경우: 이미 제자리에 있으면 된 것
+                        guard !c.isBroken, let s = try c.size(to), s == now.size || now.size == -1 else { throw error }
+                    }
+                }
+                shelf.add(Spot(folder: folder, name: x.name, size: now.size))
+                shelf.settle(x.name)
+                return true
             }
         }
-        shelf.add(Spot(folder: folder, name: x.name, size: x.size))
     }
 
     /// - char: 이름표로 알아낸 캐릭터 (모르면 nil → 사진 파일에 적힌 것을 본다)
@@ -390,10 +417,10 @@ final class BackupEngine {
             if let e = BackupIndex.shared[id], !byChar || char != nil || e.char != nil, let x = shelf.find(e.name, size: e.size),
                e.live.map({ shelf.spot($0) != nil }) ?? true {
                 let want = folder(e.char)
-                if x.folder == want { return .same }
-                try await move(x, to: want, dir: dir, server: server, shelf: shelf)
-                if let l = e.live, let y = shelf.spot(l) { try await move(y, to: want, dir: dir, server: server, shelf: shelf) }
-                return .moved
+                if x.folder == want { shelf.settle(x.name); return .same }
+                let did = try await move(x, to: want, dir: dir, server: server, shelf: shelf)
+                if did, let l = e.live, let y = shelf.spot(l) { try await move(y, to: want, dir: dir, server: server, shelf: shelf) }
+                return did ? .moved : .same
             }
             guard let main = PhotoLibrary.originalResource(a) else { return .failed("원본을 찾을 수 없는 사진이 있어요") }
             let f = try await export(main)
@@ -405,10 +432,11 @@ final class BackupEngine {
             var sent: Int64 = 0, didMove = false
             if let x = shelf.find(final, size: f.size) {
                 final = x.name
-                if x.folder != want { try await move(x, to: want, dir: dir, server: server, shelf: shelf); didMove = true }
+                if x.folder != want { didMove = try await move(x, to: want, dir: dir, server: server, shelf: shelf) } else { shelf.settle(x.name) }
             } else {
-                try await upload(f.url, name: final, size: f.size, dir: dir, folder: want, shelf: shelf, server: server, flag: flag)
-                shelf.add(Spot(folder: want, name: final, size: f.size)); sent += f.size
+                let r = try await upload(f.url, name: final, size: f.size, dir: dir, folder: want, shelf: shelf, server: server, flag: flag)
+                final = r.name
+                if r.sent { sent += f.size }
             }
             if !BackupThumbs.has(final) { BackupThumbs.make(f.url, name: final) }
             // 라이브 포토의 영상은 같은 이름에 .mov로
@@ -419,16 +447,20 @@ final class BackupEngine {
                 let n = (final as NSString).deletingPathExtension + "." + v.ext
                 if let y = shelf.spot(n) {
                     if y.folder != want { try await move(y, to: want, dir: dir, server: server, shelf: shelf) }
+                    liveName = n
                 } else {
-                    try await upload(v.url, name: n, size: v.size, dir: dir, folder: want, shelf: shelf, server: server, flag: flag)
-                    shelf.add(Spot(folder: want, name: n, size: v.size)); sent += v.size
+                    let r = try await upload(v.url, name: n, size: v.size, dir: dir, folder: want, shelf: shelf, server: server, flag: flag)
+                    liveName = r.name
+                    if r.sent { sent += v.size }
                 }
-                liveName = n
             }
             BackupIndex.shared.set(id, .init(name: final, size: f.size, live: liveName, char: tag))
             return sent > 0 ? .sent(sent) : didMove ? .moved : .same
         } catch is BackupStopped { return .stopped
-        } catch { return flag.stopped ? .stopped : .failed(error.localizedDescription) }
+        } catch {
+            let when = a.creationDate.map { $0.formatted(date: .abbreviated, time: .shortened) + " 사진: " } ?? ""
+            return flag.stopped ? .stopped : .failed(when + error.localizedDescription)
+        }
     }
 
     struct Exported: Sendable { let url: URL; let hash: String; let size: Int64; let ext: String }
@@ -470,10 +502,12 @@ final class BackupEngine {
         var hash: String { sha.finalize().prefix(6).map { String(format: "%02x", $0) }.joined() }
     }
 
-    /// 임시 이름으로 올리고, 크기를 확인한 다음 제 이름으로 바꾼다 (끊겨도 반쪽 파일이 백업인 척하지 않게)
+    /// 임시 이름으로 올리고, 크기를 확인한 다음 제 이름으로 바꾼다 (끊겨도 반쪽 파일이 백업인 척하지 않게).
+    /// 똑같은 사진이 그사이 올라가 있으면 올리지 않고 그 파일 이름을 돌려준다
     nonisolated private static func upload(_ url: URL, name: String, size: Int64, dir: Data, folder: String, shelf: Shelf,
-                                           server: ServerConfig, flag: StopFlag) async throws {
-        try await runBlocking {
+                                           server: ServerConfig, flag: StopFlag) async throws -> (name: String, sent: Bool) {
+        try await runBlocking { try shelf.exclusive(name) {
+            if let x = shelf.find(name, size: size), shelf.isSettled(x.name) { return (x.name, false) }
             let data = size == 0 ? Data() : try Data(contentsOf: url, options: .alwaysMapped)
             let final = RemoteItem.childPath(parent: sub(dir, folder), nameBytes: Data(name.utf8))
             let part = final + Data(BackupName.partSuffix.utf8)
@@ -497,7 +531,10 @@ final class BackupEngine {
                     try c.rename(part, to: final)
                 }
             }
-        }
+            shelf.add(Spot(folder: folder, name: name, size: size))
+            shelf.settle(name)
+            return (name, true)
+        } }
     }
 
     // MARK: 앨범 정보 (불러올 때 날짜·메모·순서를 되살리려고)
