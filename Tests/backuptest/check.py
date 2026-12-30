@@ -5,7 +5,7 @@ for d, _, fs in sorted(os.walk(sys.argv[1])):
     for f in sorted(fs):
         p = os.path.join(d, f)
         rel = os.path.relpath(p, sys.argv[1])
-        if f == "album.json": print("  ", rel, os.path.getsize(p)); continue
+        if f in ("album.json", "album.old.json"): print("  ", rel, os.path.getsize(p)); continue
         n += 1
         h = hashlib.sha256(open(p, "rb").read()).hexdigest()[:12]
         ok = f.rsplit(".", 1)[0].endswith(h)
