@@ -188,7 +188,21 @@ struct BackupBoxScreen: View {
             }
             .toolbar { ToolbarItem(placement: .cancellationAction) { if t == nil || s == nil { Button("닫기") { dismiss() } } } }
         }
+        // 뒤로 쓸어 첫 화면에 오면 바탕이 투명해져 뒤의 앨범 화면이 비치는 일이 있어, 바탕을 직접 칠한다
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .presentationBackground(Color(.systemBackground))
         .environment(\.closeBox, { dismiss() })
+        #if targetEnvironment(simulator)
+        .task {
+            // 안쪽 폴더 → 사진 보기 → 닫기 → 첫 화면까지 돌아와 보기
+            guard ProcessInfo.processInfo.arguments.contains("demoBoxPop"), let t, let s else { return }
+            let p = ["NAI Studio 프리셋"]
+            try? await Task.sleep(for: .seconds(1))
+            route = [BoxRoute(dir: BackupTarget.path(t.root(s), p, s), path: p)]
+            try? await Task.sleep(for: .seconds(3))
+            route = []
+        }
+        #endif
     }
 
     private func unlock(_ s: ServerConfig) {
@@ -448,6 +462,9 @@ private struct BoxFolderView: View {
             let n = (trashing ?? []).filter { BackupName.hash($0.name).map { onPhone[$0] != nil } ?? false }.count
             Text("지우지 않고 '휴지통' 폴더로 옮겨서 되돌릴 수 있어요." + (n > 0 ? " 이 중 \(n)장은 아이폰에도 있어서 다음 백업 때 다시 올라가요." : ""))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .containerBackground(Color(.systemBackground), for: .navigation)
         .navigationTitle(selecting ? "\(selected.count)장 선택" : path.last.map(BoxTrash.title) ?? "백업함")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

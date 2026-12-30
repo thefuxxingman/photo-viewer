@@ -50,7 +50,7 @@ struct RootView: View {
                 .task {
                     let args = ProcessInfo.processInfo.arguments
                     if args.contains("demoBackup") { await BackupDemo.run(library, servers) }
-                    if args.contains("demoChars") { side.tab = 4 }
+                    if args.contains("demoChars") || args.contains("demoBoxPop") { side.tab = 4 }
                     guard args.contains("demoFolder") || args.contains("demoFolderIn") else { return }
                     await library.demoFolder()
                     side.tab = 4

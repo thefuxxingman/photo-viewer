@@ -124,6 +124,9 @@ struct AlbumsScreen: View {
         }
         .sheet(isPresented: $showSettings) { AlbumSettings() }
         .fullScreenCover(isPresented: $showBox) { BackupBoxScreen() }
+        #if targetEnvironment(simulator)
+        .onAppear { if ProcessInfo.processInfo.arguments.contains("demoBoxPop") { showBox = true } }
+        #endif
         .navigationDestination(for: AlbumRoute.self) { r in
             GridContent(title: r.title, source: .album(r.id))
         }
