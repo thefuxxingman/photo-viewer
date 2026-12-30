@@ -39,7 +39,16 @@ struct BackupSheet: View {
         }
         .task {
             let ids = request.jobs.map(\.id)
-            count = await Task.detached { ids.reduce(0) { n, id in n + (PhotoLibrary.album(id).map { PHAsset.fetchAssets(in: $0, options: nil).count } ?? 0) } }.value
+            // 이름표는 백업하지 않으므로 세지 않는다
+            count = await Task.detached {
+                let labels = NAILabels.all
+                return ids.reduce(0) { n, id in
+                    guard let a = PhotoLibrary.album(id) else { return n }
+                    var k = 0
+                    PHAsset.fetchAssets(in: a, options: nil).enumerateObjects { x, _, _ in if labels[x.localIdentifier] == nil { k += 1 } }
+                    return n + k
+                }
+            }.value
         }
     }
 
@@ -59,7 +68,7 @@ struct BackupSheet: View {
                 TextField("서버 안의 폴더 (비우면 처음 폴더)", text: Binding(get: { target?.folder ?? "" }, set: { target?.folder = $0 }))
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
             } header: { Text("백업할 곳") } footer: {
-                Text("사진 앱의 폴더 모양 그대로 원본 파일을 올려요. 이미 있는 사진은 건너뛰고, 외장하드의 사진은 지우지 않아요. 앨범 이름이 바뀌었으면 옛 폴더의 이름도 바꾸거나 합치고, 이때 똑같은 파일만 하나로 정리해요. NAI 스튜디오의 프리셋은 캐릭터마다 폴더로 나눠요.")
+                Text("원본 파일을 앨범 모양 그대로 올리고, 이미 있는 사진은 건너뛰어요. 앨범 이름이 바뀌었으면 외장하드의 폴더도 맞춰요.")
             }
             Section {
                 Button {
