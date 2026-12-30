@@ -124,6 +124,7 @@ struct BackupSheet: View {
                 Button("멈추기", role: .destructive) { engine.stop() }.frame(maxWidth: .infinity)
             } else {
                 Button { dismiss() } label: { Text("확인").bold().frame(maxWidth: .infinity) }
+                if engine.phase == .done { NavigationLink("백업된 사진을 아이폰에서 지우기") { PurgeView(request: request) } }
             }
         }
     }
@@ -247,10 +248,12 @@ struct BoxContents {
         groups = order.map { Group(title: $0.isEmpty ? NAILabels.none : $0, photos: out[$0] ?? []) }
     }
 
-    func without(_ ids: Set<Data>) -> BoxContents {
+    func without(_ ids: Set<Data>) -> BoxContents { keeping { !ids.contains($0.id) } }
+    /// 순서와 묶음은 그대로 두고 맞는 것만 남긴다 (빈 묶음은 뺀다)
+    func keeping(_ ok: (RemoteItem) -> Bool) -> BoxContents {
         var c = self
         c.groups = groups.compactMap { g in
-            let p = g.photos.filter { !ids.contains($0.id) }
+            let p = g.photos.filter(ok)
             return p.isEmpty ? nil : Group(title: g.title, photos: p)
         }
         return c
@@ -310,6 +313,19 @@ private struct BoxFolderView: View {
     /// 이 기기에도 있는 사진: 내용 지문 → 아이폰 사진
     @State private var onPhone: [String: [String]] = [:]
     @State private var trashing: [RemoteItem]?
+    @State private var filter = ViewPrefs()
+    @State private var filterShown = false
+    @State private var playing: Playing?
+    struct Playing: Identifiable { let id = UUID(); let media: [RunMedia] }
+    /// 필터로 거른 내용. 캐릭터 구분과 순서는 그대로다
+    private var shown: BoxContents {
+        guard filter.filter.isActive else { return box }
+        return box.keeping { BoxFilter.match($0, marks.mark(place, $0.name), filter.filter) }
+    }
+    /// 고른 것 중 움짤·동영상 (화면 순서대로)
+    private var playable: [RemoteItem] {
+        shown.photos.filter { selected.contains($0.id) && ($0.kind == .video ? $0.isNativePlayable : ["GIF", "WEBP"].contains(BoxFilter.label($0))) }
+    }
     @State private var working = false
     private var place: BoxPlace { BoxPlace(server: server, dir: dir) }
     private var inTrash: Bool { path.first == BoxTrash.folder }
@@ -361,7 +377,7 @@ private struct BoxFolderView: View {
             }
             return out
         }) {
-            ForEach(box.groups) { x in
+            ForEach(shown.groups) { x in
                 Button("\(x.title) · \(x.photos.count)장") { if let f = x.photos.first { withAnimation { proxy.scrollTo(f.id, anchor: .center) } } }
             }
         } trailing: {
@@ -399,7 +415,7 @@ private struct BoxFolderView: View {
                 .padding()
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 2)], spacing: 2, pinnedViews: [.sectionHeaders]) {
-                ForEach(box.groups) { g in
+                ForEach(shown.groups) { g in
                     Section {
                         ForEach(g.photos) { cell($0) }
                     } header: {
@@ -412,6 +428,9 @@ private struct BoxFolderView: View {
         .overlay {
             if loading { ProgressView() }
             else if error == nil && box.isEmpty { ContentUnavailableView("비어 있어요", systemImage: "archivebox") }
+            else if !box.photos.isEmpty && shown.photos.isEmpty {
+                ContentUnavailableView { Label("조건에 맞는 사진이 없어요", systemImage: "line.3.horizontal.decrease") } actions: { Button("필터 해제") { filter.filter = GridFilter() } }
+            }
         }
         .overlay { if fetch.running, viewing == nil { progress } }
         .overlay { if working { ProgressView("옮기는 중").padding(24).background(.regularMaterial, in: .rect(cornerRadius: 20)) } }
@@ -436,19 +455,30 @@ private struct BoxFolderView: View {
             if !box.photos.isEmpty {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if selecting {
-                        let all = selected.count == box.photos.count
-                        Button(all ? "전체 해제" : "전체 선택") { selected = all ? [] : Set(box.photos.map(\.id)) }
+                        let ids = Set(shown.photos.map(\.id)), all = !ids.isEmpty && ids.isSubset(of: selected)
+                        Button(all ? "전체 해제" : "전체 선택") { selected = all ? [] : ids }
+                    } else {
+                        Button { filterShown = true } label: {
+                            Image(systemName: filter.filter.isActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+                        }
+                        .accessibilityLabel("필터")
                     }
                     Button(selecting ? "완료" : "선택") { selecting.toggle(); selected = [] }
                 }
             }
         }
         .safeAreaInset(edge: .bottom) { if selecting { actions } }
+        .onChange(of: filter) { selected.formIntersection(shown.photos.map(\.id)) }
+        .sheet(isPresented: $filterShown) {
+            FilterPanel(prefs: $filter, resultCount: shown.photos.count, showUnalbumed: false, filterOnly: true, media: [.photo, .video, .animated]).environmentObject(library)
+        }
+        .fullScreenCover(item: $playing) { ContinuousPlayerView(media: $0.media) }
         .task {
             if box.isEmpty { await load() }
             #if targetEnvironment(simulator)
             let args = ProcessInfo.processInfo.arguments
             if args.contains("demoBoxPick") { selecting = true; selected = Set(box.photos.prefix(1).map(\.id)) }
+            if args.contains("demoBoxFilter") { filter.filter.ratings = [4, 6]; selecting = true; selected = Set(box.photos.map(\.id)) }
             if args.contains("demoBoxView") || args.contains("demoBoxVideo") {
                 viewing = args.contains("demoBoxVideo") ? box.photos.first { $0.kind == .video } : box.photos.first
             }
@@ -456,7 +486,7 @@ private struct BoxFolderView: View {
         }
         .refreshable { await load() }
         .fullScreenCover(item: $viewing) { v in
-            BoxViewer(items: box.photos, start: v, place: place, phone: onPhone, chars: box.chars, inTrash: inTrash,
+            BoxViewer(items: shown.photos, start: v, place: place, phone: onPhone, chars: box.chars, inTrash: inTrash,
                       onRestore: { it in
                           do {
                               let r = try await BackupRestore.run([it], live: box.live, info: box.info, chars: box.chars, path: inTrash ? Array(path.dropFirst()) : path, server: server, library: library)
@@ -474,13 +504,22 @@ private struct BoxFolderView: View {
 
     private var actions: some View {
         let items = box.photos.filter { selected.contains($0.id) }
-        return HStack(spacing: 12) {
+        let play = playable
+        return VStack(spacing: 10) {
+            if !play.isEmpty {
+                Button { playing = Playing(media: play.map { .remote($0, server) }) } label: {
+                    Label("연속 재생 · \(play.count)개", systemImage: "play.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+            HStack(spacing: 12) {
             Button { Task { await share(items, box) } } label: { Label("공유", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity) }
                 .buttonStyle(.borderedProminent)
             Button { Task { await restore(items, box, dir: dir, path: path) } } label: { Label("갤러리로", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity) }
                 .buttonStyle(.bordered)
             Menu { menu(items) } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
                 .buttonStyle(.bordered)
+            }
         }
         .controlSize(.large)
         .disabled(items.isEmpty || fetch.running || working)

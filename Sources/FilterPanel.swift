@@ -11,6 +11,7 @@ struct FilterPanel: View {
     var allowCustom = false
     /// 정렬·묶어 보기 없이 거르기만 (별점 모드)
     var filterOnly = false
+    var media: [MediaFilter] = MediaFilter.allCases
     @Environment(\.dismiss) private var dismiss
 
     static func color(for label: String) -> Color? {
@@ -73,7 +74,7 @@ struct FilterPanel: View {
                   }
                     if showMedia {
                         section("미디어 유형") {
-                            ForEach(MediaFilter.allCases, id: \.self) { m in
+                            ForEach(media, id: \.self) { m in
                                 chip(m.title, on: prefs.filter.media.contains(m)) { toggle(&prefs.filter.media, m) }
                             }
                         }

@@ -90,6 +90,7 @@ enum BackupDemo {
         await naiTest(library, servers) { check($0, $1, $2) }
         await folderTest(library, servers) { check($0, $1, $2) }
         await boxTest(library, servers) { check($0, $1, $2) }
+        await purgeTest(library, servers) { check($0, $1, $2) }
         // 없는 서버
         var dead = ServerConfig(); dead.host = "127.0.0.1"; dead.port = 2199
         if let f = library.folders.first {
@@ -421,6 +422,101 @@ enum BackupDemo {
                 m.pause(); m.closed()
             }
         } catch { check("백업함", false, error.localizedDescription) }
+    }
+
+    // MARK: 백업된 사진 지우기 (지워도 되는지 고르는 데까지)·캐릭터 이름 바꾸기
+
+    private static func purgeTest(_ library: PhotoLibrary, _ servers: ServerStore, _ check: (String, Bool, String) -> Void) async {
+        guard let s = servers.servers.first(where: { $0.useFTPS }), let t = BackupTarget.load(), let f = library.folders.first(where: { $0.title == NAILabels.folderTitle }),
+              let al = f.albums.first(where: { $0.localizedTitle == "이름표 있는 프리셋" }) else { check("지우기 준비", false, ""); return }
+        let root = t.root(s), path = [NAILabels.folderTitle, "이름표 있는 프리셋"], dir = BackupTarget.path(root, path, s)
+        func ftp<T>(_ b: @escaping (FTPConnection) throws -> T) async throws -> T { try await runBlocking { try FTPPool.shared.with(s, b) } }
+        func go() async -> BackupEngine {
+            library.refreshAlbums()
+            for _ in 0..<50 { try? await Task.sleep(for: .milliseconds(20)) }
+            let r = library.backupRequest(album: al), e = BackupEngine.shared
+            var caps: [String: String] = [:]
+            for (id, c) in PhotoLibrary.computeIndex(ids: BackupRestore.assetIDs(al)).captions { caps[id] = c }
+            e.start(r.jobs, all: r.all, target: t, server: s, captions: caps)
+            while e.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+            return e
+        }
+        let e = PurgeEngine.shared
+        func look(_ fav: Bool = false, _ sv: ServerConfig? = nil) async -> String {
+            let r = library.backupRequest(album: al)
+            let ids = BackupRestore.assetIDs(al).filter { NAILabels.all[$0] == nil }
+            e.check([.init(job: r.jobs[0], ids: ids)], favorites: fav, target: t, server: sv ?? s)
+            while e.busy { try? await Task.sleep(for: .milliseconds(50)) }
+            return "\(e.phase) 지울 수 있음 \(e.good.count) 남김 \(e.kept.map { "\($0.key.rawValue) \($0.value)" }.sorted().joined(separator: ", ")) \(e.problem ?? "")"
+        }
+        do {
+            _ = await go()
+            let ids = BackupRestore.assetIDs(al).filter { NAILabels.all[$0] == nil }, n = ids.count
+            var m = await look()
+            check("지우기: 똑같은 것만, 즐겨찾기는 남김", e.phase == .ready && e.good.count == n - 1 && e.kept == [.favorite: 1] && e.size > 0, m)
+            m = await look(true)
+            check("지우기: 즐겨찾기도 고르면 전부", e.good.count == n && e.kept.isEmpty, m)
+            // 외장하드 파일이 크기는 같고 내용만 다름
+            guard let i = BackupIndex.shared[ids[1]] else { check("지우기 색인", false, ""); return }
+            let box = try await PurgeEngine.open(library.backupRequest(album: al).jobs[0], root: root, server: s)
+            guard let file = box.files.values.first(where: { $0.name == i.name }) else { check("지우기 파일", false, ""); return }
+            let keep = try await ftp { try $0.download(file.pathData) }
+            var broken = keep; broken[broken.count / 2] ^= 1
+            let bad = broken
+            try await ftp { try $0.store(file.pathData, data: bad) }
+            m = await look(true)
+            check("지우기: 1비트만 달라도 남김", e.good.count == n - 1 && !e.good.contains { $0.id == ids[1] } && e.kept == [.different: 1], m)
+            try await ftp { try $0.delete(file.pathData) }
+            m = await look(true)
+            check("지우기: 외장하드에 없으면 남김", e.good.count == n - 1 && e.kept == [.missing: 1], m)
+            try await ftp { try $0.store(file.pathData, data: keep) }
+            // 메모를 바꾸고 아직 백업하지 않음
+            if let a = PHAsset.fetchAssets(withLocalIdentifiers: [ids[2]], options: nil).firstObject { _ = await library.setCaption(a, "메인 프롬프트") }
+            m = await look(true)
+            check("지우기: 메모가 안 적혔으면 남김", e.good.count == n - 1 && e.kept == [.record: 1], m)
+            _ = await go()
+            m = await look(true)
+            check("지우기: 백업하고 나면 지울 수 있음", e.good.count == n && e.kept.isEmpty, m)
+            // 확인한 뒤에 바뀐 것은 빠진다 (실제 삭제는 iOS 확인 창이 있어 시험하지 않는다)
+            var dead = ServerConfig(); dead.host = "127.0.0.1"; dead.port = 2199
+            m = await look(true, dead)
+            check("지우기: 연결이 안 되면 아무것도 안 고름", e.good.isEmpty && { if case .failed = e.phase { return true }; return false }(), m)
+            e.reset()
+
+            // 캐릭터 이름 바꾸기: 아이폰에 없는 사진도 따라간다
+            let c0 = try await BoxContents.load(dir, server: s)
+            let place = BoxPlace(server: s, dir: dir)
+            guard let g = c0.groups.first(where: { $0.title == "미나" }), let old = NAILabels.asset(for: "미나") else { check("이름 바꾸기 준비", false, c0.groups.map(\.title).joined(separator: ",")); return }
+            BoxMarks.shared.set(g.photos.filter { $0.kind == .video }, in: place, BoxEdit(favorite: true), phone: [:], library: library)
+            _ = await BoxMarks.shared.settle(place)
+            let mina = NAILabels.groups(BackupRestore.assetIDs(al))?.first { $0.char == "미나" }?.ids ?? []
+            let new = await save([(card("유이", 0.4, 0.8, 0.4), "이름표 유이.png", Date(timeIntervalSince1970: 978_307_200))])
+            guard let lab = library.folders.first(where: { $0.id == f.id })?.labels, let first = mina.first else { check("이름표 앨범", false, ""); return }
+            let oldA = PHAsset.fetchAssets(withLocalIdentifiers: [old], options: nil), newA = PHAsset.fetchAssets(withLocalIdentifiers: new, options: nil)
+            let outA = PHAsset.fetchAssets(withLocalIdentifiers: [first], options: nil)
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCollectionChangeRequest(for: lab)?.addAssets(newA)
+                PHAssetCollectionChangeRequest(for: al)?.insertAssets(newA, at: IndexSet(integer: 0))
+            }
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCollectionChangeRequest(for: lab)?.removeAssets(oldA)
+                let r = PHAssetCollectionChangeRequest(for: al); r?.removeAssets(oldA); r?.removeAssets(outA)     // 한 장은 아이폰 앨범에서 빠짐
+            }
+            let b = await go()
+            let c1 = try await BoxContents.load(dir, server: s)
+            let left = try await ftp { try $0.dirExists(RemoteItem.childPath(parent: dir, nameBytes: Data("미나".utf8))) }
+            check("이름을 바꾸면 지운 사진도 새 폴더로", b.fails.isEmpty && c1.groups.first { $0.title == "유이" }?.photos.count == g.photos.count && !c1.groups.contains { $0.title == "미나" } && !left,
+                  "\(c1.groups.map { "\($0.title):\($0.photos.count)" }.joined(separator: ", ")) 전 \(g.photos.count) 옛 폴더 \(left) \(b.fails.first ?? "")")
+            // 필터: 캐릭터 순서는 그대로
+            let two = c1.keeping { $0.kind == .image && $0.name != c1.groups[0].photos[0].name }
+            check("필터해도 캐릭터 순서 그대로", two.groups.map(\.title) == c1.groups.map(\.title), "")
+            // 연속 재생에 쓸 파일
+            if let v = c1.photos.first(where: { $0.kind == .video }) {
+                let av = await RunMedia.remote(v, s).avAsset()
+                let run = av == nil ? nil : await RunBuilder.build(avAssets: [av!, av!], repeatToFill: false, useVideoComposition: nil)
+                check("연속 재생 (외장하드 동영상 두 개)", run.map { abs($0.length - 4) < 0.2 } == true, "\(run?.length ?? 0)")
+            }
+        } catch { check("지우기", false, error.localizedDescription) }
     }
 
     // MARK: 앨범 제목이 바뀐 뒤의 서버 폴더

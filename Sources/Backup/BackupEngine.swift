@@ -393,6 +393,15 @@ final class BackupEngine {
         if flag.stopped { throw BackupStopped() }
         do {
             try await Self.writeInfo(assets, album: j.id, diamonds: Diamonds.shared.ids, chars: known, byChar: byChar, shelf: shelf, captions: captions, dir: dir, server: server)
+            // 비게 된 캐릭터 폴더 치우기 (정말 비어 있을 때만)
+            let empty = shelf.emptied()
+            if byChar, !empty.isEmpty {
+                try? await runBlocking {
+                    try FTPPool.shared.with(server, lane: .backup) { c in
+                        for f in empty where try c.dirExists(Self.sub(dir, f)) && c.list(Self.sub(dir, f)).isEmpty { _ = try c.send("CWD", root); try? c.removeDir(Self.sub(dir, f)) }
+                    }
+                }
+            }
         } catch {
             fails.append("'\(j.title)' 앨범의 순서 기록을 저장하지 못했어요. 다시 백업하면 돼요. (\(error.localizedDescription))")
         }
@@ -417,6 +426,8 @@ final class BackupEngine {
                 return x.size == size || x.size == -1 ? x : nil
             }
         }
+        /// 사진이 모두 다른 폴더로 옮겨져 비게 된 캐릭터 폴더
+        func emptied() -> [String] { lock.withLock { let used = Set(byName.values.map(\.folder)); return dirs.filter { !$0.isEmpty && !used.contains($0) } } }
         func spot(_ name: String) -> Spot? { lock.withLock { byName[name] } }
         func add(_ x: Spot) { lock.withLock { put(x) } }
         /// 내용이 똑같은 사진이 여러 장이면 서버의 파일은 하나다. 같은 파일은 한 번에 한 작업만 만지게 하고,
@@ -531,10 +542,14 @@ final class BackupEngine {
 
     struct Exported: Sendable { let url: URL; let hash: String; let size: Int64; let ext: String }
 
+    nonisolated static func fileExt(_ r: PHAssetResource) -> String {
+        let own = (r.originalFilename as NSString).pathExtension.lowercased()
+        return own.isEmpty ? (UTType(r.uniformTypeIdentifier)?.preferredFilenameExtension ?? "bin") : own
+    }
+
     /// 원본 파일을 임시 폴더로 꺼내며 내용 지문을 낸다 (iCloud에만 있으면 받아 온다)
     nonisolated static func export(_ r: PHAssetResource) async throws -> Exported {
-        let own = (r.originalFilename as NSString).pathExtension.lowercased()
-        let ext = own.isEmpty ? (UTType(r.uniformTypeIdentifier)?.preferredFilenameExtension ?? "bin") : own
+        let ext = fileExt(r)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("bk-" + UUID().uuidString + "." + ext)
         FileManager.default.createFile(atPath: url.path, contents: nil)
         let h = try FileHandle(forWritingTo: url)
@@ -683,12 +698,14 @@ final class BackupEngine {
                          rating: diamonds.contains(id) ? 6 : a.rating.rawValue > 0 ? Int(a.rating.rawValue) : nil, caption: captions[id],
                          char: c, folder: shelf.spot(e.name).map(\.folder), size: e.size)
         }
+        let labelled = Set(assets.compactMap { chars[$0.localIdentifier] != nil ? BackupIndex.shared[$0.localIdentifier]?.name : nil })
         try await runBlocking { try infoLock.withLock {
             try FTPPool.shared.with(server, lane: .backup) { c in
                 let old = try readInfoToUpdate(c, dir)
                 let have = Set(mine.map(\.name))
                 // 아이폰에서 지운 사진의 정보도 남긴다 (서버에서도 없어진 것은 뺀다)
-                let before = (old?.photos ?? []).filter { have.contains($0.name) || shelf.spot($0.name) != nil }
+                var before = (old?.photos ?? []).filter { have.contains($0.name) || shelf.spot($0.name) != nil }
+                if byChar, old?.byChar == true { try followRenames(&before, mine: mine, labelled: labelled, c, dir, shelf) }
                 var info = Info()
                 if byChar, old?.byChar == true {
                     // 전에 정한 순서를 지키고, 새 사진은 그 캐릭터의 맨 뒤에
@@ -703,6 +720,30 @@ final class BackupEngine {
                 try putInfo(c, dir, info)
             }
         } }
+    }
+
+    /// 아이폰에 남은 사진에서 캐릭터 이름이 바뀐 것을 알아내, 이미 지운 사진도 외장하드에서 새 이름 폴더로 옮긴다
+    /// - labelled: 이름표로 캐릭터를 아는 사진 (사진 파일에 적힌 이름은 저장할 때 것이라 바뀌지 않는다)
+    nonisolated private static func followRenames(_ before: inout [Info.Photo], mine: [Info.Photo], labelled: Set<String>, _ c: FTPConnection, _ dir: Data, _ shelf: Shelf) throws {
+        let now = Dictionary(mine.map { ($0.name, $0.char ?? "") }, uniquingKeysWith: { a, _ in a })
+        var seen: [String: Set<String>] = [:]
+        for p in before { if labelled.contains(p.name), let x = p.char, let y = now[p.name], !y.isEmpty { seen[x, default: []].insert(y) } }
+        // 그 이름의 사진이 모두 한 이름으로 바뀌었고, 옛 이름의 이름표도 없어졌을 때만
+        CharRenames.learn(seen.compactMapValues { $0.count == 1 ? $0.first : nil }.filter { NAILabels.asset(for: $0.key) == nil && NAILabels.asset(for: $0.value) != nil })
+        for i in before.indices where now[before[i].name] == nil {
+            guard let x = before[i].char, case let y = CharRenames.now(x), y != x else { continue }
+            let folder = BackupName.folder(y), base = (before[i].name as NSString).deletingPathExtension
+            for n in [before[i].name, base + ".mov"] {
+                guard let s = shelf.spot(n), s.folder != folder else { continue }
+                let to = RemoteItem.childPath(parent: sub(dir, folder), nameBytes: Data(n.utf8))
+                try shelf.ensureDir(folder) { try c.makeDir(sub(dir, folder)) }
+                do { try c.rename(RemoteItem.childPath(parent: sub(dir, s.folder), nameBytes: Data(n.utf8)), to: to) } catch {
+                    guard !c.isBroken, try c.size(to) == s.size else { throw error }
+                }
+                shelf.add(Spot(folder: folder, name: n, size: s.size))
+            }
+            before[i].char = y; before[i].folder = folder
+        }
     }
 
     /// 순서 기록 쓰기: 임시 이름으로 올려 크기를 확인하고 바꾼다

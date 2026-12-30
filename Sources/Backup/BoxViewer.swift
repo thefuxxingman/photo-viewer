@@ -56,7 +56,8 @@ enum BoxMedia {
             return (u, v.contentModificationDate ?? .distantPast, Int64(v.fileSize ?? 0))
         }.sorted { $0.1 > $1.1 }
         var sum: Int64 = 0
-        for (u, _, n) in all { sum += n; if sum > keep { try? FileManager.default.removeItem(at: u) } }
+        // 방금 받은 것은 연속 재생에서 쓰고 있을 수 있어 남긴다
+        for (u, d, n) in all { sum += n; if sum > keep, Date().timeIntervalSince(d) > 3600 { try? FileManager.default.removeItem(at: u) } }
     }
 }
 
@@ -187,7 +188,7 @@ struct BoxViewer: View {
             if let sharing { ShareSheet(urls: sharing).presentationDetents([.medium, .large]) }
         }
         .sheet(isPresented: $filterShown) {
-            FilterPanel(prefs: $filter, resultCount: items.count, showUnalbumed: false, filterOnly: true).environmentObject(library)
+            FilterPanel(prefs: $filter, resultCount: items.count, showUnalbumed: false, filterOnly: true, media: [.photo, .video, .animated]).environmentObject(library)
         }
         .confirmationDialog(inTrash ? "원래 폴더로 되돌릴까요?" : "외장하드의 휴지통으로 옮길까요?", isPresented: $confirming, titleVisibility: .visible) {
             Button(inTrash ? "되돌리기" : "휴지통으로 옮기기", role: inTrash ? nil : .destructive) { move() }

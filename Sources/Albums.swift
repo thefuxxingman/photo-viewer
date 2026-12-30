@@ -192,6 +192,7 @@ struct AlbumItemGrid: View {
     @State private var name = ""
     @State private var renaming: PHAssetCollection?
     @State private var backup: BackupRequest?
+    @State private var purge: BackupRequest?
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16)], spacing: 20) {
@@ -202,6 +203,7 @@ struct AlbumItemGrid: View {
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button("외장하드에 백업", systemImage: "externaldrive.badge.plus") { backup = library.backupRequest(folder: f) }
+                            Button("백업된 사진 지우기", systemImage: "externaldrive.badge.checkmark") { purge = library.backupRequest(folder: f) }
                         }
                 case .album(let album):
                     NavigationLink(value: AlbumRoute(id: album.localIdentifier, title: album.localizedTitle ?? "")) {
@@ -210,6 +212,7 @@ struct AlbumItemGrid: View {
                     .buttonStyle(.plain)
                     .contextMenu {
                         Button("외장하드에 백업", systemImage: "externaldrive.badge.plus") { backup = library.backupRequest(album: album) }
+                        Button("백업된 사진 지우기", systemImage: "externaldrive.badge.checkmark") { purge = library.backupRequest(album: album) }
                         Button("이름 변경", systemImage: "pencil") {
                             name = album.localizedTitle ?? ""
                             renaming = album
@@ -223,6 +226,7 @@ struct AlbumItemGrid: View {
         }
         .padding()
         .sheet(item: $backup) { BackupSheet(request: $0) }
+        .sheet(item: $purge) { PurgeSheet(request: $0) }
         .alert("이름 변경", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("이름", text: $name)
             Button("변경") {

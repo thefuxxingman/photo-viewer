@@ -57,12 +57,13 @@ struct RootView: View {
                 }
                 .overlay {
                     let args = ProcessInfo.processInfo.arguments
-                    let inside = ["demoBoxPick", "demoBoxView", "demoBoxVideo"].contains { args.contains($0) }
+                    let inside = ["demoBoxPick", "demoBoxView", "demoBoxVideo", "demoBoxFilter"].contains { args.contains($0) }
                     if args.contains("demoBox") || inside, let t = BackupTarget.load(), let s = servers.servers.first(where: { $0.id == t.server }) {
                         let nai = ["NAI Studio 프리셋"] + (inside ? ["이름표 있는 프리셋"] : [])
                         BackupBoxScreen(route: (1...nai.count).map { BoxRoute(dir: BackupTarget.path(t.root(s), Array(nai.prefix($0)), s), path: Array(nai.prefix($0))) })
                             .background(Color(.systemBackground))
                     }
+                    if args.contains("demoPurge"), let f = library.folders.first(where: { $0.title == NAILabels.folderTitle }), let a = f.albums.first(where: { $0.localizedTitle == "이름표 있는 프리셋" }) { PurgeSheet(request: library.backupRequest(album: a)) }
                     if args.contains("demoBackupSheet"), let f = library.folders.first { BackupSheet(request: library.backupRequest(folder: f)) }
                 }
                 .overlay {

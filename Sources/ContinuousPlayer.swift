@@ -16,8 +16,39 @@ final class RunHandle {
     var repeatOn = false               // 구간이 바뀌어 새 재생기가 만들어질 때 이어받기
 }
 
+/// 이어서 재생할 항목: 사진 보관함의 것 또는 외장하드(백업함)의 것
+enum RunMedia {
+    case asset(PHAsset), remote(RemoteItem, ServerConfig)
+
+    var isVideo: Bool {
+        switch self { case .asset(let a): a.mediaType == .video; case .remote(let i, _): i.kind == .video }
+    }
+
+    func avAsset() async -> AVAsset? {
+        switch self {
+        case .asset(let a):
+            let options = PHVideoRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.deliveryMode = .highQualityFormat
+            return await withCheckedContinuation { cont in
+                PHImageManager.default().requestAVAsset(forVideo: a, options: options) { x, _, _ in cont.resume(returning: x) }
+            }
+        case .remote(let i, let s):
+            guard i.isNativePlayable, let u = try? await BoxMedia.open(i, server: s).url else { return nil }
+            return AVURLAsset(url: u)
+        }
+    }
+
+    func data() async -> Data? {
+        switch self {
+        case .asset(let a): await PhotoLibrary.originalData(a)
+        case .remote(let i, let s): try? await RemoteFetch.data(s, i)
+        }
+    }
+}
+
 struct ContinuousPlayerView: View {
-    let assets: [PHAsset]
+    let assets: [RunMedia]
     @Environment(\.dismiss) private var dismiss
     @State private var segIndex = 0
     @State private var startItem = 0
@@ -35,18 +66,20 @@ struct ContinuousPlayerView: View {
     private let segments: [Segment]
 
     enum Segment {
-        case video([PHAsset])
-        case anim([PHAsset])
-        var assets: [PHAsset] {
+        case video([RunMedia])
+        case anim([RunMedia])
+        var assets: [RunMedia] {
             switch self { case .video(let a), .anim(let a): a }
         }
     }
 
-    init(assets: [PHAsset]) {
+    init(assets: [PHAsset]) { self.init(media: assets.map { .asset($0) }) }
+
+    init(media assets: [RunMedia]) {
         self.assets = assets
         var segs: [Segment] = []
         for a in assets {
-            let isVideo = a.mediaType == .video
+            let isVideo = a.isVideo
             switch segs.last {
             case .video(let list) where isVideo: segs[segs.count - 1] = .video(list + [a])
             case .anim(let list) where !isVideo: segs[segs.count - 1] = .anim(list + [a])
@@ -239,7 +272,7 @@ struct ContinuousPlayerView: View {
 // MARK: - 동영상 구간: 하나의 타임라인
 
 private struct VideoRunView: View {
-    let assets: [PHAsset]
+    let assets: [RunMedia]
     let loop: Bool
     let startItem: Int
     let muted: Bool
@@ -251,10 +284,16 @@ private struct VideoRunView: View {
     @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
     @State private var observers: [Any] = []
+    @State private var loaded = 0
 
     var body: some View {
         ZStack {
-            if let player { PlayerLayerView(player: player) } else { ProgressView().tint(.white) }
+            if let player { PlayerLayerView(player: player) } else {
+                VStack(spacing: 10) {
+                    ProgressView().tint(.white)
+                    if loaded < assets.count { Text("불러오는 중 \(loaded)/\(assets.count)").font(.caption).foregroundStyle(.white.opacity(0.7)) }
+                }
+            }
         }
         .task { await build() }
         .onChange(of: muted) { _, m in
@@ -272,7 +311,8 @@ private struct VideoRunView: View {
     }
 
     private func build() async {
-        let avs = await RunBuilder.loadAVAssets(assets)
+        let avs = await RunBuilder.loadAVAssets(assets) { loaded += 1 }
+        guard !Task.isCancelled else { return }
         guard var run = await RunBuilder.build(avAssets: avs, repeatToFill: loop, useVideoComposition: nil) else {
             onFinish(); return
         }
@@ -283,7 +323,7 @@ private struct VideoRunView: View {
         }
         var item = makeItem(run)
         // 합성 규칙 때문에 재생이 실패하면 규칙 없이 다시 시도
-        if await Self.failed(item), let plain = await RunBuilder.build(assets, repeatToFill: loop, useVideoComposition: false) {
+        if await Self.failed(item), let plain = await RunBuilder.build(avAssets: avs, repeatToFill: loop, useVideoComposition: false) {
             run = plain
             item = makeItem(run)
         }
@@ -469,7 +509,7 @@ private struct VideoRunView: View {
 // MARK: - 움짤 구간: 하나의 재생기
 
 private struct AnimRunView: View {
-    let assets: [PHAsset]
+    let assets: [RunMedia]
     let loop: Bool
     let startItem: Int
     let paused: Bool
@@ -494,7 +534,8 @@ private struct AnimRunView: View {
         .task {
             var out: [Data] = []
             for a in assets {
-                if let d = await PhotoLibrary.originalData(a) { out.append(d) }
+                if Task.isCancelled { return }
+                if let d = await a.data() { out.append(d) }
                 progress += 1
             }
             if out.isEmpty { onFinish() } else { datas = out }
@@ -645,31 +686,14 @@ final class ClipQueue {
 }
 
 extension RunBuilder {
-    static func loadAVAssets(_ assets: [PHAsset]) async -> [AVAsset] {
+    @MainActor
+    static func loadAVAssets(_ assets: [RunMedia], each: () -> Void) async -> [AVAsset] {
         var avs: [AVAsset] = []
         for a in assets {
-            let options = PHVideoRequestOptions()
-            options.isNetworkAccessAllowed = true
-            options.deliveryMode = .highQualityFormat
-            let av: AVAsset? = await withCheckedContinuation { cont in
-                PHImageManager.default().requestAVAsset(forVideo: a, options: options) { x, _, _ in cont.resume(returning: x) }
-            }
-            if let av { avs.append(av) }
+            if Task.isCancelled { break }
+            if let av = await a.avAsset() { avs.append(av) }
+            each()
         }
         return avs
-    }
-
-    static func build(_ assets: [PHAsset], repeatToFill: Bool, useVideoComposition: Bool?) async -> Run? {
-        var avs: [AVAsset] = []
-        for a in assets {
-            let options = PHVideoRequestOptions()
-            options.isNetworkAccessAllowed = true
-            options.deliveryMode = .highQualityFormat
-            let av: AVAsset? = await withCheckedContinuation { cont in
-                PHImageManager.default().requestAVAsset(forVideo: a, options: options) { x, _, _ in cont.resume(returning: x) }
-            }
-            if let av { avs.append(av) }
-        }
-        return await build(avAssets: avs, repeatToFill: repeatToFill, useVideoComposition: useVideoComposition)
     }
 }
