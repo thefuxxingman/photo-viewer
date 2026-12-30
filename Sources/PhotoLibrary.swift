@@ -253,10 +253,14 @@ final class PhotoLibrary: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func backupRequest(folder f: AlbumFolder) -> BackupRequest {
-        BackupRequest(title: f.title, jobs: BackupEngine.jobs(f, under: folderParents(f.id).map { BackupName.folder($0.title) }))
+        BackupRequest(title: f.title, jobs: BackupEngine.jobs(f, under: folderParents(f.id).map { BackupName.folder($0.title) }), all: allJobs)
     }
     func backupRequest(album a: PHAssetCollection) -> BackupRequest {
-        BackupRequest(title: a.localizedTitle ?? "", jobs: [BackupEngine.job(a, folders: folderPath(a.localIdentifier))])
+        BackupRequest(title: a.localizedTitle ?? "", jobs: [BackupEngine.job(a, folders: folderPath(a.localIdentifier))], all: allJobs)
+    }
+    /// 모든 앨범의 백업 자리 (제목이 바뀐 앨범의 옛 폴더를 찾을 때, 다른 앨범 것과 헷갈리지 않게)
+    private var allJobs: [BackupEngine.Job] {
+        folders.flatMap { BackupEngine.jobs($0) } + albums.filter { !foldered.contains($0.localIdentifier) }.map { BackupEngine.job($0, folders: []) }
     }
     /// 이 폴더를 담은 위 폴더들
     private func folderParents(_ id: String) -> [AlbumFolder] {

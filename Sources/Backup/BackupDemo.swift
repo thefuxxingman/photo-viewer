@@ -22,7 +22,7 @@ enum BackupDemo {
             let n = f.albums.reduce(0) { $0 + BackupRestore.assetIDs($1).count }
             func go() async -> BackupEngine {
                 let e = BackupEngine.shared
-                e.start(jobs, target: t, server: s, captions: library.captions)
+                e.start(jobs, all: library.backupRequest(folder: library.folders[0]).all, target: t, server: s, captions: library.captions)
                 while e.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
                 return e
             }
@@ -87,10 +87,11 @@ enum BackupDemo {
             } catch { check("\(tag) 큰 파일", false, error.localizedDescription) }
         }
         await naiTest(library, servers) { check($0, $1, $2) }
+        await folderTest(library, servers) { check($0, $1, $2) }
         // 없는 서버
         var dead = ServerConfig(); dead.host = "127.0.0.1"; dead.port = 2199
         if let f = library.folders.first {
-            BackupEngine.shared.start(library.backupRequest(folder: f).jobs, target: BackupTarget(server: dead.id), server: dead, captions: [:])
+            BackupEngine.shared.start(library.backupRequest(folder: f).jobs, all: library.backupRequest(folder: library.folders[0]).all, target: BackupTarget(server: dead.id), server: dead, captions: [:])
             while BackupEngine.shared.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
             var failed = false
             if case .failed = BackupEngine.shared.phase { failed = true }
@@ -209,7 +210,7 @@ enum BackupDemo {
         func go(_ a: PHAssetCollection, flat: Bool = false) async -> BackupEngine {
             BackupEngine.Job.flat = flat
             let e = BackupEngine.shared
-            e.start(library.backupRequest(album: a).jobs, target: t, server: s, captions: [:])
+            e.start(library.backupRequest(album: a).jobs, all: library.backupRequest(folder: library.folders[0]).all, target: t, server: s, captions: [:])
             while e.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
             BackupEngine.Job.flat = false
             return e
@@ -229,7 +230,7 @@ enum BackupDemo {
         do {
             let t2 = BackupTarget(server: s.id, folder: "NAI 처음부터")
             BackupIndex.shared.clear()
-            BackupEngine.shared.start(library.backupRequest(album: al).jobs, target: t2, server: s, captions: [:])
+            BackupEngine.shared.start(library.backupRequest(album: al).jobs, all: library.backupRequest(folder: library.folders[0]).all, target: t2, server: s, captions: [:])
             while BackupEngine.shared.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
             check("처음부터 캐릭터 폴더로 올리기", BackupEngine.shared.uploaded == 6 && BackupEngine.shared.fails.isEmpty, BackupEngine.shared.fails.first ?? "")
         }
@@ -295,6 +296,122 @@ enum BackupDemo {
             }
             t.save()
         } catch { check("NAI 백업", false, error.localizedDescription) }
+    }
+
+    // MARK: 앨범 제목이 바뀐 뒤의 서버 폴더
+
+    private static func folderTest(_ library: PhotoLibrary, _ servers: ServerStore, _ check: (String, Bool, String) -> Void) async {
+        guard let f = library.folders.first(where: { $0.title == NAILabels.folderTitle }), let s = servers.servers.first(where: { $0.useFTPS }) else { return }
+        let t = BackupTarget(server: s.id, folder: "폴더 시험"), root = t.root(s), top = BackupName.folder(NAILabels.folderTitle)
+        func at(_ k: Int) -> Date { Date(timeIntervalSince1970: 1_798_100_000 + Double(k) * 60) }
+        func dir(_ n: String) -> Data { BackupTarget.path(root, [top, n], s) }
+        func ftp<T>(_ b: @escaping (FTPConnection) throws -> T) async throws -> T { try await runBlocking { try FTPPool.shared.with(s, b) } }
+        func has(_ n: String) async -> Bool { (try? await ftp { try $0.dirExists(dir(n)) }) ?? false }
+        func rename(_ a: PHAssetCollection, _ n: String) async {
+            try? await PHPhotoLibrary.shared().performChanges { PHAssetCollectionChangeRequest(for: a)?.title = n }
+            library.refreshAlbums()
+        }
+        func go(_ a: [PHAssetCollection]) async -> BackupEngine {
+            library.refreshAlbums()
+            let r = a.compactMap { PhotoLibrary.album($0.localIdentifier) }.map { library.backupRequest(album: $0) }
+            let e = BackupEngine.shared
+            e.start(r.flatMap(\.jobs), all: r[0].all, target: t, server: s, captions: [:])
+            while e.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+            return e
+        }
+        func say(_ e: BackupEngine) -> String { "올림 \(e.uploaded) 옮김 \(e.moved) \(e.phase) \((e.notes + e.fails).joined(separator: " / "))" }
+        func photos(_ n: String) async -> [String] { ((try? await BoxContents.load(dir(n), server: s))?.photos.map(\.name)) ?? [] }
+        let ids = await save((0..<9).map { (png(0.1 * Double($0), "R\($0)", char: $0 % 2 == 0 ? "가" : "나"), nil, at($0)) })
+        guard ids.count == 9, let a = await album("프리셋 11", [0, 2, 4, 1, 3].map { ids[$0] }, in: f.id), let b = await album("프리셋 12", [5, 6, 7, 8].map { ids[$0] }, in: f.id) else { check("폴더 시험 준비", false, ""); return }
+        do {
+            var e = await go([a, b])
+            let want = await photos("프리셋 11"), wantB = await photos("프리셋 12")
+            check("폴더 시험 첫 백업", e.uploaded == 9 && want.count == 5 && wantB.count == 4, say(e))
+            // 1. 제목만 바뀜
+            await rename(a, "수채화: 봄")
+            e = await go([a])
+            var now = await photos("수채화： 봄"), old = await has("프리셋 11")
+            check("제목이 바뀌면 폴더 이름만 바꿈", e.uploaded + e.moved == 0 && e.fails.isEmpty && !old && now == want, say(e))
+            e = await go([a, b])
+            check("그다음엔 그대로", e.uploaded + e.moved + e.notes.count + e.asks.count == 0 && e.fails.isEmpty, say(e))
+            // 2. 두 앨범이 제목을 서로 바꿈 (하나만 백업해도)
+            await rename(a, "프리셋 12"); await rename(b, "수채화: 봄")
+            e = await go([a])
+            now = await photos("프리셋 12"); let nowB = await photos("수채화： 봄")
+            check("제목을 서로 바꿔도 안 섞임", e.uploaded + e.moved == 0 && e.fails.isEmpty && now == want && nowB == wantB, say(e))
+            // 3. 기록이 없던 옛 폴더 + 새 이름으로 이미 한 번 백업됨
+            func forget(_ n: String) async throws {
+                UserDefaults.standard.removeObject(forKey: "backupFolders")
+                try await ftp { c in if var i = BackupEngine.readInfo(c, dir(n)) { i.album = nil; try BackupEngine.putInfo(c, dir(n), i) } }
+            }
+            let aside = BackupTarget.path(root, ["잠깐"], s)
+            try await forget("프리셋 12")
+            try await ftp { try $0.rename(dir("프리셋 12"), to: aside) }
+            await rename(a, "새 이름")
+            e = await go([a])
+            check("(준비) 새 이름으로 다시 백업", e.uploaded == 5, say(e))
+            UserDefaults.standard.removeObject(forKey: "backupFolders")
+            let gone = png(0.77, "옛것", char: "가"), goneName = BackupName.make(date: at(50), hash: String(digest(gone).prefix(12)), ext: "png")
+            try await ftp { c in
+                try c.rename(aside, to: dir("프리셋 12"))
+                let p = BackupTarget.path(root, [top, "프리셋 12", "가"], s)
+                try c.store(RemoteItem.childPath(parent: p, nameBytes: Data(goneName.utf8)), data: gone)
+                var i = BackupEngine.readInfo(c, dir("프리셋 12")) ?? .init()
+                i.photos.append(.init(name: goneName, date: at(50), caption: "메모", char: "가", folder: "가", size: Int64(gone.count)))
+                try BackupEngine.putInfo(c, dir("프리셋 12"), i)
+            }
+            e = await go([a])
+            now = await photos("새 이름"); old = await has("프리셋 12")
+            let info = try await ftp { BackupEngine.readInfo($0, dir("새 이름")) }
+            check("기록 없는 옛 폴더를 찾아 합침", e.uploaded == 0 && e.fails.isEmpty && !old && now.count == 6 && Set(now) == Set(want + [goneName]) && info?.photos.first { $0.name == goneName }?.caption == "메모"
+                  && info?.photos.map { $0.char ?? "" } == ["가", "가", "가", "가", "나", "나"], say(e))
+            // 4. 이름은 같은데 내용이 다른 파일은 지우지 않는다
+            try await forget("새 이름")
+            try await ftp { c in
+                try c.makeDir(dir("프리셋 11"))
+                for n in want { _ = try? c.store(RemoteItem.childPath(parent: dir("프리셋 11"), nameBytes: Data(n.utf8)), data: Data("다른 내용".utf8)) }
+            }
+            e = await go([a])
+            old = await has("프리셋 11"); now = await photos("새 이름")
+            check("내용이 다르면 둘 다 남김", old && now.count == 6 && e.uploaded == 0, say(e))
+            let still = try await ftp { try $0.list(dir("프리셋 11")).filter { !$0.isDirectory }.count }
+            check("다른 내용의 파일 그대로", still == 5, "\(still)개")
+            e = await go([a])
+            check("남긴 폴더로 또 헛돌지 않음", e.notes.count + e.fails.count + e.asks.count == 0, say(e))
+            try await ftp { c in for x in try c.list(dir("프리셋 11")) where !x.isDirectory { try c.delete(x.pathData) } }
+            // 5. 확실하지 않으면 물어본다, 상관없는 폴더는 건드리지 않는다
+            try await ftp { c in
+                for n in ["애매한 폴더", "상관없는 폴더"] { try c.makeDir(dir(n)) }
+                for k in 0..<3 {
+                    let d = png(0.2, "Z\(k)", char: nil), n = BackupName.make(date: at(60 + k), hash: String(digest(d).prefix(12)), ext: "png")
+                    for x in ["애매한 폴더", "상관없는 폴더"] { try c.store(RemoteItem.childPath(parent: dir(x), nameBytes: Data(n.utf8)), data: d) }
+                }
+                let one = try c.list(BackupTarget.path(root, [top, "새 이름", "나"], s))[0]
+                try c.store(RemoteItem.childPath(parent: dir("애매한 폴더"), nameBytes: Data(one.name.utf8)), data: try c.download(one.pathData))
+            }
+            e = await go([a])
+            let q = e.asks.first { $0.path.last == "애매한 폴더" }
+            check("확실하지 않으면 물어봄", q?.album.id == a.localIdentifier && q?.total == 4 && q?.same == 1 && !e.asks.contains { $0.path.last == "상관없는 폴더" }, e.asks.map(\.id).joined(separator: ", "))
+            if let q {
+                e.answer(q, merge: true)
+                while e.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+                now = await photos("새 이름"); old = await has("애매한 폴더")
+                let other = await has("상관없는 폴더")
+                check("합치기를 고르면 합침", !old && other && now.count == 9 && e.fails.isEmpty, say(e))
+            }
+            // 그대로 두기
+            try await ftp { c in
+                try c.makeDir(dir("둘 폴더"))
+                for x in (try c.list(BackupTarget.path(root, [top, "새 이름", "나"], s)) ).prefix(1) + (try c.list(BackupTarget.path(root, [top, "새 이름", "가"], s))).prefix(1) {
+                    try c.store(RemoteItem.childPath(parent: dir("둘 폴더"), nameBytes: Data(x.name.utf8)), data: try c.download(x.pathData))
+                }
+            }
+            e = await go([a])
+            if let q = e.asks.first(where: { $0.path.last == "둘 폴더" }) { e.answer(q, merge: false) } else { check("작은 폴더도 물어봄", false, say(e)) }
+            e = await go([a, b])
+            old = await has("둘 폴더")
+            check("그대로 두기를 고르면 다시 안 물어봄", old && e.asks.isEmpty && e.notes.isEmpty, e.asks.map(\.id).joined(separator: ", ") + say(e))
+        } catch { check("폴더 시험", false, error.localizedDescription) }
     }
 
     private static func digest(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }

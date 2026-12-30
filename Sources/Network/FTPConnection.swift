@@ -130,6 +130,14 @@ final class FTPConnection {
         return r.code == 213 ? true : r.code == 550 ? false : nil
     }
 
+    /// 폴더가 있는지 (그 폴더로 들어가 본다)
+    func dirExists(_ path: Data) throws -> Bool {
+        let r = try send("CWD", path)
+        if r.code == 250 || r.code == 200 { return true }
+        guard r.code == 550 else { throw FTPError("폴더를 확인하지 못했어요: \(r.text)") }
+        return false
+    }
+
     func list(_ path: Data) throws -> [RemoteItem] {
         let cwd = try send("CWD", path)
         guard cwd.code == 250 || cwd.code == 200 else { throw FTPError("폴더를 열 수 없습니다: \(cwd.text)") }

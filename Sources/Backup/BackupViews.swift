@@ -8,6 +8,8 @@ struct BackupRequest: Identifiable {
     let id = UUID()
     let title: String
     let jobs: [BackupEngine.Job]
+    /// 아이폰의 모든 앨범 (제목이 바뀐 앨범의 옛 폴더를 찾을 때)
+    let all: [BackupEngine.Job]
 }
 
 struct BackupSheet: View {
@@ -57,13 +59,13 @@ struct BackupSheet: View {
                 TextField("서버 안의 폴더 (비우면 처음 폴더)", text: Binding(get: { target?.folder ?? "" }, set: { target?.folder = $0 }))
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
             } header: { Text("백업할 곳") } footer: {
-                Text("사진 앱의 폴더 모양 그대로 원본 파일을 올려요. 이미 있는 사진은 건너뛰고, 외장하드의 파일은 지우지 않아요. NAI 스튜디오의 프리셋은 캐릭터마다 폴더로 나눠요.")
+                Text("사진 앱의 폴더 모양 그대로 원본 파일을 올려요. 이미 있는 사진은 건너뛰고, 외장하드의 사진은 지우지 않아요. 앨범 이름이 바뀌었으면 옛 폴더의 이름도 바꾸거나 합치고, 이때 똑같은 파일만 하나로 정리해요. NAI 스튜디오의 프리셋은 캐릭터마다 폴더로 나눠요.")
             }
             Section {
                 Button {
                     guard let target, let server else { return }
                     target.save()
-                    engine.start(request.jobs, target: target, server: server, captions: library.captions)
+                    engine.start(request.jobs, all: request.all, target: target, server: server, captions: library.captions)
                 } label: { Text("백업 시작").bold().frame(maxWidth: .infinity) }
                 .disabled(server == nil || count == 0)
             }
@@ -89,6 +91,20 @@ struct BackupSheet: View {
         } footer: {
             if engine.isRunning { Text("화면을 끄거나 다른 앱을 써도 계속돼요. 앱을 완전히 끄면 멈추지만, 다시 누르면 이어서 올려요.") }
         }
+        if !engine.isRunning, let q = engine.asks.first {
+            Section {
+                Text("'\(q.path.last ?? "")' 폴더를 '\(q.album.title)' 앨범 폴더로 합칠까요?").font(.subheadline.weight(.semibold))
+                Button("합치기") { engine.answer(q, merge: true) }
+                Button("그대로 두기") { engine.answer(q, merge: false) }
+            } header: { Text(engine.asks.count > 1 ? "확인이 필요한 옛 폴더 \(engine.asks.count)개" : "확인이 필요한 옛 폴더") } footer: {
+                Text("이 폴더의 파일 \(q.total)개 중 \(q.same)개가 그 앨범에 있는 사진과 똑같아요. 합치면 똑같은 파일은 하나만 남고 나머지는 모두 옮겨져요.")
+            }
+        }
+        if !engine.notes.isEmpty {
+            Section("정리한 폴더") {
+                ForEach(Array(engine.notes.enumerated()), id: \.offset) { Text($1).font(.footnote).foregroundStyle(.secondary) }
+            }
+        }
         if !engine.fails.isEmpty {
             Section("올리지 못한 것 \(engine.fails.count)개") {
                 ForEach(Array(engine.fails.prefix(10).enumerated()), id: \.offset) { Text($1).font(.footnote).foregroundStyle(.secondary) }
@@ -106,7 +122,7 @@ struct BackupSheet: View {
     private var headline: String {
         switch engine.phase {
         case .idle, .running: "백업 중"
-        case .done: engine.fails.isEmpty ? (engine.uploaded + engine.moved == 0 ? "모두 백업돼 있어요" : "백업 완료") : "일부를 올리지 못했어요"
+        case .done: engine.fails.isEmpty ? (engine.uploaded + engine.moved + engine.notes.count == 0 ? "모두 백업돼 있어요" : "백업 완료") : "일부를 올리지 못했어요"
         case .stopped: "멈췄어요"
         case .failed: "백업 실패"
         }

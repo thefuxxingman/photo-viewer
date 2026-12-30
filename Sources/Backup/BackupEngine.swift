@@ -184,7 +184,7 @@ final class StopFlag: @unchecked Sendable {
 struct BackupStopped: LocalizedError { var errorDescription: String? { "멈췄어요" } }
 
 /// 앨범을 외장하드(FTP 서버)로 백업한다. 사진 앱의 폴더 구조 그대로, 아직 없는 사진만 원본 파일로 올린다.
-/// 서버 것은 절대 지우지 않는다
+/// 서버의 사진은 지우지 않는다. 예외는 옛 폴더를 합칠 때 끝까지 읽어 똑같다고 확인한 파일뿐 (FolderTidy)
 @MainActor @Observable
 final class BackupEngine {
     static let shared = BackupEngine()
@@ -210,6 +210,11 @@ final class BackupEngine {
     private(set) var bytes: Int64 = 0
     private(set) var current = ""
     private(set) var fails: [String] = []
+    /// 폴더 이름을 바꾸거나 합친 일
+    private(set) var notes: [String] = []
+    /// 어느 앨범 것인지 물어볼 옛 폴더
+    private(set) var asks: [OldFolder] = []
+    @ObservationIgnored private var place: (root: Data, server: ServerConfig)?
     @ObservationIgnored private var flag = StopFlag()
 
     var isRunning: Bool { phase == .running }
@@ -228,25 +233,68 @@ final class BackupEngine {
     func stop() { flag.stop() }
     func reset() { if !isRunning { phase = .idle } }
 
-    func start(_ jobs: [Job], target: BackupTarget, server: ServerConfig, captions: [String: String]) {
+    /// - all: 아이폰의 모든 앨범 (제목이 바뀐 앨범의 옛 폴더를 찾을 때 쓴다)
+    func start(_ jobs: [Job], all: [Job], target: BackupTarget, server: ServerConfig, captions: [String: String]) {
         guard !isRunning else { return }
-        phase = .running; total = 0; checked = 0; uploaded = 0; moved = 0; bytes = 0; current = ""; fails = []
+        phase = .running; total = 0; checked = 0; uploaded = 0; moved = 0; bytes = 0; current = ""; fails = []; notes = []; asks = []
+        place = (target.root(server), server)
         let flag = StopFlag()
         self.flag = flag
         KeepAwake.shared.begin()
         Task {
             defer { KeepAwake.shared.end(); BackupIndex.shared.flush() }
             do {
-                try await run(jobs, root: target.root(server), server: server, captions: captions, flag: flag)
+                try await run(jobs, all: all, root: target.root(server), server: server, captions: captions, flag: flag)
                 phase = flag.stopped ? .stopped : .done
             } catch is BackupStopped { phase = .stopped
             } catch { phase = flag.stopped ? .stopped : .failed(error.localizedDescription) }
         }
     }
 
+    /// 물어본 옛 폴더에 답하기
+    func answer(_ q: OldFolder, merge: Bool) {
+        guard !isRunning, let place else { return }
+        asks.removeAll { $0.id == q.id }
+        guard merge else { OldFolder.keep(q.id); return }
+        phase = .running; current = "'\(q.path.last ?? "")' 폴더 합치는 중"
+        let flag = StopFlag()
+        self.flag = flag
+        KeepAwake.shared.begin()
+        Task {
+            defer { KeepAwake.shared.end() }
+            do {
+                if let n = try await runBlocking({ try FolderTidy.relocate(q.dir, path: q.path, to: q.album, root: place.root, server: place.server, flag: flag) }) { notes.append(n) }
+                phase = .done
+            } catch {
+                if !(error is BackupStopped) { fails.append("'\(q.path.last ?? "")' 폴더를 합치지 못했어요. \(error.localizedDescription)") }
+                phase = flag.stopped ? .stopped : .done
+            }
+        }
+    }
+
     // MARK: 실제 작업
 
-    private func run(_ jobs: [Job], root: Data, server: ServerConfig, captions: [String: String], flag: StopFlag) async throws {
+    private func take(_ r: FolderTidy.Result) { notes += r.notes; fails += Set(r.failed.values).subtracting(fails).sorted() }
+
+    /// 이름이 안 맞는 옛 폴더 찾아 정리하기. 백업 앞뒤로 두 번 본다 (앞: 다시 올리지 않게, 뒤: 새로 알아낸 사진으로)
+    private func tidyOrphans(_ jobs: [Job], all: [Job], root: Data, server: ServerConfig, flag: StopFlag) async throws -> FolderTidy.Result {
+        let parents = Set(jobs.map { FolderRecords.same(Array($0.path.dropLast())) })
+        let near = all.filter { parents.contains(FolderRecords.same(Array($0.path.dropLast()))) }
+        return try await runBlocking {
+            var hashes: [String: Set<String>] = [:]
+            for j in near {
+                guard let c = PhotoLibrary.album(j.id) else { continue }
+                var h: Set<String> = []
+                PHAsset.fetchAssets(in: c, options: nil).enumerateObjects { a, _, _ in
+                    if let x = BackupIndex.shared[a.localIdentifier].flatMap({ BackupName.hash($0.name) }) { h.insert(x) }
+                }
+                hashes[j.id] = h
+            }
+            return try FolderTidy.orphans(jobs, all: all, hashes: hashes, root: root, server: server, flag: flag)
+        }
+    }
+
+    private func run(_ jobs: [Job], all: [Job], root: Data, server: ServerConfig, captions: [String: String], flag: StopFlag) async throws {
         let labels = NAILabels.all
         let lists = await Task.detached { () -> [[PHAsset]] in
             jobs.map { j in
@@ -262,11 +310,27 @@ final class BackupEngine {
                 if (try? c.list(root)) == nil { try c.makeDir(root); _ = try c.list(root) }
             }
         }
+        // 제목이 바뀐 앨범: 새 폴더를 만들기 전에 옛 폴더부터 옮긴다
+        current = "폴더 이름 확인 중"
+        let r = try await runBlocking { try FolderTidy.renames(all, root: root, server: server, flag: flag) }
+        take(r)
+        let before = try await tidyOrphans(jobs, all: all, root: root, server: server, flag: flag)
+        take(before)
+        // 옛 폴더를 못 옮긴 앨범은 새 폴더에 처음부터 다시 올리지 않고 이번에는 건너뛴다
+        let skip = r.failed.merging(before.failed) { a, _ in a }
         for (j, assets) in zip(jobs, lists) where !assets.isEmpty {
             if flag.stopped { throw BackupStopped() }
+            if skip[j.id] != nil { checked += assets.filter { labels[$0.localIdentifier] == nil }.count; continue }
             current = j.title
             try await album(j, assets, root: root, server: server, captions: captions, flag: flag)
         }
+        current = "폴더 이름 확인 중"
+        do {
+            let after = try await tidyOrphans(jobs, all: all, root: root, server: server, flag: flag)
+            take(after)
+            asks = after.asks
+        } catch let e as BackupStopped { throw e
+        } catch { fails.append("사진은 다 확인했지만 옛 폴더를 살펴보지 못했어요. \(error.localizedDescription)") }
     }
 
     /// 서버에 있는 파일: 앨범 폴더 안의 어느 캐릭터 폴더에 있는지("" = 바로 아래)와 크기
@@ -293,6 +357,8 @@ final class BackupEngine {
                 return out
             }
         }
+        var rec = FolderRecords(server, root: root)
+        if rec[j.id] != j.path { rec[j.id] = j.path }
         // 아이폰 앨범에서 이름표로 알 수 있는 캐릭터
         let labels = NAILabels.all
         var charOf: [String: String] = [:]
@@ -326,7 +392,7 @@ final class BackupEngine {
         }
         if flag.stopped { throw BackupStopped() }
         do {
-            try await Self.writeInfo(assets, chars: known, byChar: byChar, shelf: shelf, captions: captions, dir: dir, server: server)
+            try await Self.writeInfo(assets, album: j.id, chars: known, byChar: byChar, shelf: shelf, captions: captions, dir: dir, server: server)
         } catch {
             fails.append("'\(j.title)' 앨범의 순서 기록을 저장하지 못했어요. 다시 백업하면 돼요. (\(error.localizedDescription))")
         }
@@ -551,6 +617,8 @@ final class BackupEngine {
         var photos: [Photo] = []
         /// 캐릭터별로 나눈 앨범
         var byChar: Bool?
+        /// 아이폰 앨범의 localIdentifier (제목이 바뀌어도 어느 앨범의 폴더인지 알게)
+        var album: String?
     }
 
     nonisolated static func infoPath(_ dir: Data) -> (folder: Data, file: Data) {
@@ -571,7 +639,7 @@ final class BackupEngine {
     }
 
     /// 고쳐 쓰려고 읽을 때: 있는데 못 읽었으면 오류를 낸다 (못 읽은 채로 덮어써서 지운 사진들의 기록을 잃지 않게)
-    nonisolated private static func readInfoToUpdate(_ c: FTPConnection, _ dir: Data) throws -> Info? {
+    nonisolated static func readInfoToUpdate(_ c: FTPConnection, _ dir: Data) throws -> Info? {
         let p = infoPath(dir)
         if try c.exists(p.file) == true {
             if let i = decodeInfo(try c.download(p.file)) { return i }
@@ -586,7 +654,7 @@ final class BackupEngine {
         return nil
     }
 
-    nonisolated private static func writeInfo(_ assets: [PHAsset], chars: [String: String], byChar: Bool, shelf: Shelf,
+    nonisolated private static func writeInfo(_ assets: [PHAsset], album: String, chars: [String: String], byChar: Bool, shelf: Shelf,
                                               captions: [String: String], dir: Data, server: ServerConfig) async throws {
         let mine = assets.compactMap { a -> Info.Photo? in
             let id = a.localIdentifier
@@ -613,16 +681,22 @@ final class BackupEngine {
                     info.photos = NAILabels.place(before.filter { !have.contains($0.name) }, into: mine) { $0.char ?? "" }
                 }
                 info.byChar = byChar ? true : nil
-                let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
-                let p = infoPath(dir)
-                try c.makeDir(p.folder)
-                let d = try enc.encode(info)
-                let part = p.file + Data(BackupName.partSuffix.utf8)
-                try c.store(part, data: d)
-                if let s = try c.size(part), s != Int64(d.count) { throw FTPError("순서 기록이 온전히 올라가지 않았어요") }
-                if try c.exists(p.file) != false { try? c.delete(p.file) }
-                try c.rename(part, to: p.file)
+                info.album = album
+                try putInfo(c, dir, info)
             }
         }
+    }
+
+    /// 순서 기록 쓰기: 임시 이름으로 올려 크기를 확인하고 바꾼다
+    nonisolated static func putInfo(_ c: FTPConnection, _ dir: Data, _ info: Info) throws {
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        let p = infoPath(dir)
+        try c.makeDir(p.folder)
+        let d = try enc.encode(info)
+        let part = p.file + Data(BackupName.partSuffix.utf8)
+        try c.store(part, data: d)
+        if let s = try c.size(part), s != Int64(d.count) { throw FTPError("순서 기록이 온전히 올라가지 않았어요") }
+        if try c.exists(p.file) != false { try? c.delete(p.file) }
+        try c.rename(part, to: p.file)
     }
 }
