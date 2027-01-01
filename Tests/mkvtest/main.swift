@@ -101,6 +101,71 @@ func testAV(_ path: String, seekTo: Double, cues: Bool = true) {
     } catch { check(false, "오류 \(error)") }
 }
 
+/// 소리만 이어진 파일: 1초마다 뒤쪽 절반만 소리가 난다
+func testSound(_ path: String, exact: Bool, length: Double) {
+    print("== 소리만 \((path as NSString).lastPathComponent)")
+    do {
+        let dm = AutoDemuxer(makeSource: { FileSource(path) })
+        try dm.open()
+        guard dm.info.tracks.count == 1, let a = dm.info.tracks.first, let ad = MKVAudioDecoder(a) else { check(false, "소리 해독기"); return }
+        print("  형식 \(dm.info.docType) · \(MKVCodec.audio(a).name) \(MKVCodec.audio(a).detail)")
+        dm.wanted = [a.number]
+        dm.findDuration()       // 재생기에서는 처음 몇 초를 받은 뒤에 부른다
+        for start in [0.0, 71.3, 199.8, 3.2, 238.5, 0] {
+            let opens = FileSource.opens
+            try dm.seek(to: start)
+            let tries = FileSource.opens - opens
+            ad.reset()
+            var ac = MKVAudioClock(), ons: [Double] = [], on = false, quiet = 0, first: Double?, end = 0.0, n = 0, back = 0
+            while let ps = try dm.next(), start == 0 || end < start + 20 {
+                for (_, p) in ps {
+                    let o = ad.decode(p.data)
+                    guard !o.isEmpty else { continue }
+                    let t = ac.stamp(pts: p.pts, packet: p.duration, frames: o.count / 2, rate: ad.sampleRate)
+                    if first == nil { first = t }
+                    if t < end - 0.001 { back += 1 }
+                    for i in stride(from: 0, to: o.count, by: 2) {
+                        if abs(o[i]) > 0.1 { if !on { on = true; ons.append(t + Double(i / 2) / ad.sampleRate) }; quiet = 0 } else { quiet += 1; if quiet > 4800 { on = false } }
+                    }
+                    end = t + Double(o.count / 2) / ad.sampleRate; n += 1
+                }
+            }
+            let worst = ons.dropFirst().map { abs(($0 - 0.5) - ($0 - 0.5).rounded()) }.max() ?? 9
+            let s = first ?? -1
+            check(s <= start + 0.06 || !exact && s < start + 1, String(format: "%.1f초 이동: %.2f초부터 %.2f초까지, 소리 시간 차이 %.0fms, 다시 접속 %d번", start, s, end, worst * 1000, tries))
+            // 시각이 적힌 파일은 어디로 가도 정확해야 하고, 안 적힌 파일은 처음부터 들을 때만 정확하다
+            if exact || start == 0 { check(worst < 0.08 && ons.count > 1, "소리 시간이 맞음 (\(ons.count)번)") }
+            if exact, start > 0 { check(start - s < 13, "가까운 데서 시작") }
+            if start == 0 { check(abs(end - (exact ? length : 240)) < 0.3 && back == 0, String(format: "끝까지 나옴 %.2f", end)) }
+        }
+        check(abs(dm.info.duration - length) < (exact ? 0.3 : 3), String(format: "길이 %.2f", dm.info.duration))
+    } catch { check(false, "오류 \((error as? LocalizedError)?.errorDescription ?? "\(error)")") }
+}
+
+func testSoundPlayer(_ path: String) {
+    print("== 재생기 (소리만)")
+    var ready = false, ended = false, failed: String?, time = 0.0, dur = 0.0, samples = 0
+    let p = MKVPlayer(start: 30, play: true, rate: 1) { FileSource(path) }
+    p.volume = 0
+    p.onReady = { ready = true; dur = $0.duration }
+    p.onDuration = { dur = $0 }
+    p.onTime = { time = $0 }
+    p.onEnd = { ended = true }
+    p.onFail = { failed = $0 }
+    p.processAudio = { _, n, _, _ in samples += n }
+    func run(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
+    func wait(_ s: Double, _ f: () -> Bool) { let a = Date(); while !f() && Date().timeIntervalSince(a) < s { run(0.02) } }
+    wait(8) { time > 30.5 }
+    check(ready && failed == nil && time > 30.5 && time < 33 && abs(dur - 240) < 0.3, "30초부터 재생 \(time) 길이 \(dur) \(failed ?? "")")
+    var done = false
+    p.seek(to: 150) { done = true }; wait(5) { done }; run(1)
+    check(done && time > 150.5 && time < 152, "150초로 이동 \(time)")
+    done = false
+    p.seek(to: 238.5) { done = true }; wait(5) { done }; wait(5) { ended }
+    check(done && ended, "끝까지 가면 끝 알림")
+    p.stop(); run(0.3)
+}
+
 func testMix(_ dir: String) {
     print("== 5.1 → 스테레오")
     for c in ["aac", "ac3", "eac3", "flac", "libopus"] {
@@ -142,6 +207,8 @@ for (f, want) in [("odd_mp4", "MP4")] {
     do { try AutoDemuxer(makeSource: { FileSource("\(dir)/\(f).mkv") }).open(); check(false, f) }
     catch MKVError.other(let k) { check(k == want, "\(f) → \(k)") } catch { check(false, "\(f) \(error)") }
 }
+for (f, exact, len) in [("raw_hls", true, 240.0), ("raw_hls_gap", true, 250), ("raw_hls_broken", false, 240), ("raw_plain", false, 240), ("raw_mp3", false, 240), ("raw_ac3", false, 240)] { testSound("\(dir)/\(f).mkv", exact: exact, length: len) }
+testSoundPlayer("\(dir)/raw_hls.mkv")
 testAV("\(dir)/odd_junk.mkv", seekTo: 11.3, cues: true)
 testAV("\(dir)/odd_latetracks.mkv", seekTo: 11.3)
 testAV("\(dir)/odd_zlib.mkv", seekTo: 11.3, cues: false)

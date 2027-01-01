@@ -24,6 +24,7 @@ final class AutoDemuxer {
             case "TS", "M2TS": d = TSDemuxer(reader: r, makeSource: makeSource, m2ts: kind == "M2TS")
             case "FLV": d = FLVDemuxer(reader: r, makeSource: makeSource)
             case "AVI": d = AVIProbe(reader: r)
+            case "소리": d = RawAudioDemuxer(reader: r, makeSource: makeSource)
             default: throw MKVError.other(kind)
             }
             try d!.open()

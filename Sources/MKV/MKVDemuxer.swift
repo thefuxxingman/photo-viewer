@@ -318,11 +318,19 @@ final class MKVDemuxer: MediaDemuxer {
         if h.starts(with: Array("FLV".utf8)) { throw MKVError.other("FLV") }
         if h.starts(with: [0x30, 0x26, 0xB2, 0x75]) { throw MKVError.other("WMV") }
         if h.starts(with: [0, 0, 1, 0xBA]) { throw MKVError.other("MPEG") }
+        if h.starts(with: Array("ID3".utf8)) { throw MKVError.other("소리") }
         // 앞에 다른 데이터가 붙은 파일: 조금 뒤까지 찾아본다
         let more = [UInt8]((try? r.read(1024)) ?? Data())
         let all = h + more
         if all.count > 400, all[0] == 0x47, all[188] == 0x47, all[376] == 0x47 { throw MKVError.other("TS") }
         if all.count > 400, all[4] == 0x47, all[196] == 0x47, all[388] == 0x47 { throw MKVError.other("M2TS") }
+        // 소리 프레임만 이어진 파일: 앞의 두 프레임이 맞아떨어질 때만
+        for k in [AudioFramer.Kind.adts, .ac3, .mpeg] {
+            if case .frame(let f) = AudioFramer.parse(all, 0, k), f.length + 8 <= all.count, case let g = AudioFramer.parse(all, f.length, k) {
+                if case .bad = g { continue }
+                throw MKVError.other("소리")
+            }
+        }
         r.seek(to: 0)
         var w: UInt32 = 0
         for _ in 0..<(4 << 20) {

@@ -93,7 +93,9 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var artwork: UIImage?
     @Published var errorMessage: String?
 
-    var isVideo: Bool { current?.kind == .video }
+    /// 영상 확장자여도 열어 보니 소리만 든 파일은 음악처럼 다룬다 (음악 화면·자막 PIP)
+    var isVideo: Bool { current.map { $0.kind == .video && !soundOnly.contains($0.pathData) } ?? false }
+    @Published private var soundOnly = Set<Data>()
     var hasItem: Bool { current != nil }
     var subtitleFiles: [RemoteItem] { siblings.filter { $0.kind == .subtitle } }
 
@@ -181,6 +183,11 @@ final class PlayerEngine: ObservableObject {
             guard let self, let m, self.mkv === m else { return }
             if info.duration > 0 { self.duration = info.duration }
             self.mediaInfo = .make(info, item: item, playingAudio: m.audioTrack)
+            if !info.tracks.contains(where: { $0.kind == .video }), !self.soundOnly.contains(item.pathData) {
+                self.soundOnly.insert(item.pathData)
+                self.lyricPiP.title = self.metaTitle; self.lyricPiP.artist = self.metaArtist
+                if self.subtitle != nil { self.lyricPiP.setEnabled(true); self.refreshSubtitle(force: true) }
+            }
             self.syncExternal()
         }
         m.onDuration = { [weak self, weak m] d in
@@ -1012,7 +1019,7 @@ final class PlayerEngine: ObservableObject {
                     SubtitleMarkup.load(track)
                     self.lyricPiP.title = self.metaTitle
                     self.lyricPiP.artist = self.metaArtist
-                    if self.current?.kind == .audio { self.lyricPiP.setEnabled(true) }
+                    if !self.isVideo { self.lyricPiP.setEnabled(true) }
                     self.refreshSubtitle(force: true)
                 }
             } catch {
@@ -1039,7 +1046,7 @@ final class PlayerEngine: ObservableObject {
         let pText = (text.isEmpty && !sub.isLyrics) ? (li.map { sub.cues[$0].text } ?? "") : ""
         if pText != prevSubtitleText { prevSubtitleText = pText }
 
-        if current?.kind == .audio {
+        if current != nil, !isVideo {
             let cur: String
             let nxt: String
             if sub.isLyrics {

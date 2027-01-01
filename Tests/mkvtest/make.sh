@@ -43,5 +43,12 @@ ff $X -c:a aac -ar 44100 -f flv flv_h264.flv
 ff $X -c:a aac -ar 44100 -f flv -flvflags add_keyframe_index flv_index.flv
 ff -c:v mpeg4 -vtag XVID -c:a libmp3lame old.avi
 (head -c 777 /dev/urandom; tail -c +100000 ts_h264_aac.ts) > /dev/null
+# 소리만 저장한 방송 녹화본: 조각마다 시각이 적힌 ID3 꼬리표가 붙은 AAC (확장자만 mkv), 꼬리표 없는 것, MP3
+L="aevalsrc='0.5*sin(2*PI*1000*t)*gt(mod(t,1),0.5)':s=48000:d=240:c=stereo,aformat=channel_layouts=stereo"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$L" -c:a aac -b:a 128k -f adts long.aac
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$L" -c:a libmp3lame -b:a 128k -f mp3 raw_mp3.mkv
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$L" -c:a ac3 -b:a 192k -f ac3 raw_ac3.mkv
+cp long.aac raw_plain.mkv
+python3 "$(dirname "$SELF")/hls.py" long.aac raw_hls.mkv raw_hls_gap.mkv raw_hls_broken.mkv
 python3 "$(dirname "$SELF")/odd.py" h264_aac.mkv odd_latetracks.mkv odd_zlib.mkv
 ls | wc -l
