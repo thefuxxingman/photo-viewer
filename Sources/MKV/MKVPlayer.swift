@@ -362,7 +362,11 @@ final class MKVPlayer {
                 self.onReady?(inf)
                 if let issue { self.onIssue?(issue) }
             }
-            if first > 0.05 { try demuxer.seek(to: first) }
+            if first > 0.05 {
+                try demuxer.seek(to: first)
+                // 이동하면서 길이를 알아낸 파일(TS·FLV·소리만 든 것)은 그때 알려 준다
+                if demuxer.info.duration != inf.duration { sendDuration() }
+            }
             q.async { self.opened = true }
             let vn = vd != nil ? v?.number : nil
             var cuesAsked = first > 0.05
